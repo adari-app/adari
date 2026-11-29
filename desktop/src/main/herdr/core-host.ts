@@ -9,7 +9,7 @@
 // relay script, no socket) so Chat's relay reads apply there too.
 
 import type { Client } from "ssh2";
-import type { TranscriptFileReader } from "../../shared/chat/feed";
+import type { TranscriptFileReader, TranscriptWatch, TranscriptWatchSink } from "../../shared/chat/feed";
 import type { TranscriptSessionRef } from "../../shared/chat/locator";
 import type { ReadOnlyCommandRunner } from "../../shared/changes/reader";
 import type { RemoteCommandRunner } from "../../shared/remote-command";
@@ -44,6 +44,7 @@ import { SshHerdrTransport, connectSsh, type SshHostConfig } from "./ssh";
 import type { TerminalDimensions } from "./terminal";
 import type { RoundTripOptions } from "./transport";
 import type { SessionTopology, TopologyPaneInfo } from "./wire";
+import type { StartCommandsFileAccess } from "../start-commands-write";
 
 export interface HerdrMachineOptions {
   /** The TUI side's route (tests: the connect seam, the relay script). */
@@ -228,6 +229,21 @@ export class HerdrMachineBackend implements HerdrHostBackend {
     return this.tui.saveStartCommand(kind, command);
   }
 
+  /** The `~/.adari` files' calls: the TUI backend's (one SSH reader per host). */
+  withAdariFiles<T>(what: string, work: (files: StartCommandsFileAccess) => Promise<T>, timeoutMs: number): Promise<T> {
+    return this.tui.withAdariFiles(what, work, timeoutMs);
+  }
+
+  /** A file's watch on the TUI backend's relay (none for a host with herdr-core only: the caller polls). */
+  watchFile(path: string, offset: number, sink: TranscriptWatchSink): Promise<TranscriptWatch | null> {
+    return this.tui.watchFile(path, offset, sink);
+  }
+
+  /** A host with herdr-core and no TUI server (its sidebar arrangement stays the app's own). */
+  coreOnly(): boolean {
+    return this.routesToCoreOnly();
+  }
+
   /** The folder field's listing, on the TUI backend's SFTP connection. */
   browseFolder(directory: string): Promise<FolderListing> {
     return this.tui.browseFolder(directory);
@@ -308,6 +324,11 @@ export class HerdrMachineBackend implements HerdrHostBackend {
   /** The pair of connections requests go on (the TUI's command connection and the core's): a new number when either changes. */
   connectionEpoch(): number | null {
     return this.hostTransport?.connectionEpoch() ?? this.tui.connectionEpoch();
+  }
+
+  /** When the TUI's command connection's SSH session came up (a connect's timing only). */
+  connectedAt(): number | null {
+    return this.tui.connectedAt();
   }
 
   close(): void {

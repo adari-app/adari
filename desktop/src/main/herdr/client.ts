@@ -119,6 +119,14 @@ export class HerdrClient {
   }
 
   /**
+   * `paneRead` with the styles kept (strip_ansi false): Claude Code's box read so tells typed text from its dim
+   * suggested prompt (HerdrKit `paneText(pane:lines:styled:)`).
+   */
+  paneReadStyled(pane: string, lines: number): Promise<string> {
+    return this.call("pane.read", { pane_id: pane, source: "recent", lines, format: "text", strip_ansi: false }, decodePaneTextResult);
+  }
+
+  /**
    * Presses named keys in the pane (`pane.send_keys`): the Swift app's
    * `sendPaneKeys`, the path its answerer takes, since Herdr refuses
    * agent-level input while the agent is blocked on a question.

@@ -676,3 +676,27 @@ describe("Esc never restores a message the failed Send already put back", () => 
     expect(state.text).toBe(message);
   });
 });
+
+describe("raw paths drawn with nothing between them are read as the message's own only when every reading agrees", () => {
+  const plot = "/Users/fixture/notes/plot.png";
+  const chart = "~/chart.png";
+
+  it("a caption, then paths that share their starts and ends, drawn so they group two ways: no key, not cleared", async () => {
+    // One grouping draws plot, then chart+plot twice (past its count); the other draws plot+chart, plot, chart+plot.
+    const sent = `the plots ${plot} ${plot + chart} ${chart + plot}`;
+    const { site, keys } = screens([box(`the plots ${plot}${chart + plot} ${chart + plot}`), box()]);
+    expect(await beforeSend(site, [sent])).toEqual({ type: "go", cleared: null });
+    expect(keys).toEqual([]);
+  });
+
+  for (const [what, sent, draft] of [
+    ["two different paths with nothing between them", `the plots ${plot} /Users/fixture/notes/table.png`, `the plots ${plot}/Users/fixture/notes/table.png`],
+    ["a path, then one that starts with it, read one way only", `the plots ${plot} ${plot + chart}`, `the plots ${plot}${plot + chart}`],
+  ] as const) {
+    it(`${what}: still cleared, one batch of keys`, async () => {
+      const { site, keys } = screens([box(draft), box()]);
+      expect(await beforeSend(site, [sent])).toEqual({ type: "go", cleared: sent });
+      expect(keys).toEqual([["ctrl+u", "Backspace"]]);
+    });
+  }
+});

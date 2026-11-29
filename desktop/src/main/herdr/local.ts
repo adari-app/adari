@@ -605,7 +605,11 @@ export function sftpError(error: unknown): LocalSftpError {
   }
 }
 
-/** SFTP's file attributes (ssh2's Stats): mode, ids, size, times in whole seconds, and the type checks. */
+/**
+ * SFTP's file attributes (ssh2's Stats): mode, ids, size, times in whole seconds, and the type checks; and, beyond
+ * SFTP, the change time to the millisecond and the inode, which the shared sidebar file's poll compares (This Mac
+ * has no relay to watch the file).
+ */
 export interface LocalStats {
   readonly mode: number;
   readonly uid: number;
@@ -613,6 +617,8 @@ export interface LocalStats {
   readonly size: number;
   readonly atime: number;
   readonly mtime: number;
+  readonly mtimeMs: number;
+  readonly ino: number;
   isFile(): boolean;
   isDirectory(): boolean;
   isSymbolicLink(): boolean;
@@ -630,6 +636,8 @@ function attributes(stats: fs.Stats): LocalStats {
     size: stats.size,
     atime: Math.floor(stats.atimeMs / 1_000),
     mtime: Math.floor(stats.mtimeMs / 1_000),
+    mtimeMs: stats.mtimeMs,
+    ino: stats.ino,
     isFile: () => stats.isFile(),
     isDirectory: () => stats.isDirectory(),
     isSymbolicLink: () => stats.isSymbolicLink(),

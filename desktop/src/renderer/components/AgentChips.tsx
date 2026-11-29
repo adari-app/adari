@@ -654,6 +654,7 @@ export function AgentChips({ host, row, onShowTerminal }: { host: HostView; row:
             notice={agentPicks.modelNotSent(key, context.binding)}
             hideIds={spec.hideIds}
             action={action}
+            onRefresh={() => modelCatalogStore.refresh(host.id, spec.agent)}
             onClose={() => setOpen(null)}
             onPick={(id) => {
               const request = chipRowRequest(spec, view, id, effortNow);

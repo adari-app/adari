@@ -13,6 +13,7 @@ import { feedbackMenuLabels, type FeedbackKind } from "../shared/feedback";
 import type { ViewCommand } from "../shared/view-commands";
 import { fileMenuItems, viewMenuItems } from "./view-menu";
 import { settingsMenuItem } from "./settings-menu";
+import { macEditMenu, pasteStyleMenuItem } from "./paste-style";
 
 export interface MenuHandlers {
   readonly updatesEnabled: boolean;
@@ -66,7 +67,7 @@ export function installApplicationMenu(handlers: MenuHandlers): void {
       // Close Window is ⌘W on the Mac: it puts the window away and Adari keeps running (stay-open.ts); no pane uses ⌘W.
       submenu: [...fileMenuItems(handlers.viewCommand, isMac), { type: "separator" }, ...(isMac ? [] : settings), isMac ? { role: "close" } : { role: "quit" }],
     },
-    { role: "editMenu" },
+    editMenu(isMac),
     // The terminal's text size and the message box (view-menu.ts), not the page zoom.
     { label: "View", submenu: viewMenuItems(handlers.viewCommand, isMac) },
     { role: "windowMenu" },
@@ -77,4 +78,14 @@ export function installApplicationMenu(handlers: MenuHandlers): void {
       : [{ label: "Help", submenu: [checkForUpdates, ...(feedback.length === 0 ? [] : [{ type: "separator" } as const, ...feedback])] } satisfies MenuItemConstructorOptions]),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/**
+ * Edit: Electron's own (role "editMenu"). On the Mac every item stays a role but Paste and Match Style, which is ours
+ * at the same place, with the same label and shortcut (paste-style.ts: the message box learns of it before its paste).
+ */
+function editMenu(isMac: boolean): MenuItemConstructorOptions {
+  if (!isMac) return { role: "editMenu" };
+  const defaults = (Menu.buildFromTemplate([{ role: "editMenu" }]) as Partial<Menu>).items?.[0]?.submenu?.items;
+  return defaults === undefined ? { role: "editMenu" } : { role: "editMenu", submenu: macEditMenu(defaults, pasteStyleMenuItem()) };
 }

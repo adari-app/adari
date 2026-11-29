@@ -32,8 +32,10 @@
 // - Updates: the version and build commit; Adari's own update state with the
 //   pill's actions (Download, Restart…) and Check for Updates…, the last
 //   check, and Check for updates automatically
-//   (src/main/updates.ts); and Agent CLIs: the agents whose CLI says it has an
-//   update (Claude Code, Codex), grouped by CLI, each with its instruction.
+//   (src/main/updates.ts); What leaves your device, one row for each thing
+//   the app sends anywhere (shared/settings.ts leavesDevice); and Agent CLIs:
+//   the agents whose CLI says it has an update (Claude Code, Codex), grouped by
+//   CLI, each with its instruction.
 // - About: the version, the privacy line, and Open-source licenses, which
 //   opens the notices file the app ships (THIRD_PARTY_NOTICES.md); then Report
 //   a problem and Send feedback, the Help menu's same two (a new GitHub issue
@@ -44,6 +46,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 
 import { restartKinds } from "../../shared/agent-restart";
 import { feedbackFoot, feedbackKinds, feedbackMenuLabels, feedbackRowButton, feedbackRowTitles } from "../../shared/feedback";
+import { speedCopySaidMs, speedCopyTexts } from "../../shared/speed-record";
 import type { AppInfo, HerdrDesktopBridge, HostView } from "../../shared/ipc-contract";
 import {
   canDeleteUploads,
@@ -51,6 +54,7 @@ import {
   deleteConfirmMessage,
   deleteConfirmTitle,
   deleteOutcome,
+  leavesDevice,
   privacyLine,
   sendPressesReturnFoot,
   settingsKey,
@@ -167,6 +171,33 @@ interface RowParts {
 }
 
 /** One row: title, help and status on the left; the value or actions on the right (stacked when the page is narrow). */
+/**
+ * Copy speed timings: every kept timing record's line to the clipboard (main writes it), then "Copied" for a moment;
+ * with none, "No timings yet" and nothing copied. It opens nothing and sends nothing.
+ */
+export function SpeedCopyButton({ bridge }: { readonly bridge: Pick<HerdrDesktopBridge, "copySpeedTimings"> }) {
+  const [said, setSaid] = useState<string | null>(null);
+  useEffect(() => {
+    if (said === null) return;
+    const timer = setTimeout(() => setSaid(null), speedCopySaidMs);
+    return () => clearTimeout(timer);
+  }, [said]);
+  return (
+    <button
+      className="btn sm"
+      disabled={typeof bridge.copySpeedTimings !== "function"}
+      onClick={() => {
+        void bridge.copySpeedTimings?.().then(
+          (count) => setSaid(count > 0 ? speedCopyTexts.copied : speedCopyTexts.none),
+          () => setSaid(null),
+        );
+      }}
+    >
+      {said ?? speedCopyTexts.button}
+    </button>
+  );
+}
+
 function row(key: string, parts: RowParts) {
   return (
     <div className={parts.className === undefined ? "set-row" : `set-row ${parts.className}`} key={key} {...parts.data}>
@@ -1097,6 +1128,14 @@ export function SettingsPage(props: SettingsPageProps) {
         </div>,
       )}
       {section(
+        "leaves",
+        leavesDevice.title,
+        leavesDevice.lead,
+        <div className="set-group" data-leaves="">
+          {leavesDevice.rows.map((line) => row(`leaves-${line.id}`, { title: line.title, help: line.text, data: { "data-leaves-row": line.id } }))}
+        </div>,
+      )}
+      {section(
         "agent-clis",
         "Agent CLIs",
         `An agent whose CLI says on its screen that it has a newer version, read from the same few lines as before. Covered: ${coveredNames.join(" and ")}.`,
@@ -1183,16 +1222,20 @@ export function SettingsPage(props: SettingsPageProps) {
           title: feedbackRowTitles[kind],
           data: { "data-feedback": kind },
           control: (
-            <button
-              className="btn sm"
-              aria-label={feedbackMenuLabels[kind]}
-              title={feedbackMenuLabels[kind]}
-              disabled={typeof bridge.openFeedback !== "function"}
-              onClick={() => bridge.openFeedback?.(kind)}
-            >
-              {feedbackRowButton}
-              <ExternalIcon size={12} />
-            </button>
+            <>
+              <button
+                className="btn sm"
+                aria-label={feedbackMenuLabels[kind]}
+                title={feedbackMenuLabels[kind]}
+                disabled={typeof bridge.openFeedback !== "function"}
+                onClick={() => bridge.openFeedback?.(kind)}
+              >
+                {feedbackRowButton}
+                <ExternalIcon size={12} />
+              </button>
+              {/* Beside Report a problem: the kept timings' lines to the clipboard, nothing opened or sent. */}
+              {kind === "problem" ? <SpeedCopyButton bridge={bridge} /> : null}
+            </>
           ),
         }),
       )}

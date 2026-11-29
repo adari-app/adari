@@ -135,7 +135,8 @@ const reads = (reader: FakeTranscriptReader): string[] => reader.calls.filter((c
 
 describe("ChatFeed: a cold first load", () => {
   it("reads only the end of a long chat: one 512 KB read holds more than a screenful", async () => {
-    // A screenful is four turns or 20 items, read back in 1 to 4 MB reads, every byte once.
+    // A screenful is four turns or 20 items, read back in 1 to 4 MB reads, every byte once, 16 MB over the link
+    // at most (24 MB while nothing shows).
     expect(standardColdLoad).toEqual({
       window: 512 * 1_024,
       turns: 4,
@@ -143,6 +144,8 @@ describe("ChatFeed: a cold first load", () => {
       chunkBytes: 2 * 1_024 * 1_024,
       readBytes: [1_024 * 1_024, 4 * 1_024 * 1_024],
       readsOnce: true,
+      readBackBytes: 16 * 1_024 * 1_024,
+      emptyReadBackBytes: 24 * 1_024 * 1_024,
     });
     const text = turns(0, 200);
     expect(bytes(text)).toBeGreaterThan(6_000_000);

@@ -18,12 +18,13 @@ import {
   type TranscriptFileReader,
   type TranscriptIdentityRead,
   type TranscriptIdentityReading,
+  type LargerFrames,
   type TranscriptReadOptions,
   type TranscriptWatch,
   type TranscriptWatchSink,
   type TranscriptWatching,
 } from "../../shared/chat/feed";
-import { omitBytes, rebuildOmitted, relayFrameBytes, relayGrowthBytes } from "../../shared/chat/blobs";
+import { omitBytes, rebuildOmitted, relayFrameBytes, relayGrowthBytes, type BlobRange } from "../../shared/chat/blobs";
 import {
   CancelledError,
   OutputCollector,
@@ -82,6 +83,104 @@ const isNotFound = (error: unknown): boolean =>
 /** The most one relay `read` frame returns (docs/relay.md). */
 const relayReadMaxBytes = relayFrameBytes;
 
+/** A read nobody waits on (TranscriptReadOptions.background) goes as relay frames of at most this. */
+export const backgroundFrameBytes = relayReadChunkBytes;
+
+/**
+ * Reads nobody waits on, on one machine: one at a time, its relay frames one after another (so one frame is in
+ * flight), the chat on show's before a warming chat's, each kind in the order asked; a warming chat's read gives
+ * the lane to the chat on show's between its frames. What is written meanwhile (a read the person waits on, a
+ * pane's screen, Herdr's requests) waits behind that one frame at most, not behind megabytes of them.
+ */
+export class BackgroundLane {
+  private busy = false;
+  private readonly shown: (() => void)[] = [];
+  private readonly warming: (() => void)[] = [];
+
+  /** Runs `read` with the lane; it calls `between()` before each frame after its first. */
+  async run<T>(kind: "shown" | "warming", read: (between: () => Promise<void>) => Promise<T>): Promise<T> {
+    await this.enter(kind, false);
+    try {
+      return await read(async () => {
+        if (kind !== "warming" || this.shown.length === 0) return;
+        // The chat on show's read goes first; this one is next of the warming ones.
+        this.leave();
+        await this.enter(kind, true);
+      });
+    } finally {
+      this.leave();
+    }
+  }
+
+  private enter(kind: "shown" | "warming", first: boolean): Promise<void> {
+    if (!this.busy) {
+      this.busy = true;
+      return Promise.resolve();
+    }
+    // Its turn is handed over by the one before (the lane stays busy).
+    return new Promise((resolve) => {
+      const queue = kind === "shown" ? this.shown : this.warming;
+      if (first) queue.unshift(resolve);
+      else queue.push(resolve);
+    });
+  }
+
+  private leave(): void {
+    const next = this.shown.shift() ?? this.warming.shift();
+    if (next === undefined) this.busy = false;
+    else next();
+  }
+}
+
+/**
+ * A read in frames whose file changed between them: another inode, or a size below one a frame before it gave
+ * (cut short). Its bytes would be two versions of the file, so it is refused, as a failed read.
+ */
+export class RangeChangedError extends Error {
+  constructor() {
+    super("The transcript changed between the frames of one read");
+    this.name = "RangeChangedError";
+  }
+}
+
+/**
+ * The next frame of a read in the lane with `left` bytes still to read: 512 KB, or what the chat on show's read back
+ * may take while its saved chat is on show (`larger`, asked now), at most a relay frame's 4 MB.
+ */
+function frameLength(left: number, larger: LargerFrames | undefined): number {
+  const allowed = larger === undefined ? 0 : larger.frame(left);
+  return Math.min(left, allowed > backgroundFrameBytes ? Math.min(allowed, relayReadMaxBytes) : backgroundFrameBytes);
+}
+
+/**
+ * The runs a frame larger than 512 KB left out, cut where 512 KB frames of the same read (from `from`) would have
+ * cut them: a run put back or an image fetched later asks for each piece as after 512 KB frames, never for more.
+ */
+function ordinaryRuns(omitted: readonly BlobRange[], from: number): BlobRange[] {
+  const out: BlobRange[] = [];
+  for (const [start, length] of omitted) {
+    for (let at = start; at < start + length; ) {
+      const edge = from + (Math.floor((at - from) / backgroundFrameBytes) + 1) * backgroundFrameBytes;
+      const end = Math.min(start + length, edge);
+      out.push([at, end - at]);
+      at = end;
+    }
+  }
+  return out;
+}
+
+/** Whether a frame read after `before` is of the same file, no shorter (an append between them is fine). */
+const sameFileAfter = (before: { readonly ino: number; readonly size: number }, next: { readonly ino: number; readonly size: number }): boolean =>
+  next.ino === before.ino && next.size >= before.size;
+
+/** Reads of one file one after another as one: the first's inode, the last's size, the bytes and runs in order. */
+function joinedReads(parts: readonly TranscriptIdentityRead[]): TranscriptIdentityRead | null {
+  if (parts.length <= 1) return parts[0] ?? null;
+  const omitted = parts.flatMap((part) => part.omitted ?? []);
+  const data = new Uint8Array(Buffer.concat(parts.map((part) => part.data)));
+  return { size: parts.at(-1)!.size, ino: parts[0]!.ino, data, ...(omitted.length === 0 ? {} : { omitted }) };
+}
+
 /** A relay refusal that SFTP may still answer (a path the relay will not read, a frame it would not take). */
 const sftpMayAnswer = (error: unknown): boolean => error instanceof RelayRefusedError && error.code !== "io";
 
@@ -117,6 +216,8 @@ export class SshTranscriptReader
    * relay, which ignores fields it does not know): from then on it reads without them.
    */
   private omits = true;
+  /** This machine's reads nobody waits on. */
+  private readonly lane = new BackgroundLane();
 
   constructor(
     private readonly config: SshHostConfig,
@@ -203,16 +304,46 @@ export class SshTranscriptReader
   /**
    * One relay `read` frame: the file's size and inode and up to `maxBytes` from
    * `offset` (at most the relay's 4 MiB); null while the relay is not up (the feed asks the size and reads
-   * over SFTP) or for a Cursor store's view. TranscriptNotFoundError when the file is gone.
+   * over SFTP) or for a Cursor store's view. TranscriptNotFoundError when the file is gone. One nobody waits on
+   * (`background`) goes in this machine's lane as frames of 512 KB, joined up to a short one; RangeChangedError when
+   * the file was replaced or cut between them. The chat on show's read back while its saved chat is on show
+   * (`larger`, with `background: "shown"` only) takes each frame's size from the feed, asked before that frame; the
+   * runs a larger frame leaves out are listed as 512 KB frames would list them (`ordinaryRuns`).
    */
   async readWithIdentity(path: string, offset: number, maxBytes: number, options: TranscriptReadOptions = {}): Promise<TranscriptIdentityRead | null> {
     if (isStorePath(path) || this.relay === null) return null;
     const max = Math.max(0, Math.min(Math.floor(maxBytes), relayReadMaxBytes));
     const from = Math.max(0, Math.floor(offset));
     const tail = options.tail === undefined ? undefined : Math.max(0, Math.min(Math.floor(options.tail), relayReadMaxBytes));
+    const omit = options.omit === true;
+    const kind = options.background;
+    if (kind === undefined) return this.identityFrame(path, from, max, tail, omit);
+    // A tail read is one frame, as asked.
+    if (tail !== undefined || max <= backgroundFrameBytes) return this.lane.run(kind, () => this.identityFrame(path, from, max, tail, omit));
+    const larger = kind === "shown" ? options.larger : undefined;
+    return this.lane.run(kind, async (between) => {
+      const parts: TranscriptIdentityRead[] = [];
+      for (let at = from; at < from + max; ) {
+        if (parts.length > 0) await between();
+        const length = frameLength(from + max - at, larger);
+        const part = await this.identityFrame(path, at, length, undefined, omit);
+        // No relay now: the feed reads another way (what came is not kept).
+        if (part === null) return null;
+        // Another file, or this one cut short, since the frame before: no range of two versions.
+        if (parts.length > 0 && !sameFileAfter(parts.at(-1)!, part)) throw new RangeChangedError();
+        parts.push(part.data.length > backgroundFrameBytes && part.omitted !== undefined ? { ...part, omitted: ordinaryRuns(part.omitted, from) } : part);
+        at += part.data.length;
+        if (part.data.length < length) break;
+      }
+      return joinedReads(parts);
+    });
+  }
+
+  /** One relay `read` frame (readWithIdentity's), sent at once. */
+  private async identityFrame(path: string, from: number, max: number, tail: number | undefined, omit: boolean): Promise<TranscriptIdentityRead | null> {
     const relayed = await this.onRelay(async (relay) => {
       // Relay v1.2, client rules 1 and 2: base64 runs left out, the bytes rebuilt in file offsets.
-      if (options.omit === true && this.omits) {
+      if (omit && this.omits) {
         const omitted = await this.omitRead(relay, path, from, max, tail);
         if (omitted !== undefined) return omitted;
       }
@@ -452,22 +583,51 @@ export class SshTranscriptReader
     ).catch(() => null);
   }
 
-  read(path: string, offset: number, maxBytes: number): Promise<Uint8Array> {
+  read(path: string, offset: number, maxBytes: number, options: TranscriptReadOptions = {}): Promise<Uint8Array> {
     const length = Math.max(0, Math.min(Math.floor(maxBytes), maxReadBytes));
     if (length === 0) return Promise.resolve(new Uint8Array(0));
     const from = Math.max(0, Math.floor(offset));
     const store = this.stores.of(path);
     if (store !== null) return store.read(path, from, length);
-    return this.fileRead(path, from, length);
+    return this.fileRead(path, from, length, options.background);
   }
 
-  /** A file's bytes from `from`, at most `length` (SFTP, or relay reads while the relay is up); a Cline document's whole read too. */
-  private fileRead(path: string, from: number, length: number): Promise<Uint8Array> {
+  /**
+   * A file's bytes from `from`, at most `length` (SFTP, or relay reads while the relay is up); a Cline document's
+   * whole read too. `background`: the relay reads go in this machine's lane, one after another.
+   */
+  private fileRead(path: string, from: number, length: number, background?: "shown" | "warming"): Promise<Uint8Array> {
     if (length === 0) return Promise.resolve(new Uint8Array(0));
     const sftp = (): Promise<Uint8Array> => this.withLink("Reading the transcript", (link) => readRange(link.sftp, path, from, length));
     // Relay reads (one trip) while the relay is up; SFTP otherwise.
     if (this.relay === null) return sftp();
-    return this.onRelay((relay) => this.relayRange(relay, path, from, length)).then((relayed) => (relayed !== null ? relayed.value : sftp()));
+    const relayed = (relay: RelayClient): Promise<Uint8Array> =>
+      background === undefined ? this.relayRange(relay, path, from, length) : this.relayInLane(relay, path, from, length, background);
+    return this.onRelay(relayed).then((answer) => (answer !== null ? answer.value : sftp()));
+  }
+
+  /**
+   * Up to `length` bytes from `offset` in relay reads of 512 KB, one after another in this machine's lane, up to a
+   * short one; RangeChangedError when the file was replaced or cut between them.
+   */
+  private relayInLane(relay: RelayClient, path: string, offset: number, length: number, kind: "shown" | "warming"): Promise<Uint8Array> {
+    return this.lane.run(kind, async (between) => {
+      const parts: Uint8Array[] = [];
+      let before: RelayRead | null = null;
+      for (let at = 0; at < length; ) {
+        if (parts.length > 0) await between();
+        const ask = Math.min(relayReadChunkBytes, length - at);
+        const answer = await relay.read(path, offset + at, ask, this.timeoutMs);
+        if (answer === null) throw new TranscriptNotFoundError(path);
+        // Another file, or this one cut short, since the frame before: no range of two versions.
+        if (before !== null && !sameFileAfter(before, answer)) throw new RangeChangedError();
+        before = answer;
+        parts.push(answer.data);
+        at += answer.data.length;
+        if (answer.data.length < ask) break;
+      }
+      return parts.length === 1 ? parts[0]! : new Uint8Array(Buffer.concat(parts));
+    });
   }
 
   /**

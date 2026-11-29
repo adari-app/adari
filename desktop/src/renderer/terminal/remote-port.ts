@@ -14,6 +14,8 @@ import type { HerdrDesktopBridge, UploadedAttachment } from "../../shared/ipc-co
 import type { TerminalPort } from "./TerminalView";
 import { uploadsStore } from "../settings/uploads-store";
 
+import type { TerminalTimes } from "../speed-watches";
+
 export type RemoteTerminalState = "idle" | "opening" | "open" | "ended" | "failed" | "disposed";
 
 function describe(error: unknown): string {
@@ -41,6 +43,8 @@ export class RemoteTerminalPort implements TerminalPort {
     private readonly paneId: string,
     private readonly onExit: (reason: string | null) => void,
     private readonly onError: (message: string) => void,
+    /** Its timing (speed-watches.ts): told what the port does anyway; absent in older tests. */
+    private readonly timing?: TerminalTimes,
   ) {
     this.unsubscribers.push(
       bridge.onTerminalData((event) => {
@@ -54,6 +58,7 @@ export class RemoteTerminalPort implements TerminalPort {
       }),
       bridge.onTerminalExit((event) => {
         if (this.stateValue === "open" && event.sessionId === this.sessionId) {
+          this.timing?.failed();
           this.end("ended");
           this.onExit(event.reason);
         } else if (this.stateValue === "opening") {
@@ -82,6 +87,7 @@ export class RemoteTerminalPort implements TerminalPort {
   /** The view's terminal parsed `bytes` more of this session's output; main is told, gathered. */
   parsed(bytes: number): void {
     if (this.stateValue !== "open" || this.sessionId === null || bytes <= 0) return;
+    if (this.listeners.size > 0) this.timing?.parsed();
     const first = this.parsedBytes === 0;
     this.parsedBytes += bytes;
     if (!first) return;
@@ -122,10 +128,12 @@ export class RemoteTerminalPort implements TerminalPort {
     }
     if (this.stateValue !== "idle") return;
     this.stateValue = "opening";
+    this.timing?.opening();
     this.bridge.openTerminal({ hostId: this.hostId, paneId: this.paneId, cols, rows }).then(
       ({ sessionId }) => this.opened(sessionId, cols, rows),
       (error: unknown) => {
         if (this.stateValue !== "opening") return;
+        this.timing?.failed();
         this.end("failed");
         this.onError(describe(error));
       },
@@ -140,9 +148,11 @@ export class RemoteTerminalPort implements TerminalPort {
     }
     this.stateValue = "open";
     this.sessionId = sessionId;
+    this.timing?.opened();
     for (const bytes of this.early.get(sessionId) ?? []) this.deliver(bytes);
     this.early.clear();
     if (this.earlyExit.has(sessionId)) {
+      this.timing?.failed();
       const reason = this.earlyExit.get(sessionId) ?? null;
       this.end("ended");
       this.onExit(reason);
@@ -170,6 +180,7 @@ export class RemoteTerminalPort implements TerminalPort {
     }
     this.finishers.clear();
     const sessionId = this.stateValue === "open" ? this.sessionId : null;
+    this.timing?.left();
     this.end("disposed");
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
     this.listeners.clear();

@@ -49,6 +49,15 @@
 //   descriptions, `Type something.`, a rule, `Chat about this` and the footer
 //   `Enter to select · ↑/↓ to navigate · Esc to cancel`. Its answer is the
 //   option's digit alone, then reads (answerer.ts).
+// - By the same pane rule, Claude Code's confirmation after a model change in
+//   a running conversation (`claudeSwitchModel`): "Switch model?", "Your next
+//   response will be slower and use more tokens", the sentence that names the
+//   new model (wrapped rows read as one text), "1. Yes, switch to <name>",
+//   "2. No, go back", one marked `❯`, and the footer "Enter to confirm · Esc
+//   to cancel", whole at the bottom. That footer is never a general one (the
+//   folder trust question draws it too and stays unmatched). Its keys are the
+//   footer's: Return for the marked choice, Esc for "No, go back"; "Yes" while
+//   the mark is on "No" is answered in the Terminal. Then reads (answerer.ts).
 // - Claude Code draws a command (or a diff)
 //   taller than the 40 lines read whole, so its section header ("Bash
 //   command") lands above the read. On a Claude pane a full read that ends in
@@ -76,7 +85,10 @@
 //   file or an edit (`agyAsk`: the title over a rule, the command or the path
 //   with its diff, the question, the numbered choices, the footer and "esc to
 //   cancel"), answered with the digit alone. Each only whole at the bottom of
-//   the screen; the same words anywhere else are ordinary text.
+//   the screen; the same words anywhere else are ordinary text. A file
+//   question outside the workspace has a third choice and a reason row (seen
+//   2026-11-28), and a long file a "more lines" row; a frame taller than the
+//   40-row read is read once more at 200 rows, as Claude's is.
 //
 // Swift counts Characters; this port counts code points (the same for every
 // row a supported agent draws).
@@ -104,6 +116,7 @@ export interface PromptOption {
   /**
    * A choice of Codex's update question whose key the app does not know for certain (neither the
    * marked one, Return, nor Skip, Esc): its button shows the Terminal, and nothing is ever sent for it (`keys` empty).
+   * And "Yes, switch to <name>" of Claude Code's "Switch model?" confirmation while the mark is on "No, go back".
    */
   readonly inTerminal?: boolean;
 }
@@ -112,12 +125,25 @@ export interface PromptOption {
  * `grok` is Grok 1.0.70's approval frame (its digit alone).
  * `codexForm` is Codex 0.166.0's tool-call question (its digit alone).
  * `claudeAsk` is Claude Code 2.1.325's question dialog, one question, one choice (its digit alone).
+ * `claudeSwitchModel` is Claude Code's "Switch model?" confirmation (Return for the marked choice, Esc for "No, go back").
  * `agyAsk` is Antigravity CLI 1.5.13's permission question (its digit alone); `agyTrust` its folder trust
  * question (Return for the marked choice, the arrow then Return for the other).
  * `codexQuestion` is Codex 0.171.0's own question in Plan mode (its request_user_input tool; its digit alone, then
  * reads); `codexPlan` its "Implement this plan?" list after a plan (its digit alone, then reads).
  */
-export type PromptKind = "menu" | "yesNo" | "grok" | "codexForm" | "codexUpdate" | "codexQuestion" | "codexPlan" | "claudeAsk" | "agyAsk" | "agyTrust";
+export type PromptKind =
+  | "menu"
+  | "yesNo"
+  | "grok"
+  | "codexForm"
+  | "codexUpdate"
+  | "codexQuestion"
+  | "codexPlan"
+  | "claudeAsk"
+  | "claudeSwitchModel"
+  | "agyAsk"
+  | "agyTrust"
+  | "agySurvey";
 
 /** The one context line under the question. */
 export type PromptContext =
@@ -176,6 +202,11 @@ export interface PromptMatch {
   readonly askHeader?: string;
   /** Codex's own question's header row ("Question 1/2 (2 unanswered)"), as numbers; absent elsewhere. */
   readonly codexProgress?: CodexQuestionProgress;
+  /**
+   * The rows under Claude Code's "Switch model?" title, as one text: the cost row, a line break, the sentence (its
+   * wrapped rows joined); absent elsewhere. The card's words only (the fingerprint keeps the rows and the same words).
+   */
+  readonly explanation?: string;
 }
 
 /** Where Codex's own question stands: question `index` of `total`, `unanswered` of them not answered yet. */
@@ -212,9 +243,11 @@ export type PromptReading =
   /**
    * Not a complete prompt Adari can answer: the card shows these lines and no
    * buttons. `cut` when they end Claude's frame
-   * read without its header.
+   * read without its header. `agyTrace` when read on an agy pane whose
+   * screen ends in one of agy's footers (agyTrace): one of its questions this
+   * cannot read.
    */
-  | { readonly type: "unmatched"; readonly lines: readonly string[]; readonly cut?: CutFrame };
+  | { readonly type: "unmatched"; readonly lines: readonly string[]; readonly cut?: CutFrame; readonly agyTrace?: true };
 
 export function readingMatch(reading: PromptReading | null | undefined): PromptMatch | null {
   return reading?.type === "matched" ? reading.match : null;
@@ -261,9 +294,9 @@ function questionWords(sections: readonly WrapSection[], frame: WrapFrame): Pick
   return { question: null, questionRows: sections.flatMap((section) => section.rows).map((row) => row.replace(/ +$/u, "")).filter((row) => rowWords(row) !== "") };
 }
 
-/** The option a card leads with: a menu's Return pick (or first), never session-wide or "No, tell…"; none for `[y/N]`. */
+/** The option a card leads with: a menu's Return pick (or first), never session-wide or "No, tell…"; none for `[y/N]` or the feedback survey. */
 export function primaryOption(match: PromptMatch): PromptOption | null {
-  if (match.kind === "yesNo") return null;
+  if (match.kind === "yesNo" || match.kind === "agySurvey") return null;
   const eligible = match.options.filter((option) => !option.isSessionWide && !option.opensComposer);
   return eligible.find((option) => option.isReturnDefault) ?? eligible[0] ?? null;
 }
@@ -374,9 +407,10 @@ export function matchPrompt(text: string, paneID: string, agentKind: string | nu
     const agy = agyQuestion(text, paneID);
     if (agy !== null) return { type: "matched", match: agy };
   }
-  // Claude Code's question dialog: on a Claude pane, or one whose agent is not known; never on another agent's.
+  // Claude Code's question dialog and its "Switch model?" confirmation: on a Claude pane, or one whose agent is not
+  // known; never on another agent's.
   if (kind === undefined || kind === "claude") {
-    const ask = claudeAsk(text, paneID);
+    const ask = claudeAsk(text, paneID) ?? claudeSwitchModel(text, paneID);
     if (ask !== null) return { type: "matched", match: ask };
   }
   const raw = readRows(text);
@@ -389,7 +423,7 @@ export function matchPrompt(text: string, paneID: string, agentKind: string | nu
     columns: fitsColumns(drawn, columns),
   };
   // On an agy pane agy's own reader is the only one: a screen it rejects is never a general menu or [y/N] card.
-  if (kind === agyKind) return { type: "unmatched", lines: tail(screen) };
+  if (kind === agyKind) return { type: "unmatched", lines: tail(screen), ...(agyTrace(text) ? { agyTrace: true as const } : {}) };
   const menu = matchMenu(screen, paneID);
   if (menu !== null) return { type: "matched", match: menu };
   const yesNo = matchYesNo(screen, paneID);
@@ -410,17 +444,24 @@ export function readingCut(reading: PromptReading | null | undefined): CutFrame 
 /**
  * Whether `text`, a read of a pane of
  * `agentKind`, ends in Claude Code's approval frame cut off at its top (a full
- * read, a Claude pane only): the card reads again with `promptTallReadLines`.
+ * read, a Claude pane), or in one of Antigravity CLI's permission questions
+ * with its title above the read (a full read, an agy pane: agyAskCut): the
+ * card reads again with `promptTallReadLines`. No other pane, and no other
+ * screen, is read taller.
  */
 export function needsTallRead(text: string, agentKind: string | null | undefined): boolean {
-  if (agentKind?.toLowerCase() !== "claude") return false;
+  const kind = agentKind?.toLowerCase();
+  // An agy pane: a full read ending in the whole bottom of one of its permission questions, its title above the read.
+  if (kind === agyKind) return readRows(text).length >= promptReadLines && agyAskCut(text);
+  if (kind !== "claude") return false;
   return readingCut(matchPrompt(text, "", "claude")) !== null;
 }
 
 /**
  * A blocked pane's screen as the card
  * reads it: its last `promptReadLines` lines, and once, when they end in
- * Claude's frame cut off at its top, its last `promptTallReadLines` instead.
+ * Claude's frame cut off at its top (or agy's permission question with its
+ * title above them: needsTallRead), its last `promptTallReadLines` instead.
  * The watch's reads and an answer's read take the same path, so the frame an
  * answer is bound to is read the same way again.
  */
@@ -1869,7 +1910,7 @@ export function codexUpdatePrompt(text: string, paneID: string): PromptMatch | n
     const base = { key, label, isReturnDefault: marked[index]!, isSessionWide: false, opensComposer: false };
     if (marked[index]) return { ...base, keys: ["Enter"] };
     if (label === "Skip") return { ...base, keys: ["Escape"] };
-    return { ...base, keys: [], inTerminal: true, detail: "Answered in the Terminal" };
+    return { ...base, keys: [], inTerminal: true, detail: answeredInTerminalDetail };
   });
   return {
     kind: "codexUpdate",
@@ -2531,6 +2572,161 @@ export function claudeAskTrace(text: string): boolean {
   });
 }
 
+// MARK: - Claude Code's "Switch model?" confirmation
+
+/**
+ * The footer under Claude Code's model switch confirmation, compared whole (collapsed, lowercased). Never one of the
+ * general footers (`promptFooters`): Claude's folder trust question draws the same one, and that stays at the Mac.
+ */
+export const claudeSwitchModelFooter = "enter to confirm · esc to cancel";
+/** Its title, in Claude's words: the card's question. */
+export const claudeSwitchModelTitle = "Switch model?";
+/** The row under the title, in Claude's words. */
+const claudeSwitchModelCost = "Your next response will be slower and use more tokens";
+/** The sentence its rows stand for (wrapped rows read as one text), the new model's name in it. */
+const claudeSwitchModelSentence = /^This conversation is cached for the current model\. Switching to (\S(?:.*\S)?) means the full history gets re-read\.$/u;
+/** Its first choice's words before the model's name, and its second choice, in Claude's words. */
+const claudeSwitchModelYes = "Yes, switch to ";
+const claudeSwitchModelNo = "No, go back";
+/** A choice row, the frame's padding off: the mark's cell (`❯` or blank), a space, 1 or 2, `. `, the words. */
+const claudeSwitchModelChoice = /^([❯ ]) ([12])\. (\S.*)$/u;
+/** The frame's left padding, in cells, at most: the same on its title, its rows of words and its choices. */
+const claudeSwitchModelPadding = 3;
+/** The sentence may wrap over this many rows (a narrow pane). */
+const claudeSwitchModelSentenceRows = 6;
+/** What a choice whose key is not known here says under its label (Codex's update question's too). */
+export const answeredInTerminalDetail = "Answered in the Terminal";
+
+/** The row at `index` is blank, a rule of `─` only, or above the read (none). */
+function blankOrRuleAbove(rows: readonly string[], index: number): boolean {
+  if (index < 0) return true;
+  const row = trimWhitespace(rows[index]!);
+  return row === "" || /^─+$/u.test(row);
+}
+
+/**
+ * Claude Code's confirmation after a model change in a running conversation, at the screen's end, as drawn from a
+ * screenshot of a wide pane (not recorded as text):
+ *
+ *     ──────────────────────────────── (maybe: a rule, a blank row or nothing)
+ *      Switch model?
+ *      Your next response will be slower and use more tokens
+ *
+ *      This conversation is cached for the current model. Switching to Fable 5.2 means the full history gets re-read.
+ *
+ *      ❯ 1. Yes, switch to Fable 5.2
+ *        2. No, go back
+ *
+ *      Enter to confirm · Esc to cancel
+ *
+ * Read from the bottom: the footer (compared whole) the last row with words (or over a named session's rows:
+ * `footerOverNameRule`); over it none or one blank row, `2. No, go back` and right over it `1. Yes, switch to <name>`,
+ * exactly one of them marked `❯`; none or one blank row; the sentence's rows (one to `claudeSwitchModelSentenceRows`,
+ * no blank between them, read as the one text they stand for as Ink wraps them: `partText`); none or one blank row;
+ * `Your next response will be slower and use more tokens` and right over it the title `Switch model?`, with a blank
+ * row, a rule of `─` or the read's top over it. The title, the row under it, the sentence's rows and the choices
+ * share one left padding of at most `claudeSwitchModelPadding` cells (the footer is compared collapsed, as Claude's
+ * other footers are). `<name>` is the same text in the sentence and in choice 1, not empty, on the choice's one row.
+ * Anything else (another word, a third choice, the frame higher up with Claude's input box under it, the folder
+ * trust question or another list under the same footer): null.
+ *
+ * Its keys are only the ones its footer names, never a digit or an arrow: Return answers the marked choice; Esc
+ * answers "No, go back" when it is not the marked one (both leave the model as it was); "Yes" while the mark is on
+ * "No" is answered in the Terminal (`inTerminal`, no keys). The fingerprint keeps the mark (where it sits picks what
+ * Return answers): the title, the cost row and the sentence's rows (body), the two choice rows, as drawn; the words
+ * keep the title, the cost row and the sentence as one text, and the choices.
+ */
+export function claudeSwitchModel(text: string, paneID: string): PromptMatch | null {
+  const rows = drawnRows(text);
+  let end = footerOverNameRule(readRows(text).map(withoutEscapes), rows, claudeSwitchModelFooter) ?? rows.length - 1;
+  while (end >= 0 && rows[end] === "") end -= 1;
+  if (end < 0 || normalisedLower(collapse(rows[end]!)) !== claudeSwitchModelFooter) return null;
+  // Over the footer: none or one blank row, then the two choices, one right over the other.
+  let second = end - 1;
+  if (second >= 0 && rows[second] === "") second -= 1;
+  const first = second - 1;
+  if (first < 0) return null;
+  // The title and the row under it, a few rows up: only the sentence's rows and two blank rows at most between.
+  let cost = -1;
+  for (let index = first - 1; index >= Math.max(0, first - claudeSwitchModelSentenceRows - 2); index -= 1) {
+    if (trimWhitespace(rows[index]!) === claudeSwitchModelCost) {
+      cost = index;
+      break;
+    }
+  }
+  const title = cost - 1;
+  if (title < 0) return null;
+  const padding = leadingSpaces(rows[title]!);
+  if (padding > claudeSwitchModelPadding) return null;
+  const pad = " ".repeat(padding);
+  const unpadded = (index: number): string | null => (rows[index]!.startsWith(pad) ? rows[index]!.slice(padding) : null);
+  if (unpadded(title) !== claudeSwitchModelTitle || unpadded(cost) !== claudeSwitchModelCost) return null;
+  if (!blankOrRuleAbove(rows, title - 1)) return null;
+  // The sentence: its rows between the cost row and the choices, a blank row allowed at either end.
+  let top = cost + 1;
+  if (rows[top] === "") top += 1;
+  let bottom = first - 1;
+  if (bottom >= top && rows[bottom] === "") bottom -= 1;
+  if (bottom < top || bottom - top + 1 > claudeSwitchModelSentenceRows) return null;
+  const sentenceRows: string[] = [];
+  for (let index = top; index <= bottom; index += 1) {
+    const row = unpadded(index);
+    if (row === null || row === "" || (index === top && row.startsWith(" "))) return null;
+    sentenceRows.push(row);
+  }
+  // The choices: 1 then 2, in Claude's words, exactly one marked.
+  const choices = [unpadded(first), unpadded(second)].map((row) => (row === null ? null : claudeSwitchModelChoice.exec(row)));
+  if (choices.some((found) => found === null)) return null;
+  const found = choices as RegExpExecArray[];
+  if (found[0]![2] !== "1" || found[1]![2] !== "2") return null;
+  const marked = found.map((choice) => choice[1] === "❯");
+  if (marked.filter(Boolean).length !== 1) return null;
+  // The sentence as the one text its rows stand for: Ink's wrap, the frame's edge at least its widest row.
+  const choiceRows = [unpadded(first)!, unpadded(second)!];
+  const frame: WrapFrame = { style: "ink", low: widest([claudeSwitchModelTitle, claudeSwitchModelCost, ...sentenceRows, ...choiceRows]), high: null };
+  const sentence = partText([{ rows: sentenceRows, next: 0, lines: false }], frame);
+  const said = sentence === null ? null : claudeSwitchModelSentence.exec(sentence);
+  if (sentence === null || said === null) return null;
+  const name = said[1]!;
+  const yes = `${claudeSwitchModelYes}${name}`;
+  if (found[0]![3] !== yes || found[1]![3] !== claudeSwitchModelNo) return null;
+  const explanation = `${claudeSwitchModelCost}\n${sentence}`;
+  const base = { isSessionWide: false, opensComposer: false };
+  const options: PromptOption[] = [
+    marked[0]
+      ? { ...base, key: "1", label: yes, isReturnDefault: true, keys: ["Enter"] }
+      : { ...base, key: "1", label: yes, isReturnDefault: false, keys: [], inTerminal: true, detail: answeredInTerminalDetail },
+    { ...base, key: "2", label: claudeSwitchModelNo, isReturnDefault: marked[1]!, keys: [marked[1] ? "Enter" : "Escape"] },
+  ];
+  return {
+    kind: "claudeSwitchModel",
+    question: claudeSwitchModelTitle,
+    options,
+    context: null,
+    fingerprint: {
+      rules: fingerprintRules,
+      paneID,
+      question: claudeSwitchModelTitle,
+      body: rows.slice(cost, bottom + 1).filter((row) => row !== ""),
+      options: [rows[first]!, rows[second]!],
+      words: { question: claudeSwitchModelTitle, body: explanation, options: choiceRows.join("\n") },
+    },
+    explanation,
+  };
+}
+
+/** A row of the confirmation's own, trimmed: its title, the row under it, or one of its two choices. */
+const claudeSwitchModelTraceRow = /^(?:(?:❯ )?1\. Yes, switch to \S.*|(?:❯ )?2\. No, go back|Switch model\?|Your next response will be slower and use more tokens)$/u;
+
+/**
+ * Some part of Claude Code's model switch confirmation is on screen, whole or not: its title, the row under it or one
+ * of its choices (not its footer alone: the folder trust question and other dialogs draw it too). After the key a read
+ * showing one is not proof the answer took: only a screen without any is.
+ */
+export function claudeSwitchModelTrace(text: string): boolean {
+  return drawnRows(text).some((row) => claudeSwitchModelTraceRow.test(trimWhitespace(row)));
+}
+
 // MARK: - the agent's text field
 
 /** The empty text field each supported agent kind draws at the bottom of its pane when it takes prose. */
@@ -2741,20 +2937,115 @@ const agyPathRows = 4;
 /** What the card says under "No, exit": agy quits on it. */
 export const agyExitDetail = "Antigravity CLI quits";
 
-/** The three permission questions: title, question, footer and the choices' words (a pattern where a command's prefix varies). */
-const agyAsks = [
+export type AgyAskKind = "command" | "create" | "edit";
+
+/** One choice of a permission question in agy's words; `wide`: a grant wider than this one question (`isSessionWide`). */
+interface AgyAskChoiceWords {
+  readonly words: RegExp;
+  readonly wide: boolean;
+}
+
+/** A permission question: its title, question and footer, and each set of choices it is drawn with, in order. */
+interface AgyAskWords {
+  readonly kind: AgyAskKind;
+  readonly title: string;
+  readonly question: string;
+  readonly footer: string;
+  readonly forms: readonly (readonly AgyAskChoiceWords[])[];
+}
+
+const agyChoice = (words: RegExp, wide = false): AgyAskChoiceWords => ({ words, wide });
+/**
+ * The file questions' middle choice when the file is outside the workspace: a grant for every such file after this
+ * one. Seen on the create question on 2026-11-28 (the CLI's version not known), with "Reason: outside workspace"
+ * over the question.
+ */
+const agyNonWorkspace = agyChoice(/^Yes, and always allow non-workspace access$/u, true);
+
+/**
+ * The three permission questions: title, question, footer and the choices' words (a pattern where a command's prefix
+ * varies). A file question is drawn with two choices, or with three when the file is outside the workspace. The edit
+ * question's three-choice form is assumed from the create question's (not seen live).
+ */
+const agyAsks: readonly AgyAskWords[] = [
   {
     kind: "command",
     title: "Command",
     question: "Run this command?",
     footer: agyCommandFooter,
-    labels: [/^Yes, run command$/u, /^Yes, and always allow in this conversation for commands that start with '.+'$/u, /^Yes, and always allow for commands that start with '.+' \(Persist to settings\.json\)$/u, /^No, cancel$/u],
+    forms: [
+      [
+        agyChoice(/^Yes, run command$/u),
+        // "Yes, and always allow …": for this conversation, or kept in settings.json.
+        agyChoice(/^Yes, and always allow in this conversation for commands that start with '.+'$/u, true),
+        agyChoice(/^Yes, and always allow for commands that start with '.+' \(Persist to settings\.json\)$/u, true),
+        agyChoice(/^No, cancel$/u),
+      ],
+    ],
   },
-  { kind: "create", title: "Create file", question: "Allow creation of this file?", footer: agyFileFooter, labels: [/^Yes, allow creation$/u, /^No, deny creation$/u] },
-  { kind: "edit", title: "Pending edit", question: "Accept this file edit?", footer: agyFileFooter, labels: [/^Yes, accept this change$/u, /^No, reject this change$/u] },
-] as const;
+  {
+    kind: "create",
+    title: "Create file",
+    question: "Allow creation of this file?",
+    footer: agyFileFooter,
+    forms: [
+      [agyChoice(/^Yes, allow creation$/u), agyChoice(/^No, deny creation$/u)],
+      [agyChoice(/^Yes, allow creation$/u), agyNonWorkspace, agyChoice(/^No, deny creation$/u)],
+    ],
+  },
+  {
+    kind: "edit",
+    title: "Pending edit",
+    question: "Accept this file edit?",
+    footer: agyFileFooter,
+    forms: [
+      [agyChoice(/^Yes, accept this change$/u), agyChoice(/^No, reject this change$/u)],
+      [agyChoice(/^Yes, accept this change$/u), agyNonWorkspace, agyChoice(/^No, reject this change$/u)],
+    ],
+  },
+];
 
-export type AgyAskKind = (typeof agyAsks)[number]["kind"];
+/**
+ * A file question's reason row, the last row with words of its body ("Reason: outside workspace"; the edit
+ * question's right before or right after its hint row, assumed): read whole, trimmed.
+ */
+const agyReasonRow = /^Reason: \S/u;
+/** The row under a file cut short: "… 195 more lines (f for full diff)", read trimmed (its indent not known). */
+const agyMoreRow = /^… (\d+) more lines? \(f for full diff\)$/u;
+
+/** A file question's rows under its path row, as the card reads them. */
+export interface AgyFileRows {
+  /** The file's rows: the hint over the edit question, the reason and the "more lines" row left out. */
+  readonly rows: readonly string[];
+  /** The reason row in agy's words ("Reason: outside workspace"); null without one. */
+  readonly reason: string | null;
+  /** The rows the question itself says it does not show ("… N more lines"); 0 without that row. */
+  readonly more: number;
+}
+
+/**
+ * A file question's rows with words under its path row, read: one reason row as the last of them (on the edit
+ * question also right before a last hint row) is the reason; two reason rows, or one anywhere else, stay rows of the
+ * file. Then the hint rows are left out, and a "more lines" row as the last row left is its count. Null when the
+ * edit question's hint is not its last row (the reason aside): no file question has been seen so.
+ */
+export function agyFileRows(rows: readonly string[], kind: AgyAskKind): AgyFileRows | null {
+  const words = rows.map(trimWhitespace);
+  const reasons = words.flatMap((row, at) => (agyReasonRow.test(row) ? [at] : []));
+  const last = words.length - 1;
+  const at = reasons.length !== 1 ? -1 : reasons[0] === last || (kind === "edit" && reasons[0] === last - 1 && words[last] === agyEditHint) ? reasons[0]! : -1;
+  const rest = at < 0 ? rows : rows.filter((_, index) => index !== at);
+  if (kind === "edit" && rest.slice(0, -1).some((row) => trimWhitespace(row) === agyEditHint)) return null;
+  const file = rest.filter((row) => trimWhitespace(row) !== agyEditHint);
+  const more = agyMoreRow.exec(trimWhitespace(file[file.length - 1] ?? ""));
+  return { rows: more === null ? file : file.slice(0, -1), reason: at < 0 ? null : words[at]!, more: more === null ? 0 : Number(more[1]) };
+}
+
+/** Whether `row` is a reason row or a "more lines" row (a section of its own in the question's words). */
+function agyOwnLine(row: string): boolean {
+  const words = trimWhitespace(row);
+  return agyReasonRow.test(words) || agyMoreRow.test(words);
+}
 
 /** The last non-blank row at or above `from` (-1: none). */
 function lastWords(rows: readonly string[], from: number): number {
@@ -2865,39 +3156,22 @@ interface AgyChoice {
   readonly drawn: readonly string[];
 }
 
+/** The bottom of a permission question: which question, which of its forms, its choices and its question's row. */
+interface AgyAskBottom {
+  readonly ask: AgyAskWords;
+  readonly form: readonly AgyAskChoiceWords[];
+  readonly choices: readonly AgyChoice[];
+  readonly questionRow: number;
+  readonly question: string;
+}
+
 /**
- * Antigravity CLI's permission questions at the screen's end (agy 1.5.13, asked before a command, a new file or an
- * edit), read whole at the bottom:
- *
- *     Command                            Create file                       Pending edit
- *     ────────────                       ────────────                      ────────────
- *
- *     Requesting permission for:         /path/ask.txt  +1                 /path/notes.txt  +1 -1
- *        date                              1  +  hello                       1  -  alpha
- *                                                                            1  +  ALPHA
- *     Run this command?                  Allow creation of this file?
- *     > 1. Yes, run command              > 1. Yes, allow creation            shift+tab to auto-approve file edits
- *       2. Yes, and always allow …         2. No, deny creation            Accept this file edit?
- *       3. Yes, and always allow … (Persist to settings.json)               > 1. Yes, accept this change
- *       4. No, cancel                                                         2. No, reject this change
- *
- *       ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command      (a file's: ↑/↓ Navigate · f full diff)
- *     esc to cancel                                        Gemini 4 Hydrogen · low
- *
- * The last row with words is "esc to cancel" (the model line at its right maybe); the footer right above it; then
- * (blank rows allowed) the numbered choices from 1, in agy's words for that question, exactly one marked `>`, a choice's
- * wrapped rows joined; the question right above them; the body above it up to the rule; the title over the rule, the
- * read's first row or under a blank one. The command's body opens with "Requesting permission for:" and holds the
- * command; a file's opens with its path and counts. Anything else (another word, a fifth choice, a missing footer, two
- * markers or none, the frame with more rows under it): null.
- *
- * A choice's answer is its digit alone (a digit answers at once there). The fingerprint holds the title, every row
- * between the rule and the question and the choices' rows, each as read (rawRows: blank rows and spaces kept), not
- * where the marker sits. On an agy pane nothing else reads the screen (matchPrompt): a frame this rejects is unmatched.
+ * The bottom of one of agy's permission questions at the screen's end, read whole: "esc to cancel" the last row with
+ * words (the model line at its right maybe), a known footer right above it, then (blank rows allowed) the numbered
+ * choices from 1 in that question's words, exactly one marked `>`, and the question right above them. Null for
+ * anything else. Nothing above the question is read here.
  */
-export function agyAsk(text: string, paneID: string): PromptMatch | null {
-  const rows = drawnRows(text);
-  const raw = rawRows(text);
+function agyAskBottom(rows: readonly string[], raw: readonly string[]): AgyAskBottom | null {
   const cancel = lastWords(rows, rows.length - 1);
   if (cancel < 0 || !agyCancelRow.test(trimWhitespace(rows[cancel]!))) return null;
   const tail = agyCancelRow.exec(trimWhitespace(rows[cancel]!))![1];
@@ -2937,8 +3211,53 @@ export function agyAsk(text: string, paneID: string): PromptMatch | null {
   if (questionRow < 0) return null;
   const question = trimWhitespace(rows[questionRow]!);
   const ask = agyAsks.find((candidate) => candidate.question === question && candidate.footer === footer);
-  if (ask === undefined || choices.length !== ask.labels.length) return null;
-  if (choices.some((choice, at) => !ask.labels[at]!.test(choice.label))) return null;
+  // Exactly one of its forms, choice for choice: another set or order is not this question.
+  const form = ask?.forms.find((candidate) => candidate.length === choices.length && candidate.every((words, at) => words.words.test(choices[at]!.label)));
+  if (ask === undefined || form === undefined) return null;
+  return { ask, form, choices, questionRow, question };
+}
+
+/**
+ * Antigravity CLI's permission questions at the screen's end (agy 1.5.13, asked before a command, a new file or an
+ * edit), read whole at the bottom:
+ *
+ *     Command                            Create file                       Pending edit
+ *     ────────────                       ────────────                      ────────────
+ *
+ *     Requesting permission for:         /path/ask.txt  +1                 /path/notes.txt  +1 -1
+ *        date                              1  +  hello                       1  -  alpha
+ *                                                                            1  +  ALPHA
+ *     Run this command?                  Allow creation of this file?
+ *     > 1. Yes, run command              > 1. Yes, allow creation            shift+tab to auto-approve file edits
+ *       2. Yes, and always allow …         2. No, deny creation            Accept this file edit?
+ *       3. Yes, and always allow … (Persist to settings.json)               > 1. Yes, accept this change
+ *       4. No, cancel                                                         2. No, reject this change
+ *
+ *       ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command      (a file's: ↑/↓ Navigate · f full diff)
+ *     esc to cancel                                        Gemini 4 Hydrogen · low
+ *
+ * The last row with words is "esc to cancel" (the model line at its right maybe); the footer right above it; then
+ * (blank rows allowed) the numbered choices from 1, in agy's words for that question, exactly one marked `>`, a choice's
+ * wrapped rows joined; the question right above them; the body above it up to the rule; the title over the rule, the
+ * read's first row or under a blank one. The command's body opens with "Requesting permission for:" and holds the
+ * command; a file's opens with its path and counts. Anything else (another word, a fifth choice, a missing footer, two
+ * markers or none, the frame with more rows under it): null.
+ *
+ * A file question outside the workspace (seen on the create question, 2026-11-28; the edit question's assumed alike)
+ * has three choices, "Yes, and always allow non-workspace access" in the middle, and "Reason: outside workspace" as
+ * its body's last row; a file cut short says so on a row of its own, "… N more lines (f for full diff)" (agyFileRows).
+ * Both rows stay in the fingerprint as read. The frame may be taller than the first read: needsTallRead.
+ *
+ * A choice's answer is its digit alone (a digit answers at once there). The fingerprint holds the title, every row
+ * between the rule and the question and the choices' rows, each as read (rawRows: blank rows and spaces kept), not
+ * where the marker sits. On an agy pane nothing else reads the screen (matchPrompt): a frame this rejects is unmatched.
+ */
+export function agyAsk(text: string, paneID: string): PromptMatch | null {
+  const rows = drawnRows(text);
+  const raw = rawRows(text);
+  const bottom = agyAskBottom(rows, raw);
+  if (bottom === null) return null;
+  const { ask, form, choices, questionRow, question } = bottom;
   // The title over the rule, above the body.
   let rule = questionRow - 1;
   while (rule >= 0 && !agyRule.test(trimWhitespace(rows[rule]!))) rule -= 1;
@@ -2962,7 +3281,11 @@ export function agyAsk(text: string, paneID: string): PromptMatch | null {
   } else {
     const subject = agySubject.exec(trimWhitespace(body[0] ?? ""));
     if (subject === null) return null;
-    if (ask.kind === "edit" && body.slice(1, -1).some((row) => trimWhitespace(row) === agyEditHint)) return null;
+    // The rows under the path: the edit question's hint its last (the reason aside), else null.
+    const file = agyFileRows(body.slice(1), ask.kind);
+    if (file === null) return null;
+    // The outside-the-workspace form with two reason rows has not been seen: no button answers it.
+    if (form.some((choice) => choice.wide) && body.slice(1).filter((row) => agyReasonRow.test(trimWhitespace(row))).length > 1) return null;
     context = ask.kind === "create" ? { type: "file", name: subject[1]! } : { type: "diff", added: Number(subject[2]), removed: Number(subject[3] ?? "0") };
   }
   const options = choices.map(
@@ -2970,9 +3293,11 @@ export function agyAsk(text: string, paneID: string): PromptMatch | null {
       key: String(choice.number),
       label: choice.label,
       isReturnDefault: choice.marked,
-      // "Yes, and always allow …": for this conversation, or kept in settings.json.
-      isSessionWide: ask.kind === "command" && (at === 1 || at === 2),
+      // A grant wider than this one question (the table's `wide`): "always allow" a command's prefix, or any file
+      // outside the workspace.
+      isSessionWide: form[at]!.wide,
       opensComposer: false,
+      // Its own digit as read from its row.
       keys: [String(choice.number)],
     }),
   );
@@ -3017,6 +3342,10 @@ function agyAskWords(kind: AgyAskKind, raw: readonly string[], title: number, ru
     for (const row of rows) {
       if (trimWhitespace(row) === "") {
         current = null;
+      } else if (agyOwnLine(row)) {
+        // The reason row and the "more lines" row: a line each, nothing joined to them.
+        body.push({ rows: [row], next: 0, lines: false });
+        current = null;
       } else if (current === null || agyDiffStart.test(row)) {
         current = [row];
         body.push({ rows: current, next: 0, lines: false });
@@ -3040,9 +3369,88 @@ export function agyAskKind(match: Pick<PromptMatch, "kind" | "question">): AgyAs
   return agyAsks.find((ask) => ask.question === match.question)?.kind ?? null;
 }
 
-/** Antigravity CLI's question at the screen's end: its folder trust question, else a permission question; null for none. */
+/**
+ * The bottom of one of agy's permission questions whole at the end of `text` (agyAskBottom) with the title over its
+ * rule not in it: no rule above the question, or the rule the read's first row. A read of the last
+ * `promptReadLines` rows that ends so is read again taller (needsTallRead).
+ */
+export function agyAskCut(text: string): boolean {
+  const rows = drawnRows(text);
+  const bottom = agyAskBottom(rows, rawRows(text));
+  if (bottom === null) return false;
+  let rule = bottom.questionRow - 1;
+  while (rule >= 0 && !agyRule.test(trimWhitespace(rows[rule]!))) rule -= 1;
+  return rule <= 0;
+}
+
+/** Antigravity CLI's periodic feedback survey title, compared trimmed and exact. */
+export const agySurveyQuestion = "How's the CLI experience so far? Help us improve:";
+/** Its last row under the survey: "? for shortcuts", then maybe the mode/model line at the right edge. */
+const agyShortcutsRow = /^\? for shortcuts(?: {2,}(\S.*))?$/u;
+/** Its four bracketed choices in exact order with only spaces or tabs between them. */
+const agySurveyChoicesRow = /^\[1\] Good[ \t]+\[2\] Fine[ \t]+\[3\] Bad[ \t]+\[0\] Skip$/u;
+const agySurveyChoices = [
+  { key: "1", label: "Good" },
+  { key: "2", label: "Fine" },
+  { key: "3", label: "Bad" },
+  { key: "0", label: "Skip" },
+] as const;
+
+/**
+ * Antigravity CLI's feedback survey at the screen's end:
+ *
+ *     How's the CLI experience so far? Help us improve:
+ *     [1] Good  [2] Fine  [3] Bad  [0] Skip
+ *
+ *     ? for shortcuts                          auto · Gemini 4 Neon · high
+ *
+ * Matches only when the last row with words is "? for shortcuts" (optionally
+ * followed by the mode/model words), the previous non-blank row holds the exact
+ * four bracketed choices in order with only blanks between them, and the
+ * previous non-blank row trimmed is the exact survey title. Nothing but blank
+ * rows lies between the choices row and the last row. No choice is marked as
+ * the default; each button sends its own digit.
+ */
+export function agySurvey(text: string, paneID: string): PromptMatch | null {
+  const rows = drawnRows(text);
+  const raw = rawRows(text);
+  const last = lastWords(rows, rows.length - 1);
+  if (last < 0) return null;
+  const shortcuts = agyShortcutsRow.exec(trimWhitespace(rows[last]!));
+  if (shortcuts === null) return null;
+  if (shortcuts[1] !== undefined && !agyModeWords.test(shortcuts[1])) return null;
+  const choicesRow = lastWords(rows, last - 1);
+  if (choicesRow < 0 || !agySurveyChoicesRow.test(trimWhitespace(rows[choicesRow]!))) return null;
+  const questionRow = lastWords(rows, choicesRow - 1);
+  if (questionRow < 0 || trimWhitespace(rows[questionRow]!) !== agySurveyQuestion) return null;
+  const options = agySurveyChoices.map(
+    (choice): PromptOption => ({
+      key: choice.key,
+      label: choice.label,
+      isReturnDefault: false,
+      isSessionWide: false,
+      opensComposer: false,
+      keys: [choice.key],
+    }),
+  );
+  return {
+    kind: "agySurvey",
+    question: agySurveyQuestion,
+    options,
+    context: null,
+    fingerprint: {
+      rules: fingerprintRules,
+      paneID,
+      question: agySurveyQuestion,
+      body: [raw[questionRow]!, raw[last]!],
+      options: [raw[choicesRow]!],
+    },
+  };
+}
+
+/** Antigravity CLI's question at the screen's end: its folder trust question, a permission question, or its feedback survey; null for none. */
 export function agyQuestion(text: string, paneID: string): PromptMatch | null {
-  return agyTrust(text, paneID) ?? agyAsk(text, paneID);
+  return agyTrust(text, paneID) ?? agyAsk(text, paneID) ?? agySurvey(text, paneID);
 }
 
 /**

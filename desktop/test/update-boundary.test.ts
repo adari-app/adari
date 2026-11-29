@@ -211,7 +211,7 @@ describe("the feed: GitHub, stable only, anonymous", () => {
 
 describe("About's privacy line is true for the running build", () => {
   it("builds that never check say only SSH, no relay, no account, no telemetry; a build that checks names GitHub and the switch", () => {
-    const base = "Adari talks to your Macs over SSH. No relay, no account, no telemetry.";
+    const base = "Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry.";
     for (const build of [{ ...signed, signed: false }, { ...signed, packaged: false }, { ...signed, demo: true }, { ...signed, flags: true }, { ...signed, platform: "linux" as NodeJS.Platform }]) {
       const settings = updates.updateSettings({ HERDR_COMPANION_UPDATE_FEED: "https://different.invalid/adari/" }, build);
       expect(settings.enabled).toBe(false);
@@ -406,7 +406,7 @@ describe("updates only with a real Developer ID signature", () => {
     await vi.waitFor(() => expect(c.view().status).toBe("off"));
     expect(await c.check("manual")).toEqual({ kind: "off" });
     expect([loads, records.length]).toEqual([0, 0]);
-    expect(settingsText.privacyLine(c.view())).toBe("Adari talks to your Macs over SSH. No relay, no account, no telemetry.");
+    expect(settingsText.privacyLine(c.view())).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry.");
   });
 });
 

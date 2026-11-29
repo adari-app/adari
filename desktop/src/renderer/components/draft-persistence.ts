@@ -73,7 +73,10 @@ export class DraftPersistence {
     for (const listener of Array.from(this.listeners)) listener();
   }
 
-  /** Every change of a draft goes to the main process from now on. */
+  /**
+   * Every change of a draft goes to the main process from now on. A recalled prompt nobody touched is not the
+   * draft's text (composer-drafts.ts `recalled`), so it is never kept through a quit or a crash.
+   */
   attach(bridge: Bridge): void {
     this.bridge = bridge;
     this.drafts.setSaver((key, draft) => {

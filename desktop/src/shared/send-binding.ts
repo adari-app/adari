@@ -36,6 +36,13 @@ export interface SendBinding {
    * Compact (isCompactCommand); for anything else the flag counts for nothing.
    */
   readonly queuesWhileWorking?: boolean;
+  /**
+   * A pick that was held (made while the agent worked or asked something) going now, to Claude Code or Codex: right
+   * before its text main reads the pane's screen once, and a question any of the readers knows ("Switch model?"
+   * included), a screen that is not the agent's empty input box, or a read that fails refuses it with
+   * screenNotReadyText, nothing typed. With `atPromptOnly` only; ignored for any other agent.
+   */
+  readonly readsScreen?: boolean;
 }
 
 /**
@@ -53,6 +60,13 @@ export function isCompactCommand(text: string): boolean {
  * the pick for the next turn again (agent-picks.ts), with no note.
  */
 export const notAtPromptText = "Not sent: the agent is not at its prompt now (working or waiting for an answer); held for its next turn.";
+
+/**
+ * A held pick's refusal because its screen read right before the text showed a question, or no empty input box (or
+ * could not be read), while Herdr said the agent is at its prompt: the page holds the pick again, with no note, and
+ * tries it once the pane's status changes.
+ */
+export const screenNotReadyText = "Not sent: the agent's screen shows a question or no empty box now; held until its status changes.";
 
 /** The refusal when the picked connection or run changed (the main process says it; the page knows it as stale). */
 export function runChangedText(expected: Pick<SendBinding, "isAgent" | "kind">): string {
@@ -112,7 +126,8 @@ export function isSendBinding(value: unknown): value is SendBinding {
     optionalString(v["session"]) &&
     isRun(v["run"]) &&
     (v["atPromptOnly"] === undefined || typeof v["atPromptOnly"] === "boolean") &&
-    (v["queuesWhileWorking"] === undefined || typeof v["queuesWhileWorking"] === "boolean")
+    (v["queuesWhileWorking"] === undefined || typeof v["queuesWhileWorking"] === "boolean") &&
+    (v["readsScreen"] === undefined || typeof v["readsScreen"] === "boolean")
   );
 }
 

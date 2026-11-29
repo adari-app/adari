@@ -73,6 +73,12 @@ export const copiedFixtures: readonly { readonly file: string; readonly source: 
   // on 2026-11-22, Antigravity CLI's built-in list (the samples, read live).
   { file: "agy/models-ssh-signin-1.5.14.txt", source: "Tests/Fixtures/agy-models/models-ssh-signin-1.5.14.txt" },
   { file: "agy/builtin-1.5.14.txt", source: "Tests/Fixtures/agy-models/builtin-1.5.14.txt" },
+  // The shared sidebar file (`~/.adari/sidebar.json`): a file both apps read to the same arrangement, the
+  // arrangement each writes into it, and the bytes both write (HerdrKit's SidebarSharedTests reads the sources).
+  ...["file", "expected", "change", "after", "new"].map((name) => ({
+    file: `sidebar-shared/${name}.json`,
+    source: `Tests/Fixtures/sidebar-shared/${name}.json`,
+  })),
 ];
 
 /**

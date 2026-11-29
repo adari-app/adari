@@ -11,23 +11,58 @@
 import { isSafeExternalUrl } from "../shared/external-url";
 import { chipFamily, feedbackIssueUrl, isFeedbackIssueUrl, type FeedbackDetails, type FeedbackKind, type FeedbackRepo, type FeedbackSpeed } from "../shared/feedback";
 import type { PromptRefusal } from "../shared/prompt/refusals";
-import { SpeedLog, speedLine, type SpeedRecord } from "../shared/speed-record";
+import { SpeedLog, speedCopyText, speedLogLine, type SpeedRecord, type SpeedWhat } from "../shared/speed-record";
 import { UPDATE_GITHUB_FEED } from "./updates";
 
+/** Every kind's kept records. */
+export interface SpeedLogs {
+  readonly starts: SpeedLog;
+  readonly pictures: SpeedLog;
+  readonly connects: SpeedLog;
+  readonly opens: SpeedLog;
+  readonly sends: SpeedLog;
+  readonly terminals: SpeedLog;
+  record(record: SpeedRecord): void;
+  /** What Report a Problem carries. */
+  feedback(): FeedbackSpeed;
+  /** Every kept record, kind by kind. */
+  all(): SpeedRecord[];
+}
+
 /**
- * New agent's and picture messages' timings, the last 20 of each, kept in memory
- * only; each logged once as its line through `log` (`new-agent: …`, `picture-send: …`).
+ * The timings of New agent, picture messages, connections, Chat opens, message sends and Terminals, the last 20 of
+ * each, kept in memory only; each logged once as its line through `log` (`new-agent: …`, `picture-send: …`,
+ * `connect: …`, `chat-open: …`, `chat-send: …`, `terminal-open: …`).
  */
-export function speedLogs(log: (line: string) => void): { readonly starts: SpeedLog; readonly pictures: SpeedLog; record(record: SpeedRecord): void } {
-  const starts = new SpeedLog();
-  const pictures = new SpeedLog();
+export function speedLogs(log: (line: string) => void): SpeedLogs {
+  const logs: Record<SpeedWhat, SpeedLog> = {
+    start: new SpeedLog(),
+    picture: new SpeedLog(),
+    connect: new SpeedLog(),
+    open: new SpeedLog(),
+    send: new SpeedLog(),
+    terminal: new SpeedLog(),
+  };
   return {
-    starts,
-    pictures,
+    starts: logs.start,
+    pictures: logs.picture,
+    connects: logs.connect,
+    opens: logs.open,
+    sends: logs.send,
+    terminals: logs.terminal,
     record: (record) => {
-      (record.what === "start" ? starts : pictures).record(record);
-      log(`${record.what === "start" ? "new-agent" : "picture-send"}: ${speedLine(record)}`);
+      logs[record.what].record(record);
+      log(speedLogLine(record));
     },
+    feedback: () => ({
+      start: logs.start.list(),
+      picture: logs.picture.list(),
+      connect: logs.connect.list(),
+      open: logs.open.list(),
+      send: logs.send.list(),
+      terminal: logs.terminal.list(),
+    }),
+    all: () => Object.values(logs).flatMap((kept) => kept.list()),
   };
 }
 
@@ -69,4 +104,24 @@ export function openFeedbackIssue(
   if (!isSafeExternalUrl(url) || !isFeedbackIssueUrl(url, feedbackRepo)) return false;
   open(url);
   return true;
+}
+
+/**
+ * Settings' Copy speed timings: every kept record as its line, oldest first, under one header line (this build, the
+ * macOS version, Mac and its chip family: Report a Problem's details), handed to `copy` (the clipboard); how many
+ * records. With none, nothing is copied (0). Nothing is opened or sent.
+ */
+export function copySpeedTimings(details: FeedbackDetails, records: readonly SpeedRecord[], copy: (text: string) => void): number {
+  const text = speedCopyText(
+    {
+      version: details.version,
+      build: details.signedRelease ? "signed release" : "development build",
+      system: `macOS ${details.macOS}`,
+      device: `Mac (${details.chip})`,
+    },
+    records,
+  );
+  if (text === null) return 0;
+  copy(text);
+  return records.length;
 }

@@ -215,7 +215,8 @@ describe("an unproved message survives the page and the app (fix 1)", () => {
     await m.press();
     // The app quits: its memory is gone; drafts.json was written at the Return.
     reload();
-    const started = new DraftStore(files);
+    // The restarted app runs on the test's clock, an hour after the send (the age check at load reads it).
+    const started = new DraftStore(files, { now: () => sentAt + 3_600_000 });
     const bridge = { unprovedRelease: async (id: string) => void started.releaseUnproved(id), sendCheckEnd: async () => undefined };
     detach = attachSendKeeping(bridge);
     restoreUnproved(started.state().unproved!, true, () => sentAt + 3_600_000);
@@ -235,7 +236,8 @@ describe("an unproved message survives the page and the app (fix 1)", () => {
     const m = main(files);
     await m.press();
     reload();
-    const started = new DraftStore(files);
+    // The restarted app runs on the test's clock, two seconds after the send (the age check at load reads it).
+    const started = new DraftStore(files, { now: () => sentAt + 2_000 });
     restoreUnproved(started.state().unproved!, true, () => sentAt + 2_000, () => new Promise(() => undefined));
     expect(states()).toEqual(["sending"]);
     // Main's newer word (drafts-changed) for the bubble shown: taken.

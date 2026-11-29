@@ -22,6 +22,12 @@ export type RemoteCommandIntent =
       readonly agent: string;
       /** This read's marker token (the demo frames its answer with it). */
       readonly token: string;
+    }
+  /** Antigravity CLI's shell compaction override read (src/main/agy-compact-override.ts remoteAgyOverrideCommand). */
+  | {
+      readonly kind: "agy-compact-override";
+      /** This read's marker token (the demo frames its answer with it). */
+      readonly token: string;
     };
 
 /** One transcript a search command looks in. */

@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { CatalogModel } from "../src/shared/model-catalog";
 import type { SendBinding } from "../src/shared/send-binding";
+import { pickScreenOf } from "./support/pick-screens";
 
 const registered = vi.hoisted(() => ({ handles: new Map<string, (...args: unknown[]) => unknown>() }));
 vi.mock("electron", () => ({
@@ -98,6 +99,8 @@ function machine(kind: "codex" | "claude" | "cursor" = "codex", options: { start
       },
     },
     ...(options.startScreen === true ? { startScreens: { shows: () => true } } : {}),
+    // A held pick's read right before its text: the screen as the agent's status draws it.
+    prompts: { pickRead: async (_h: string, _p: string, asked: string) => pickScreenOf(asked, m.status as "idle" | "working", m.inputPending) },
   } as never);
   const pickNow = registered.handles.get(IPC.modelPick)!;
   const sendNow = registered.handles.get(IPC.paneSend)!;

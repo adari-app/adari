@@ -19,6 +19,10 @@
 // own answer (Claude's `Type something.`) and `Chat about this` stay in the
 // Terminal: the card says so in one plain line next to Answer in Terminal.
 //
+// Claude Code's "Switch model?" confirmation: "Claude asks", the question,
+// the two rows under it as one explanation, and its two choices in Claude's
+// order and words; the one Return picks filled.
+//
 // Codex's own question in Plan mode: "Codex asks", "Question 1 of 2" when it
 // asks more than one, the question, one option per asked choice with its
 // description (its "(Recommended)" as Codex wrote it), and a line saying where
@@ -33,7 +37,7 @@
 // for an empty box); with a field focused every key is the field's.
 
 import { knownAgentName } from "../agent-names";
-import { agyAskKind, agyEditHint, type CodexQuestionProgress, type PromptMatch, type PromptOption } from "./matcher";
+import { agyAskKind, agyFileRows, type CodexQuestionProgress, type PromptMatch, type PromptOption } from "./matcher";
 
 export type CardLineKind = "context" | "added" | "removed";
 
@@ -80,6 +84,8 @@ export interface CardContent {
   readonly progress: string | null;
   /** What the answer does, under the options (Codex's own question and its plan question); null elsewhere. */
   readonly flow: string | null;
+  /** The words under the question (Claude's "Switch model?": the cost row and the sentence, a line each); null elsewhere. */
+  readonly explanation: string | null;
 }
 
 /** The line beside Answer in Terminal under Codex's own question: its "None of the above" is answered there, with notes. */
@@ -146,15 +152,23 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
   const context = match.context;
   // Antigravity CLI's questions: its own words, its diff rows by its own drawing.
   let agyLines: readonly CardLine[] | null = null;
+  // The rows agy's own frame says it does not show ("… N more lines"), added to the card's own.
+  let agyMore = 0;
   let ownAnswer: string | null = match.kind === "claudeAsk" ? ownAnswerLine : null;
   let progress: string | null = null;
   let flow: string | null = null;
+  let explanation: string | null = null;
   const agyAsk = agyAskKind(match);
   if (match.kind === "agyTrust") {
     // The folder, and "No, exit" said to quit agy (its detail).
     kind = "trust";
     header = `${agent} asks to trust this folder`;
     target = context?.type === "file" ? context.name : null;
+  } else if (match.kind === "agySurvey") {
+    // Antigravity CLI's periodic feedback survey: no default choice, Return answers nothing.
+    kind = "asks";
+    header = `${agent} asks for feedback`;
+    target = null;
   } else if (agyAsk === "command") {
     kind = "run";
     header = `${agent} wants to run`;
@@ -165,20 +179,30 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
     }
     ownAnswer = agyCommandLine;
   } else if (agyAsk !== null) {
-    // The body: the title, the path with its counts, the diff rows (agy's hint over the edit question left out).
+    // The body: the title, the path with its counts, the diff rows (agy's hint over the edit question, its reason
+    // row and its "more lines" row left out). The reason is the line under the question, in agy's words.
     kind = agyAsk === "create" ? "create" : "edit";
     header = `${agent} wants to ${kind}`;
     // The fingerprint keeps the body's blank rows; the card shows its rows with words.
     const words = body.filter((row) => row.trim() !== "");
     const subject = /^(\S.*?) {2}\+\d+(?: -\d+)?$/u.exec((words[1] ?? "").trim());
     target = subject?.[1] ?? null;
-    agyLines = words.slice(2).filter((row) => row.trim() !== agyEditHint).map(agyDiffLine);
+    const file = agyFileRows(words.slice(2), agyAsk);
+    agyLines = (file?.rows ?? words.slice(2)).map(agyDiffLine);
+    agyMore = file?.more ?? 0;
+    explanation = file?.reason ?? null;
     ownAnswer = agyFileLine;
   } else if (match.kind === "claudeAsk") {
     // Claude's question dialog: the question in its words, its choices with their descriptions.
     kind = "asks";
     header = `${agent} asks`;
     target = null;
+  } else if (match.kind === "claudeSwitchModel") {
+    // Claude's model switch confirmation: its title, the rows under it, its two choices.
+    kind = "asks";
+    header = `${agent} asks`;
+    target = null;
+    explanation = match.explanation ?? null;
   } else if (match.kind === "codexQuestion") {
     // Codex's own question: where it stands, where the answer goes, and None of the above in the Terminal.
     kind = "asks";
@@ -239,9 +263,10 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
   }
   const shown = agyLines ?? (kind === "edit" ? parsed : []);
   let returnIndex = match.options.findIndex((option) => option.isReturnDefault);
-  // agy's command card: a grant that lasts ("always allow", options 2 and 3) is never the card's first selection,
-  // wherever the terminal's marker sits; it is picked only by a click, its digit or moving to it in the card.
-  if (agyAsk === "command" && match.options[returnIndex]?.isSessionWide === true) returnIndex = match.options.findIndex((option) => !option.isSessionWide);
+  // agy's permission cards: a grant that lasts (the command's "always allow", options 2 and 3; a file's "always allow
+  // non-workspace access") is never the card's first selection, wherever the terminal's marker sits; it is picked
+  // only by a click, its digit or moving to it in the card.
+  if (agyAsk !== null && match.options[returnIndex]?.isSessionWide === true) returnIndex = match.options.findIndex((option) => !option.isSessionWide);
   return {
     kind,
     header,
@@ -252,14 +277,15 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
     commandRows: commandRows.slice(0, keptLines),
     commandMore: Math.max(0, commandRows.length - keptLines),
     lines: shown.slice(0, keptLines),
-    moreLines: Math.max(0, shown.length - keptLines),
+    moreLines: Math.max(0, shown.length - keptLines) + agyMore,
     question: match.question,
     options: match.options,
-    returnIndex: returnIndex < 0 ? 0 : returnIndex,
+    returnIndex: match.kind === "agySurvey" ? -1 : returnIndex < 0 ? 0 : returnIndex,
     tellOption: match.options.find((option) => option.opensComposer) ?? null,
     ownAnswer,
     progress,
     flow,
+    explanation,
   };
 }
 
@@ -342,9 +368,9 @@ export interface CardKey {
 
 const none: CardKeyAction = { type: "none" };
 
-/** The card's keys while no text field has focus: ↑ ↓ move, Return picks, 1–9 pick directly. */
+/** The card's keys while no text field has focus: ↑ ↓ move, Return picks, 1–9 pick directly. A card with no selection (selection < 0) answers nothing from keys. */
 export function cardKeyAction(event: CardKey, options: readonly PromptOption[], selection: number): CardKeyAction {
-  if (event.textFocused || event.composing === true || options.length === 0) return none;
+  if (event.textFocused || event.composing === true || options.length === 0 || selection < 0) return none;
   if (event.shift === true || event.ctrl === true || event.alt === true || event.meta === true) return none;
   const current = Math.min(Math.max(selection, 0), options.length - 1);
   switch (event.key) {

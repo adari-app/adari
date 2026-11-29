@@ -273,9 +273,10 @@ export const newAgentTexts = {
   // `unsure`: a start sent whose answer did not come; the pane stays.
   // A chosen model whose name Herdr's start cannot carry as a plain word (nothing was made).
   flagsNotPlain: (title: string) => `That model's name cannot go to Herdr's start of ${title} as it is. Set ${title}'s start command in Settings, or choose another model. Nothing was made.`,
-  // Antigravity CLI ended at once on the model picked (no longer on the machine's list): its own line.
+  // Antigravity CLI ended at once on the model picked (no longer on the machine's list): its own line. Its list is kept
+  // 7 days (nothing reads it behind a start): Refresh in the Model list reads it now.
   modelUnknown: (title: string, machine: string, line: string, place: "tab" | "pane") =>
-    `${title} did not start on ${machine}: it does not know the model picked now. Its ${place} says “${line}”. Its list is read again; pick another model.`,
+    `${title} did not start on ${machine}: it does not know the model picked now. Its ${place} says “${line}”. Refresh its model list and pick another model.`,
   unsure: (title: string, machine: string, place: "tab" | "pane") =>
     `Herdr did not answer the start of ${title} on ${machine} in time, so it may still be coming up in its ${place}.`,
 } as const;

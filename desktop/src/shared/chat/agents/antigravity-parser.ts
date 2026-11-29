@@ -1,5 +1,8 @@
 // Reads an Antigravity CLI (`agy`) conversation's transcript,
-// `~/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/logs/transcript.jsonl`.
+// `~/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/logs/transcript_full.jsonl` (else, when the
+// CLI wrote none, `transcript.jsonl` beside it: the same lines, with each string over about 4 KB cut around a
+// `<truncated N bytes>` line and a `truncated_fields` key added; that key is not read, and a cut text is shown as
+// the file holds it, never repaired).
 //
 // Antigravity is closed source. Its readers: SpecStory (specstoryai/getspecstory 7b72bbcf,
 // specstory-cli/pkg/providers/antigravitycli: ANTIGRAVITY-FORMAT.md, a spec written from captures, and
@@ -50,9 +53,9 @@
 // message, or a planner step past the call's window. A command's `GENERIC` result reads "Command exited with code N."
 // then "Command output:" and the output.
 
-import { firstLine, LineResult, otherToolName, type TranscriptLineResult } from "../claude-parser";
+import { firstLine, LineResult, messageFrom, otherToolName, type TranscriptLineResult } from "../claude-parser";
 import { CodexRolloutParser } from "../codex-parser";
-import { searchDetail, toolCall, toolOutput, userMessage, type ChatToolCall, type ChatToolKind, type ChatToolOutput, type TranscriptEvent } from "../model";
+import { searchDetail, toolCall, toolOutput, type ChatToolCall, type ChatToolKind, type ChatToolOutput, type TranscriptEvent } from "../model";
 import { asString, ChatDiffMaker, ChatJSON, isObject, objects, parseChatDate, type JSONObject } from "../tools";
 
 /** Steps held to skip one read twice. */
@@ -350,12 +353,13 @@ export class AntigravityTranscriptParser {
         const source = asString(step.source);
         // A step read fills its place, so a result kept for the steps around it may now be decided.
         if (source !== null && source !== "USER_EXPLICIT") return LineResult.of(this.settle(), `${type}:${source}`);
-        const text = promptText(content ?? "");
-        if (text.length === 0) return LineResult.of(this.settle(), type);
+        // The words the user typed first, then the uploads' paths the app appended to them come out, as in every reader.
+        const message = messageFrom([promptText(content ?? "")], [], `agy-${index}`, time);
+        if (message === null) return LineResult.of(this.settle(), type);
         // The conversation moved on: a call whose own result step was never written settles before the message.
         const abandoned = this.planners.flatMap((planner) => this.unanswered(planner, time));
         this.planners = [];
-        return LineResult.events([...abandoned, { type: "userMessage", message: userMessage(`agy-${index}`, text, time) }]);
+        return LineResult.events([...abandoned, { type: "userMessage", message }]);
       }
       case "PLANNER_RESPONSE": {
         if (status !== null && status !== "DONE") return LineResult.unknown(`${type}:${status}`);
@@ -366,9 +370,13 @@ export class AntigravityTranscriptParser {
       }
       case "CONVERSATION_HISTORY":
       case "SYSTEM_MESSAGE":
-      case "CHECKPOINT":
         this.remember(index);
         return LineResult.of(this.settle(), type);
+      case "CHECKPOINT": {
+        this.remember(index);
+        if (status !== null && status !== "DONE") return LineResult.of(this.settle(), type);
+        return LineResult.events([{ type: "notice", notice: { id: `agy-${index}`, kind: "compacted", time }, endsTurn: false }, ...this.settle()]);
+      }
       default: {
         if (!resultTypes.has(type)) return LineResult.unknown(type);
         this.remember(index, "result");

@@ -25,6 +25,8 @@ import {
   type PaneActionResult,
 } from "../shared/ipc-contract";
 import { markSeenDone, reconcileSeenDone, type SeenDone } from "../shared/seen-done";
+import { adoptArrangement, type SharedArrangement, type SharedWriteIntent } from "../shared/sidebar-shared";
+import { SharedSidebarSync, sharedMarksKey } from "./sidebar-shared-sync";
 import { emptyFoldState, fold, type SidebarFoldState, type SidebarMode, type SidebarPrioritySectionKind, type SidebarRow } from "../shared/sidebar-model";
 import { pendingScopes, restartHolds } from "../shared/chat/pending";
 import { agentRestarts } from "./components/restart";
@@ -86,6 +88,7 @@ import { UpdatePill } from "./components/UpdatePill";
 import { updateStore } from "./updates/update-store";
 import { updateDownloadedToast, updatePill } from "../shared/updates";
 import { isSettingsShortcut, settingsKey, type SettingsSection } from "../shared/settings";
+import { pasteStyle } from "./components/paste-style";
 
 const foldKey = "adari.sidebar.fold";
 const hostFoldKey = "adari.sidebar.folded-hosts";
@@ -257,6 +260,20 @@ export function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [hosts, setHosts] = useState<HostView[] | null>(null);
   const [foldState, setFoldState] = useState<SidebarFoldState>(loadFold);
+  // Each machine's order and folded workspaces, shared with the iPhone and iPad app through the machine's
+  // `~/.adari/sidebar.json` (sidebar-shared-sync.ts): main's reads taken in, the window's changes written.
+  const sharedSync = useRef<SharedSidebarSync | null>(null);
+  sharedSync.current ??= new SharedSidebarSync(foldState, {
+    adopt: (hostId, arrangement) => setFoldState((state) => adoptArrangement(state, hostId, arrangement)),
+    ...(bridge.writeSharedSidebar === undefined
+      ? {}
+      : {
+          write: (hostId: string, place: string, arrangement: SharedArrangement, intent: SharedWriteIntent) =>
+            bridge.writeSharedSidebar!(hostId, place, arrangement, intent),
+        }),
+    loadMarks: () => JSON.parse(localStorage.getItem(sharedMarksKey) ?? "null") as unknown,
+    saveMarks: (marks) => localStorage.setItem(sharedMarksKey, JSON.stringify(marks)),
+  });
   const [foldedHosts, setFoldedHosts] = useState<Set<string>>(loadFoldedHosts);
   const [search, setSearch] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -356,6 +373,8 @@ export function App() {
   const lists = useRef(0);
   const applyHosts = useCallback((incoming: HostView[], fromMain: boolean) => {
     if (fromMain) lists.current += 1;
+    // A new read of a machine's shared sidebar file, taken by the rules (never waited for: the window's own shows first).
+    if (fromMain) sharedSync.current?.receive(incoming);
     herdrHosts.current = incoming;
     const made = withMadePanes(incoming, madePanes.current, Date.now(), lists.current);
     madePanes.current = made.kept;
@@ -396,6 +415,8 @@ export function App() {
     const offCleared = needsCards.onCleared(reapplyHosts);
     // The shown Cursor panes' footers, as main reads them (their chips and ring).
     const offFooters = agentPicks.attach(bridge);
+    // A held pick a screen read stopped is tried once more when the card's reading of its pane shows its question gone.
+    const offWake = needsCards.subscribe(() => agentPicks.receivePrompts(needsCards.all()));
     // Adari's own update state (the footer's pill, Settings › Updates, the toast).
     const offUpdates = updateStore.attach(bridge);
     // Every draft change is kept by the main process; the kept ones come back into their boxes.
@@ -427,6 +448,7 @@ export function App() {
       off();
       offCleared();
       offFooters();
+      offWake();
       offUpdates();
       offDrafts();
       offKeeping();
@@ -439,13 +461,18 @@ export function App() {
 
   useEffect(() => {
     localStorage.setItem(foldKey, JSON.stringify(foldState));
+    // A move, a fold, an unfold a reveal made: written to the machine's shared file when the rules say so.
+    sharedSync.current?.changed(foldState);
   }, [foldState]);
+  useEffect(() => () => sharedSync.current?.close(), []);
 
   useEffect(() => saveFontSize(windowStorage(), fontSize), [fontSize]);
 
   // The View menu's commands; ⌃⌘C reads the open pane and tab as they are now.
   const viewHandler = useRef<(command: ViewCommand) => void>(() => undefined);
   useEffect(() => bridge.onViewCommand((command) => viewHandler.current(command)), [bridge]);
+  // Edit › Paste and Match Style on the Mac: the focused box's next paste stays text (components/paste-style.ts).
+  useEffect(() => bridge.onPasteMatchStyle?.(() => pasteStyle.markFocused()), [bridge]);
 
   useEffect(() => {
     localStorage.setItem(hostFoldKey, JSON.stringify([...foldedHosts]));
@@ -620,6 +647,12 @@ export function App() {
   useEffect(() => {
     if (awayOpen || searchOpen || overviewShown) closeSettings(false);
   }, [awayOpen, searchOpen, overviewShown, closeSettings]);
+  // Settings covers the panes, their Chats still open beneath it: main is told, so a saved chat's read back takes no
+  // larger frames meanwhile (the other screens close the Chats they replace).
+  const settingsShown = settings !== null;
+  useEffect(() => {
+    bridge.setChatCovered?.(settingsShown);
+  }, [bridge, settingsShown]);
 
   // Every pick of a tab (the segments, ⌃⌘C, an app command) keeps what Changes covers.
   // The pick is the pane's (each pane keeps its own view, Changes included).

@@ -39,6 +39,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { cacheKeeps, savedTextBytes } from "../shared/chat/cache-cover";
 import type { ChatItem, ChatTimeline, ChatTurn } from "../shared/chat/model";
 import type { SessionTopology } from "./herdr/wire";
 
@@ -53,7 +54,7 @@ export const cachedChatsPerHost = 4;
  * tool's name, a custom kind's name, a read's or edit's file name) at most this many UTF-8 bytes, cut at a whole
  * character (Swift's `ChatFeedTail.maxTextBytes`).
  */
-export const cachedTextBytes = 64 * 1_024;
+export const cachedTextBytes = savedTextBytes;
 /**
  * An item's, a turn's or a pane's id over this many UTF-8 bytes is not kept: its item, turn or chat is
  * left out (never cut: a cut id could stand for another). Transcript ids are UUIDs or about 30 letters.
@@ -181,10 +182,11 @@ const keepsId = (id: string): boolean => id.length <= cachedIdBytes && Buffer.by
 /**
  * What instant display needs of one item, nothing more (null: not kept). Messages keep
  * their text (`keep`: redacted, then capped); a tool row keeps its title only; subagents and other sessions'
- * messages are left out. So is an item whose id is over cachedIdBytes.
+ * messages are left out (cacheKeeps, the rule the cache's hand-over counts by). So is an item whose id is over
+ * cachedIdBytes.
  */
 function displayItem(item: ChatItem, keep: (text: string) => string): ChatItem | null {
-  if (!keepsId(item.value.id)) return null;
+  if (!keepsId(item.value.id) || !cacheKeeps(item)) return null;
   switch (item.type) {
     case "user":
       return { type: "user", value: { id: item.value.id, text: keep(item.value.text), time: item.value.time, attachments: [] } };
@@ -195,8 +197,6 @@ function displayItem(item: ChatItem, keep: (text: string) => string): ChatItem |
       return { type: "notice", value: { id: item.value.id, kind: item.value.kind, time: item.value.time } };
     case "toolCall": {
       const call = item.value;
-      // An Agent (Task) call shows in its turn's subagents row: a subagent payload.
-      if (call.subagent !== undefined) return null;
       const named = !call.isUserShell && (call.kind === "read" || call.kind === "edit");
       return {
         type: "toolCall",

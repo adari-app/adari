@@ -10,6 +10,7 @@ import type { RemoteCommand, RemoteCommandOutput, RemoteCommandRunner, RemoteSea
 import { OutputCollector, throwIfCancelled } from "../../shared/remote-command";
 import { notARepositoryMarker } from "../../shared/away/readers";
 import { isCatalogAgent } from "../../shared/model-catalog";
+import { agyOverrideMarkers } from "../agy-compact-override";
 import { listMarkers } from "../model-catalogs";
 import { demoModelLists } from "./demo-model-lists";
 
@@ -50,6 +51,8 @@ export class DemoRemote implements RemoteCommandRunner {
    * captures 303-304: Antigravity CLI's, as 1.5.14 answers over SSH (its sign-in is in the keychain).
    */
   readonly keychainLocked = new Set<string>();
+  /** Optional raw AGY_CLI_AUTO_COMPACT_OVERRIDE value the demo shell answers with (null: not set). */
+  agyCompactOverride: string | null = null;
 
   async run(command: RemoteCommand, maxOutputBytes: number, signal?: AbortSignal): Promise<RemoteCommandOutput> {
     throwIfCancelled(signal);
@@ -57,6 +60,9 @@ export class DemoRemote implements RemoteCommandRunner {
     const intent = command.intent;
     if (intent.kind === "git-log") {
       collector.append(encoder.encode(this.gitLog(intent.folder, intent.since, intent.maxCount)));
+    } else if (intent.kind === "agy-compact-override") {
+      const marks = agyOverrideMarkers(intent.token);
+      collector.append(encoder.encode(`\n${marks.begin}\n${this.agyCompactOverride ?? ""}\n${marks.end}\n`));
     } else if (intent.kind === "model-list") {
       // The agent's list as the remote script prints it (between its markers); none: missing.
       const list = isCatalogAgent(intent.agent) ? demoModelLists[intent.agent] : null;

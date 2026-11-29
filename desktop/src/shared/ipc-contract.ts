@@ -9,9 +9,11 @@ import type { SessionTopology } from "../main/herdr/wire";
 import type { SendBinding } from "./send-binding";
 import type { RestartBinding } from "./agent-restart";
 import type { StopBinding } from "./agent-stop";
+import type { SpeedRecord } from "./speed-record";
 import type { QueuedTakeBack } from "./claude-screen";
 import type { PaneBinding, SplitPath, SplitShape, WorkspaceBinding } from "./pane-binding";
 import type { AgentStartCommands } from "./start-commands";
+import type { SharedArrangement, SharedWriteIntent } from "./sidebar-shared";
 import type { FolderListing } from "./folder-browse";
 import type { FollowedSession } from "./pane-life";
 import type { NewAgentRequest, NewAgentResult } from "../main/herdr/new-agent";
@@ -88,6 +90,7 @@ export const IPC = {
   chatClose: "herdr:chat-close",
   chatEarlier: "herdr:chat-earlier",
   chatFollow: "herdr:chat-follow",
+  chatCovered: "herdr:chat-covered",
   chatUpdate: "herdr:chat-update",
   chatLive: "herdr:chat-live",
   /** A shown Cursor pane's footer (CursorFooterEvent), and a pick that drives its menu. */
@@ -107,6 +110,9 @@ export const IPC = {
   attachmentCancel: "herdr:attachment-cancel",
   attachmentDiscard: "herdr:attachment-discard",
   viewCommand: "herdr:view-command",
+  /** The Mac's Edit › Paste and Match Style (main/paste-style.ts): mark the focused box (a token), then the page answers with it. */
+  pasteMatchStyle: "herdr:paste-match-style",
+  pasteMatchStyleMarked: "herdr:paste-match-style-marked",
   ghosttyInfo: "herdr:ghostty-info",
   ghosttyOpen: "herdr:ghostty-open",
   startCommands: "herdr:start-commands",
@@ -122,6 +128,11 @@ export const IPC = {
    */
   modelCatalog: "herdr:model-catalog",
   modelCatalogChanged: "herdr:model-catalog-changed",
+  /** The picker's Refresh: an agent's list read now on a machine (Antigravity CLI only; src/main/model-catalogs.ts readAgain). */
+  modelCatalogRefresh: "herdr:model-catalog-refresh",
+  /** Antigravity CLI's shell compaction override (AGY_CLI_AUTO_COMPACT_OVERRIDE) on a machine, in memory only. */
+  agyCompactOverride: "herdr:agy-compact-override",
+  agyCompactOverrideChanged: "herdr:agy-compact-override-changed",
   modelPick: "herdr:model-pick",
   newWorkspace: "herdr:new-workspace",
   /** The folders in one folder on a machine (the folder field's list), and This Mac's folder window. */
@@ -168,6 +179,8 @@ export const IPC = {
   startCommandSave: "herdr:start-command-save",
   /** An agent CLI's update command on a machine (machine id, kind, command; empty: none). */
   updateCommandSave: "herdr:update-command-save",
+  /** The window's order and folded workspaces for a machine, into its shared sidebar file (id, place, arrangement). */
+  sidebarSharedWrite: "herdr:sidebar-shared-write",
   /** Update on an agent CLI after its confirmation (machine id, AgentUpdateRequest). */
   agentUpdateRun: "herdr:agent-update-run",
   /** About's Open-source licenses (no arguments): the notices file the app ships, opened. */
@@ -179,6 +192,13 @@ export const IPC = {
    * main builds the new GitHub issue's address and opens it in the default browser.
    */
   openFeedback: "herdr:open-feedback",
+  /**
+   * A Chat open's, a message send's or a Terminal's timings, measured in the page (speed-record.ts SpeedWatch): main
+   * keeps only what speedRecordFrom rebuilds from fixed words and numbers.
+   */
+  speedRecord: "herdr:speed-record",
+  /** Settings' Copy speed timings (no arguments): main copies every kept record's line and answers how many. */
+  copySpeedTimings: "herdr:copy-speed-timings",
   /**
    * Settings' Check for Updates… (no arguments): asked now, its
    * outcome in words for the page (the menu's own check says it in a dialog).
@@ -308,6 +328,18 @@ export interface ModelCatalogChange {
   readonly view: CatalogView;
 }
 
+/** One machine's Antigravity CLI shell auto-compact override (in tokens, null when not set). */
+export interface AgyCompactOverrideView {
+  readonly connection: string;
+  readonly limit: number | null;
+}
+
+/** One machine's Antigravity CLI shell auto-compact override changed (IPC.agyCompactOverrideChanged). */
+export interface AgyCompactOverrideChange {
+  readonly hostId: string;
+  readonly view: AgyCompactOverrideView;
+}
+
 export interface HostView {
   readonly id: string;
   readonly name: string;
@@ -382,7 +414,30 @@ export interface HostView {
    * The page shows them as needing you (prompt/start-screen.ts applyStartScreens).
    */
   readonly startScreens?: HostStartScreens;
+  /**
+   * The machine's `~/.adari/sidebar.json` as main last read it on this connection, for this entry's Herdr session
+   * (sidebar-shared.ts): the window takes it into its own order and folds, or writes its own (writeSharedSidebar).
+   * Absent: not read yet on this connection, a file Adari does not rewrite, a machine with herdr-core only, or none
+   * reachable (a demo machine).
+   */
+  readonly sharedSidebar?: SharedSidebarRead;
 }
+
+/** One read of a machine's shared sidebar file (HostView.sharedSidebar). */
+export interface SharedSidebarRead {
+  /** A new number for each read of this machine's file in this run of the app. */
+  readonly read: number;
+  /** The machine's account and Herdr session the entry belongs to (sidebar-shared.ts sharedPlace). */
+  readonly place: string;
+  /** The session's arrangement in the file; null: no file, or no entry for the session. */
+  readonly arrangement: SharedArrangement | null;
+}
+
+/** What a write of the shared sidebar file came to (the arrangement: the session's in the file after it). */
+export type SharedSidebarWriteReply =
+  | { readonly outcome: "written" | "same"; readonly arrangement: SharedArrangement }
+  /** The file is one Adari does not rewrite; the machine did not take it; or the entry cannot write now. */
+  | { readonly outcome: "refused" | "failed" | "off" };
 
 /** "Herdr is not running on this Mac" and what to do about it. */
 export interface HostNotRunning {
@@ -865,8 +920,11 @@ export interface HerdrDesktopBridge {
    * while a fresh snapshot still shows it. Rejects with the note to show (nothing reached the agent's box, or its
    * Return was refused); the text is kept. Resolves once the keys and the Return went: with a receipt naming the
    * check that follows (a picture message to Claude Code), or nothing (older fakes, and every other send).
+   * `unsettled`: the texts of the page's other bubbles for the pane the transcript has not settled (at most
+   * maxUnsettledTexts, the newest): only for one of them may Claude Code's placeholder for pasted text in its box be
+   * read as Chat's own and cleared before the send. Absent: none.
    */
-  sendToPane(hostId: string, paneId: string, text: string, binding: SendBinding): Promise<SendReceipt | void>;
+  sendToPane(hostId: string, paneId: string, text: string, binding: SendBinding, unsettled?: readonly string[]): Promise<SendReceipt | void>;
   /** The outcome of the check a Send's receipt named (asked once; null once it is gone). Absent in older fakes. */
   sendCheck?(checkId: string): Promise<SendCheck | null>;
   /** The page is done with that check (its bubble settled, put back or dismissed): main reads the record no more. */
@@ -894,9 +952,12 @@ export interface HerdrDesktopBridge {
   /**
    * After an Esc to a Claude pane, the text of Chat's last
    * send if Claude Code put it back in its box (cancelled before any answer),
-   * and whether its box was emptied again. Absent in older fakes.
+   * and whether its box was emptied again. Absent in older fakes. `unsettled`: the texts of the page's bubbles for the
+   * pane the transcript has not settled, and its last send settled into a message nothing answered yet (pending.ts
+   * `afterEscTexts`; at most maxUnsettledTexts, the newest): only for one of them may Claude Code's placeholder for
+   * pasted text stand. Absent: none.
    */
-  afterStop?(hostId: string, paneId: string, binding: StopBinding): Promise<{
+  afterStop?(hostId: string, paneId: string, binding: StopBinding, unsettled?: readonly string[]): Promise<{
     readonly cancelled: string | null;
     readonly cleared: boolean;
     /** Claude's working line by the reads (false once one showed it gone; null: no read showed the box). */
@@ -938,6 +999,11 @@ export interface HerdrDesktopBridge {
   loadEarlierChat(slot?: string): Promise<void>;
   /** Whether the chat is pinned to its newest message. */
   setChatFollowing(following: boolean, slot?: string): void;
+  /**
+   * Whether something covers the window's Chats (Settings over the panes): a saved chat's read back takes larger
+   * frames only while nothing does. Absent in older fakes.
+   */
+  setChatCovered?(covered: boolean): void;
   onChatUpdate(listener: (event: ChatUpdateEvent) => void): () => void;
   /** The shown Chat's live reply off its pane's screen; absent in older fakes. */
   onChatLive?(listener: (event: ChatLiveEvent) => void): () => void;
@@ -993,6 +1059,13 @@ export interface HerdrDesktopBridge {
   saveStartCommand?(hostId: string, kind: string, command: string): Promise<AgentStartCommands>;
   /** Saves `kind`'s update command on the machine (empty: none); the file as read after. */
   saveUpdateCommand?(hostId: string, kind: string, command: string): Promise<AgentStartCommands>;
+  /**
+   * Writes the window's order and folded workspaces for the machine into its `~/.adari/sidebar.json`, at the
+   * place it read (sidebar-shared.ts), keeping everything else in the file: whole for a change the person made,
+   * for the first meeting only the fields it brought, where what the file holds then has nothing for them (`intent`).
+   * Absent in older test bridges.
+   */
+  writeSharedSidebar?(hostId: string, place: string, arrangement: SharedArrangement, intent: SharedWriteIntent): Promise<SharedSidebarWriteReply>;
   /** Update after its confirmation: a shell tab on the machine with the command typed (agent-update.ts). */
   runAgentUpdate?(hostId: string, request: AgentUpdateRequest): Promise<AgentUpdateAnswer>;
   /**
@@ -1013,8 +1086,14 @@ export interface HerdrDesktopBridge {
   newAgentShown?(startId: string, paneId: string): Promise<void>;
   /** `agent`'s model list on the machine, as held now (a read begun behind when none or old; absent in older fakes). */
   modelCatalog?(hostId: string, agent: CatalogAgent): Promise<CatalogView>;
+  /** The picker's Refresh: `agent`'s list read now on the machine (Antigravity CLI only; absent in older fakes). */
+  refreshModelCatalog?(hostId: string, agent: CatalogAgent): Promise<CatalogView>;
   /** Each change of a model list (absent in older fakes). */
   onModelCatalog?(listener: (change: ModelCatalogChange) => void): () => void;
+  /** Antigravity CLI's shell compaction override for a machine (absent in older fakes). */
+  agyCompactOverride?(hostId: string, cardOpened?: boolean): Promise<AgyCompactOverrideView | null>;
+  /** Each change of a machine's Antigravity CLI shell compaction override (absent in older fakes). */
+  onAgyCompactOverride?(listener: (change: AgyCompactOverrideChange) => void): () => void;
   /**
    * A live model pick (a model from the picker, or Codex's Effort, which names
    * its model): main checks it against the machine's list, makes the agent's command and sends it bound as a pick
@@ -1064,6 +1143,11 @@ export interface HerdrDesktopBridge {
   onAppCommand(listener: (command: AppCommand) => void): () => void;
   /** The View menu's commands (text size, the message box). */
   onViewCommand(listener: (command: ViewCommand) => void): () => void;
+  /**
+   * The Mac's Edit › Paste and Match Style, before its paste: the listener marks the focused box ("the next paste
+   * stays text"); the preload answers main once it returned, and only then does main paste.
+   */
+  onPasteMatchStyle?(listener: () => void): () => void;
   appCommandDone(id: string): void;
   /** "While you were away" now; changes come on onAwayUpdate. */
   awayState(): Promise<AwayViewState>;
@@ -1117,6 +1201,10 @@ export interface HerdrDesktopBridge {
    * default browser (src/main/feedback.ts). Only the kind crosses (absent in older tests).
    */
   openFeedback?(kind: FeedbackKind): void;
+  /** A timing record measured in the page (open, send, terminal): numbers and fixed words only, checked in main. */
+  speedRecord?(record: SpeedRecord): void;
+  /** Settings' Copy speed timings: every kept record's line to the clipboard; how many (0: none, nothing copied). */
+  copySpeedTimings?(): Promise<number>;
   /** The app's own update state, and each change of it (absent in older tests). */
   updateState?(): Promise<UpdateView>;
   onUpdateState?(listener: (view: UpdateView) => void): () => void;

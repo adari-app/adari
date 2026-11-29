@@ -383,6 +383,8 @@ export class SshHerdrTransport implements HerdrTransport {
   private relayStop: (() => void) | null = null;
   /** A window is on screen: the relay is pinged every 5 s (T3's liveness). */
   private active = true;
+  /** When the held client's SSH session came up (performance.now(); null: none up), read by a connect's timing. */
+  private readyAt: number | null = null;
 
   constructor(
     private readonly config: SshHostConfig,
@@ -395,6 +397,11 @@ export class SshHerdrTransport implements HerdrTransport {
     return this.epoch;
   }
 
+  /** When the held client's SSH session came up (performance.now()), or null while none is: a timing reads it. */
+  connectedAt(): number | null {
+    return this.readyAt;
+  }
+
   private connected(): Promise<Client> {
     if (this.client === null) {
       const pending = (this.options.connect ?? connectSsh)(this.config, this.policy, this.options.connectTimeoutMs);
@@ -404,8 +411,10 @@ export class SshHerdrTransport implements HerdrTransport {
       const script = this.options.relayScript ?? "";
       this.relay = script === "" ? null : this.startRelay(pending, script);
       const drop = (): void => this.drop(pending);
+      this.readyAt = null;
       pending.then(
         (client) => {
+          if (this.client === pending) this.readyAt = performance.now();
           client.once("close", drop);
           client.once("end", drop);
         },
@@ -502,6 +511,7 @@ export class SshHerdrTransport implements HerdrTransport {
   /** Lets go of `pending` while it is the held client (the next request opens a new one). */
   private drop(pending: Promise<Client>): void {
     if (this.client !== pending) return;
+    this.readyAt = null;
     const relay = this.relay;
     const stop = this.relayStop;
     this.client = null;
@@ -636,6 +646,7 @@ export class SshHerdrTransport implements HerdrTransport {
     const stop = this.relayStop;
     this.client = null;
     this.epoch = null;
+    this.readyAt = null;
     this.relay = null;
     this.relayStop = null;
     stop?.();

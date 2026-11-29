@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+❯ Summarise the open review notes.
+
+● Three notes are open: the parser's error path,
+  the cache key, and the setup guide's table.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Pick a file to open
+
+ ❯ 1. README.md
+   2. CHANGELOG.md
+
+ Enter to confirm · Esc to cancel
+

@@ -10,7 +10,12 @@ interface Node {
   mode: number;
   data?: Uint8Array;
   target?: string;
+  /** Its inode: a new number for each node made (a rename keeps it), as a stat says. */
+  ino?: number;
 }
+
+/** The last inode given (one count for every machine in the run). */
+let inodes = 0;
 
 const parentOf = (path: string): string => {
   const slash = path.lastIndexOf("/");
@@ -42,7 +47,7 @@ export class MemoryStartCommandsFiles implements StartCommandsFileAccess {
   }
 
   addFile(path: string, text: string | Uint8Array, mode = 0o600): void {
-    this.nodes.set(path, { kind: "file", mode, data: typeof text === "string" ? new TextEncoder().encode(text) : text.slice() });
+    this.nodes.set(path, { kind: "file", mode, data: typeof text === "string" ? new TextEncoder().encode(text) : text.slice(), ino: (inodes += 1) });
   }
 
   addSymlink(path: string, target: string): void {
@@ -86,7 +91,7 @@ export class MemoryStartCommandsFiles implements StartCommandsFileAccess {
   }
 
   private info(node: Node): StartFileInfo {
-    return { kind: node.kind, mode: node.mode, size: node.data?.byteLength ?? 0 };
+    return { kind: node.kind, mode: node.mode, size: node.data?.byteLength ?? 0, ...(node.ino === undefined ? {} : { ino: node.ino }) };
   }
 
   async home(): Promise<string> {
@@ -130,7 +135,7 @@ export class MemoryStartCommandsFiles implements StartCommandsFileAccess {
     this.request("writeNew", path);
     if (this.nodes.has(path)) throw new Error(`${path} exists`);
     if (this.node(this.resolve(parentOf(path))).kind !== "directory") throw new Error(`${parentOf(path)} is not a folder`);
-    this.nodes.set(path, { kind: "file", mode: mode & 0o7777, data: data.slice() });
+    this.nodes.set(path, { kind: "file", mode: mode & 0o7777, data: data.slice(), ino: (inodes += 1) });
   }
 
   async replace(from: string, to: string): Promise<void> {

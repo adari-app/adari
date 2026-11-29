@@ -9,7 +9,7 @@
 // event stream, terminals, Chat's reads, uploads, the sweep and Changes' git
 // run unchanged on either.
 
-import type { TranscriptFileReader } from "../../shared/chat/feed";
+import type { TranscriptFileReader, TranscriptWatch, TranscriptWatchSink } from "../../shared/chat/feed";
 import type { TranscriptSessionRef } from "../../shared/chat/locator";
 import type { PaneLayout } from "../../shared/pane-layout";
 import { maximumStartCommandsBytes, readFirstStartCommandsFile, type AgentStartCommands } from "../../shared/start-commands";
@@ -19,7 +19,7 @@ import type { Client } from "ssh2";
 
 import { SshTranscriptReader } from "../chat/ssh-reader";
 import { sftpStartCommandsFiles } from "../start-commands-sftp";
-import { saveStartCommand } from "../start-commands-write";
+import { saveStartCommand, type StartCommandsFileAccess } from "../start-commands-write";
 import { browseFolder, folderBrowseTimeoutMs, sftpFolderReader } from "../folder-browse";
 import type { FolderListing } from "../../shared/folder-browse";
 import { ssh2UploadSftp } from "../uploads/sftp";
@@ -91,6 +91,8 @@ export interface PaneLayoutHerdr {
 /** The two pane calls the needs-you card makes (HerdrClient.paneRead, paneSendKeys). */
 export interface PromptPaneCalls {
   paneRead(pane: string, lines: number): Promise<string>;
+  /** `pane.read` with the styles kept (strip_ansi false); absent where the backend has none. */
+  paneReadStyled?(pane: string, lines: number): Promise<string>;
   paneSendKeys(pane: string, keys: readonly string[]): Promise<void>;
   /** `pane.layout`: the pane's width in columns is its cell rectangle's; absent where the backend has none. */
   paneLayout?(pane: string): Promise<PaneLayout>;
@@ -127,6 +129,19 @@ export interface HerdrHostBackend {
    * (start-commands-write.ts); the file as the reader reads it after. Absent where the backend cannot write files.
    */
   saveStartCommand?(kind: string, command: string): Promise<AgentStartCommands>;
+  /**
+   * Runs `work` with the file calls the `~/.adari` files are read and written with (the start commands' save:
+   * the transcripts' SFTP connection, or This Mac's local one), under one deadline, connecting included; the shared
+   * sidebar file (src/main/sidebar-shared.ts) goes this way. Absent where the backend cannot reach files.
+   */
+  withAdariFiles?<T>(what: string, work: (files: StartCommandsFileAccess) => Promise<T>, timeoutMs: number): Promise<T>;
+  /**
+   * The relay's watch of one file (`path` whole, from `offset`): its growth, a replacement or shrink, its going.
+   * Null while no relay is up (This Mac has none): the caller polls instead. Absent where there is none.
+   */
+  watchFile?(path: string, offset: number, sink: TranscriptWatchSink): Promise<TranscriptWatch | null>;
+  /** The machine runs the newer Herdr core and no Herdr TUI server; absent or false otherwise. */
+  coreOnly?(): boolean;
   /**
    * The folders in one folder on the machine (`directory` as typed, ending in "/"; "~/" its home),
    * for New workspace's and New agent's folder field; read only (src/main/folder-browse.ts). Absent where it cannot.
@@ -179,6 +194,11 @@ export interface HerdrHostBackend {
    * one connection for the backend's life.
    */
   connectionEpoch?(): number | null;
+  /**
+   * When the command connection's SSH session came up (performance.now()), null while none is up; absent where the
+   * backend cannot tell (the demo). Read only by a connect's timing (speed-record.ts), never to decide anything.
+   */
+  connectedAt?(): number | null;
   /**
    * A snapshot the app delivered (HostRegistry, as it applies it, in delivery
    * order, before anything awaits): a host with herdr-core numbers it and its finder looks up the sessions of
@@ -255,6 +275,11 @@ export class HerdrTuiBackend implements HerdrHostBackend {
   /** The SSH command connection's epoch (a new number for every SSH client the transport opens). */
   connectionEpoch(): number | null {
     return this.transport.connectionEpoch();
+  }
+
+  /** When the command connection's SSH session came up (a connect's timing only). */
+  connectedAt(): number | null {
+    return this.transport.connectedAt();
   }
 
   sendInput(paneID: string, text: string, keys: readonly string[]): Promise<void> {
@@ -345,7 +370,17 @@ export class HerdrTuiBackend implements HerdrHostBackend {
 
   /** The start-command save, on the transcripts' SFTP connection (as the read). */
   saveStartCommand(kind: string, command: string): Promise<AgentStartCommands> {
-    return this.transcripts().withSftp("Saving the start commands", (sftp) => saveStartCommand(sftpStartCommandsFiles(sftp), kind, command), startCommandSaveTimeoutMs);
+    return this.withAdariFiles("Saving the start commands", (files) => saveStartCommand(files, kind, command), startCommandSaveTimeoutMs);
+  }
+
+  /** The `~/.adari` files' calls, on the transcripts' SFTP connection (as the start commands' save). */
+  withAdariFiles<T>(what: string, work: (files: StartCommandsFileAccess) => Promise<T>, timeoutMs: number): Promise<T> {
+    return this.transcripts().withSftp(what, (sftp) => work(sftpStartCommandsFiles(sftp)), timeoutMs);
+  }
+
+  /** The relay's watch of one file, on the transcripts' relay (as Chat's follows); null while none is up. */
+  watchFile(path: string, offset: number, sink: TranscriptWatchSink): Promise<TranscriptWatch | null> {
+    return this.transcripts().watch(path, offset, sink);
   }
 
   /** One folder's folders for the folder field, on the transcripts' SFTP connection (read only, as the start commands' read). */

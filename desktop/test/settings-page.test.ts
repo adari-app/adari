@@ -204,7 +204,7 @@ describe("Updates and About", () => {
     expect(updateLines(run)).toEqual({
       status: "Not checked yet.",
       last: "Not checked yet. The first check is about 15 seconds after Adari opens.",
-      foot: "About 15 seconds after Adari opens, then every 4 minutes. Nothing downloads or installs until you click.",
+      foot: "About 15 seconds after Adari opens, then every 30 minutes. Nothing downloads or installs until you click.",
       actions: [{ label: "Check for Updates…", disabled: false }],
     });
     const check = run.find((element) => element.props["children"] === "Check for Updates…")!;
@@ -320,7 +320,7 @@ describe("Updates and About", () => {
     const run = mountSettings("about", { bridge, extra: { info: { ...appInfo, updates: { enabled: false, feedUrl: "" } }, update: off("unsigned") } });
     for (const update of [off("unsigned"), off("development"), off("demo"), off("flags"), off("platform"), onUpdatesOff(onAvailable(fresh, "0.1.1", at), "unsigned")]) {
       run.rerender({ update });
-      expect(privacy(run)).toBe("Adari talks to your Macs over SSH. No relay, no account, no telemetry.");
+      expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry.");
       expect(privacy(run)).toBe(privacyBase);
     }
     run.view.unmount();
@@ -330,11 +330,11 @@ describe("Updates and About", () => {
     const privacy = (run: ReturnType<typeof mountSettings>) => run.find((element) => element.props["className"] === "set-privacy")!.props["children"];
     const { bridge } = settingsBridge();
     const run = mountSettings("about", { bridge, extra: { update: fresh } });
-    expect(privacy(run)).toBe("Adari talks to your Macs over SSH. No relay, no account, no telemetry. It checks GitHub for updates, which you can turn off.");
+    expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry. It checks GitHub for updates, which you can turn off.");
     run.rerender({ update: onAvailable(fresh, "0.1.1", at) });
-    expect(privacy(run)).toBe("Adari talks to your Macs over SSH. No relay, no account, no telemetry. It checks GitHub for updates, which you can turn off.");
+    expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry. It checks GitHub for updates, which you can turn off.");
     run.rerender({ update: { ...fresh, automatic: false } });
-    expect(privacy(run)).toBe("Adari talks to your Macs over SSH. No relay, no account, no telemetry. It checks GitHub for updates only when you ask.");
+    expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry. It checks GitHub for updates only when you ask.");
     run.view.unmount();
   });
 

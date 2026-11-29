@@ -68,14 +68,20 @@
 // - The attachments count too. The same number in all, and every path the
 //   transcript names is one you sent, as many times; its images with no path
 //   (inline, or an [Image #N] marker) stand for the rest only then.
+// - A shell line (`shellCommand`: a `!` command sent to Claude Code, no attachment) is run at once, never queued,
+//   and Claude Code records it as a command row of yours (`<bash-input>`), not as your message. Its bubble settles
+//   into the first such row of its command (or a message of its own text) after its baseline, by the same baseline,
+//   clock slack, terminal, session and not-found-transcript rules. It never says Queued and is never taken back
+//   (Esc, Up, the Take back link, the texts read after an Esc); the stop rule and containment neither settle it nor
+//   take it as the newer send.
 
 import type { SessionTopology } from "../../main/herdr/wire";
 import type { UnprovedSend } from "../drafts";
 import { agentKind, agentSession, runsAgent } from "../send-binding";
 import { interruptedThen, unwrapPasted } from "./claude-parser";
-import { backstopMs, sendProofBoundMs } from "../claude-screen";
+import { backstopMs, sendProofBoundMs, unansweredMessage, unsettledTexts } from "../claude-screen";
 import { ChatAttachmentText } from "./tools";
-import type { ChatTimeline, ChatUserMessage } from "./model";
+import type { ChatItem, ChatTimeline, ChatToolCall, ChatUserMessage } from "./model";
 
 /**
  * While the agent works, a bubble the transcript
@@ -141,6 +147,86 @@ export interface PendingMessage {
   readonly proved?: true;
   /** Brought back from drafts.json after a reload or a start: the first live transcript that holds it settles it. */
   readonly restored?: true;
+  /** A shell line (`shellCommand`): its command as compared. It settles into its command row and is never queued. */
+  readonly shell?: string;
+}
+
+/**
+ * The command of a shell line: a send to Claude Code (`kind` "claude") with no attachment whose visible text (as
+ * `matchText` has it) is a `!` and then a command. Null for anything else: a `!` later in the text, a lone `!`, a
+ * picture or file, another agent. Leading white space and several lines are allowed: a leading `!` after any spaces
+ * turns Claude Code's box to its shell mode, and the transcript's `<bash-input>` keeps every line of the command.
+ * The command is as written (`commandOf`): only the `!`, the white space after it and both ends come off.
+ */
+export function shellCommand(text: string, kind: string | null): string | null {
+  if (kind?.toLowerCase() !== "claude" || sentAttachments(text).count > 0) return null;
+  if (!matchText(text).startsWith("!")) return null;
+  return commandOf(unwrapPasted(text.replace(/\r\n?/g, "\n")));
+}
+
+/**
+ * The command of a `!` line as written, else null: line endings as `\n`, both ends trimmed, the `!` and the white
+ * space after it off, nothing inside changed (the transcript's `<bash-input>` comes trimmed the same way).
+ */
+function commandOf(text: string): string | null {
+  const line = text.replace(/\r\n?/g, "\n").trim();
+  if (!line.startsWith("!")) return null;
+  const command = line.slice(1).trim();
+  return command === "" ? null : command;
+}
+
+/** A command row of yours: a `!` command the transcript shows. */
+function shellRow(item: ChatItem): item is Extract<ChatItem, { type: "toolCall" }> {
+  return item.type === "toolCall" && item.value.isUserShell;
+}
+
+/** A command row as a message of yours with its text a `!` and the command, for a shell line's match. */
+function shellMessage(call: ChatToolCall): ChatUserMessage {
+  return { id: call.id, text: `!${call.target}`, time: call.time, attachments: [] };
+}
+
+/**
+ * Whether `message` of yours is what `item` went as, by the literal rule: its text and attachments. A shell line's
+ * whole `!` line as written (`writtenLine`): nothing inside it squeezed.
+ */
+function sameSend(item: PendingMessage, message: ChatUserMessage): boolean {
+  const text = item.shell === undefined ? matchText(message.text) === item.match : writtenLine(message.text) === writtenLine(item.text);
+  return text && attachmentsMatch(item.attachments, shownAttachments(message));
+}
+
+/** A text as written: pasted tags unwrapped, line endings as `\n`, both ends trimmed, nothing inside changed. */
+function writtenLine(text: string): string {
+  return unwrapPasted(text.replace(/\r\n?/g, "\n")).trim();
+}
+
+/** Whether a command row of yours (as `shellMessage` gives it) is shell line `item`'s: its command as written. */
+function sameCommand(item: PendingMessage, row: ChatUserMessage): boolean {
+  return item.shell !== undefined && commandOf(row.text) === item.shell;
+}
+
+/** A message of yours, or a command row of yours as `shellMessage` gives it, with its place among the items. */
+interface Placed {
+  readonly message: ChatUserMessage;
+  readonly index: number;
+}
+
+/** A timeline flattened once: its items, your messages, and (only when asked for) your command rows, in order. */
+interface Flat {
+  readonly items: readonly ChatItem[];
+  readonly users: readonly Placed[];
+  readonly rows: readonly Placed[];
+}
+
+/** `timeline` flattened once (`Flat`); `rows`: your command rows too, built only when a shell line waits. */
+function flatten(timeline: ChatTimeline, rows: boolean): Flat {
+  const items = timeline.turns.flatMap((turn) => turn.items);
+  const users: Placed[] = [];
+  const shellRows: Placed[] = [];
+  items.forEach((item, index) => {
+    if (item.type === "user") users.push({ message: item.value, index });
+    else if (rows && shellRow(item)) shellRows.push({ message: shellMessage(item.value), index });
+  });
+  return { items, users, rows: shellRows };
 }
 
 /** What a bubble's end tells main: its kept copy (drafts.json) and its check, when it had them. */
@@ -211,16 +297,16 @@ export function userMessages(timeline: ChatTimeline): ChatUserMessage[] {
   return timeline.turns.flatMap((turn) => turn.items.flatMap((item) => (item.type === "user" ? [item.value] : [])));
 }
 
-function baselineOf(timeline: ChatTimeline): Baseline {
-  const items = timeline.turns.flatMap((turn) => turn.items);
-  return { before: new Set(userMessages(timeline).map((message) => message.id)), anchor: items.at(-1)?.value.id ?? null };
+/** The baseline `flat` makes: your messages, and for a shell line (`shell`) your command rows too (`flat` has them). */
+function baselineOf(flat: Flat, shell: boolean): Baseline {
+  const held = shell ? [...flat.users, ...flat.rows] : flat.users;
+  return { before: new Set(held.map((placed) => placed.message.id)), anchor: flat.items.at(-1)?.value.id ?? null };
 }
 
-/** Your messages placed after the baseline's anchor (all of them when the anchor is no longer in the timeline). */
-function messagesAfter(timeline: ChatTimeline, baseline: Baseline): ChatUserMessage[] {
-  const items = timeline.turns.flatMap((turn) => turn.items);
-  const at = baseline.anchor === null ? -1 : items.findIndex((item) => item.value.id === baseline.anchor);
-  return items.slice(at + 1).flatMap((item) => (item.type === "user" ? [item.value] : []));
+/** `placed` after the baseline's anchor in `flat` (all of them when the anchor is no longer in the timeline). */
+function messagesAfter(flat: Flat, placed: readonly Placed[], baseline: Baseline): ChatUserMessage[] {
+  const at = baseline.anchor === null ? -1 : flat.items.findIndex((item) => item.value.id === baseline.anchor);
+  return placed.flatMap((one) => (one.index > at ? [one.message] : []));
 }
 
 /** As T3 Code's optimistic send: "Sending…" shows only for a send still unconfirmed this long after it went. */
@@ -235,8 +321,8 @@ export function pendingLabel(message: PendingMessage, agentWorking: boolean, now
   if (message.state === "terminalOnly") return terminalOnlyLabel;
   if (message.state === "unconfirmed") return notConfirmedLabel;
   if (message.state === "inBox") return inBoxLabel;
-  // No late label of its own; the backstop turns it "Not sent".
-  if (agentWorking) return "Queued";
+  // No late label of its own; the backstop turns it "Not sent". A shell line runs at once: never queued.
+  if (agentWorking && message.shell === undefined) return "Queued";
   if (message.state === "sending") return nowMs - message.sentAtMs >= sendingLabelAfterMs ? "Sending…" : "";
   return "Sent";
 }
@@ -426,7 +512,7 @@ export class PendingMessages {
   private readonly claimed = new Map<string, Set<string>>();
   /** Per message, what containment has not used of its text yet. */
   /** Per pane, the newest bubbles settled (their message and text), and the messages that came back to the box. */
-  private readonly settled = new Map<string, { readonly message: string; readonly match: string }[]>();
+  private readonly settled = new Map<string, { readonly message: string; readonly match: string; readonly text: string }[]>();
   private readonly takenBack = new Map<string, ReadonlySet<string>>();
   /** Per pane, the texts (by match) whose latest send already came back to the box. */
   private readonly back = new Map<string, Set<string>>();
@@ -438,6 +524,13 @@ export class PendingMessages {
   /** Per bubble, its baseline once known. */
   private readonly baselines = new Map<string, Baseline>();
   /**
+   * Where the file the followed chat was read from ended at each Send (its `rowFile` then; absent: not known, or a
+   * bubble brought back after a relaunch). A message of yours whose line starts before that end, in that same file
+   * (path and inode) not cut since, was there before the press: it never settles that bubble, whatever its time
+   * (HerdrKit ChatPendingMessage.fileAtSend). Not known: the baseline and the clock's slack decide, as before.
+   */
+  private readonly fileAtSend = new Map<string, { readonly path: string; readonly inode: number; readonly end: number; readonly resets: number }>();
+  /**
    * Bubbles whose baseline came back from drafts.json (restore): only a timeline that holds its anchor can settle
    * them (none other tells their own message from history).
    */
@@ -448,8 +541,14 @@ export class PendingMessages {
   private readonly histories = new Set<(kept: string, anchor: string | null) => void>();
   /** The newest bubbles the transcript settled (a receipt after that releases its ids at once), oldest first. */
   private readonly settledIds: string[] = [];
+  /** The newest bubbles you took back yourself (Esc's take-back, Put back), oldest first; a send's timing reads it. */
+  private readonly takenBackIds: string[] = [];
   /** The pane Chat follows now, its last live timeline, and the pane's terminal and session as the snapshots had them then. */
-  private following: { readonly key: string; readonly timeline: ChatTimeline; readonly scope: PaneScope | null } | null = null;
+  /**
+   * The pane Chat follows and its newest live timeline. `current`: that timeline has the transcript's newest rows at
+   * hand (read to its end, not the launch cache on show, nothing newer waiting outside the window).
+   */
+  private following: { readonly key: string; readonly timeline: ChatTimeline; readonly scope: PaneScope | null; readonly current: boolean } | null = null;
   /** Each agent pane's terminal and session by the latest snapshots (reconcile). */
   private readonly scopes = new Map<string, PaneScope>();
   /** Per pane, bubbles dropped because its session changed (the quiet line). */
@@ -511,6 +610,26 @@ export class PendingMessages {
     }
   }
 
+  /** The bubble `id` as it is now (undefined: gone). */
+  item(id: string): PendingMessage | undefined {
+    return this.items.find((item) => item.id === id);
+  }
+
+  /** Whether the transcript settled bubble `id` (one of the newest settled; a send's timing reads it as it goes). */
+  wasSettled(id: string): boolean {
+    return this.settledIds.includes(id);
+  }
+
+  /** Whether you took bubble `id` back yourself (one of the newest; not a bubble the app retired). */
+  wasTakenBack(id: string): boolean {
+    return this.takenBackIds.includes(id);
+  }
+
+  private tookBack(id: string): void {
+    this.takenBackIds.push(id);
+    this.takenBackIds.splice(0, Math.max(0, this.takenBackIds.length - settledIdsKept));
+  }
+
   /** The pane's bubbles, oldest first; the same array until they change. */
   forPane(key: string): readonly PendingMessage[] {
     let cached = this.cache.get(key);
@@ -534,13 +653,19 @@ export class PendingMessages {
   /**
    * A Send began: the bubble shows now. Returns its id. `noTranscript`: the pane's own Chat said its session's
    * transcript was not found as it went (ignored for a send Chat follows the pane's live transcript for, or with no
-   * session named).
+   * session named). `kind`: the pane's agent (a shell line only to Claude Code, `shellCommand`).
    */
-  add(key: string, text: string, nowMs: number, scope: PaneScope | null = null, noTranscript = false): string {
+  add(key: string, text: string, nowMs: number, scope: PaneScope | null = null, noTranscript = false, kind: string | null = null): string {
     this.serial += 1;
     const id = `pending-${this.serial}`;
     const followed = this.following?.key === key;
-    if (followed) this.baselines.set(id, baselineOf(this.following!.timeline));
+    const shell = shellCommand(text, kind);
+    if (followed) {
+      this.baselines.set(id, baselineOf(flatten(this.following!.timeline, shell !== null), shell !== null));
+      // Claude Code's Sends only keep the mark; every other agent's settles as before.
+      const file = this.following!.timeline.rowFile;
+      if (file !== undefined && kind === "claude") this.fileAtSend.set(id, { path: file.path, inode: file.inode, end: file.end, resets: file.resets });
+    }
     this.dropped.delete(key);
     // A new send of these words has not come back yet.
     this.back.get(key)?.delete(matchText(text));
@@ -558,6 +683,7 @@ export class PendingMessages {
       scope,
       ...(noSession ? { noSession: true as const } : {}),
       ...(unwritten ? { noTranscript: true as const } : {}),
+      ...(shell === null ? {} : { shell }),
     };
     this.items = [...this.items, message];
     this.changed();
@@ -647,6 +773,7 @@ export class PendingMessages {
     const bubble = this.items.find((item) => item.id === id && (item.state === "unconfirmed" || item.state === "inBox"));
     if (bubble === undefined) return false;
     this.baselines.delete(id);
+    this.fileAtSend.delete(id);
     this.items = this.items.filter((item) => item.id !== id);
     this.release([bubble]);
     this.changed();
@@ -726,6 +853,7 @@ export class PendingMessages {
     const next = this.items.filter((item) => item.id !== id);
     if (next.length === this.items.length) return;
     this.baselines.delete(id);
+    this.fileAtSend.delete(id);
     this.items = next;
     this.changed();
   }
@@ -739,16 +867,17 @@ export class PendingMessages {
    * A new timeline for the pane. Only a live one counts: it becomes the
    * baseline of the sends that had none (never their match), and the others'
    * messages that it now has after their baseline make their bubbles go. One
-   * that is not live lets the pane's followed timeline go.
+   * that is not live lets the pane's followed timeline go. `current`: it has the transcript's newest rows at hand
+   * (the page's `newestAtHand`); only such a timeline tells that nothing answered a send (`unansweredSend`).
    */
-  observe(key: string, timeline: ChatTimeline, live = true): void {
+  observe(key: string, timeline: ChatTimeline, live = true, current = false): void {
     if (!live) {
       // Loading or unavailable: what it showed is no baseline for a send now.
       if (this.following?.key === key) this.following = null;
       return;
     }
     const shownScope = this.scopes.get(key) ?? null;
-    this.following = { key, timeline, scope: shownScope };
+    this.following = { key, timeline, scope: shownScope, current };
     // A kept message waits only on its own session: a timeline of another (or, for one brought back, of a session not
     // known yet) is no baseline and no match for it. One brought back with its history is matched only by a timeline
     // that still holds its anchor.
@@ -760,65 +889,80 @@ export class PendingMessages {
     const landed = new Map<string, string>();
     /** Bubbles whose baseline is this timeline (never their match). */
     const fresh = new Set<string>();
-    for (const item of waiting) {
-      const baseline = this.baselines.get(item.id);
-      if (baseline === undefined) {
-        // A send made with no session, or into a transcript not written yet, and the first live transcript
-        // already holds it: it settles into that message (one bubble, no note) instead of taking it as its baseline.
-        // One brought back with no history takes no baseline either: nothing tells its message from history.
-        const adopted = this.adoptedMatch(item, timeline, (id) => (claimed?.has(id) ?? false) || [...landed.values()].includes(id));
-        if (adopted !== null) {
-          if (claimed === undefined) {
-            claimed = new Set();
-            this.claimed.set(key, claimed);
-          }
-          claimed.add(adopted);
-          matched.add(item.id);
-          landed.set(item.id, adopted);
-          continue;
-        }
-        if (item.restored === true && item.noSession !== true) continue;
-        this.baselines.set(item.id, baselineOf(timeline));
-        fresh.add(item.id);
-        this.tellHistory(item);
-        continue;
-      }
-      const found = messagesAfter(timeline, baseline).find(
-        (message) =>
-          !baseline.before.has(message.id) &&
-          !(claimed?.has(message.id) ?? false) &&
-          (message.time === null || message.time >= item.sentAtMs / 1_000 - clockSlackSeconds) &&
-          matchText(message.text) === item.match &&
-          attachmentsMatch(item.attachments, shownAttachments(message)),
-      );
-      if (found === undefined) continue;
+    const shells = waiting.filter((item) => item.shell !== undefined);
+    // One flattening for the whole call; your command rows only when a shell line waits.
+    const flat = flatten(timeline, shells.length > 0);
+    const taken = (id: string): boolean => claimed?.has(id) ?? false;
+    const claim = (item: PendingMessage, id: string): void => {
       if (claimed === undefined) {
         claimed = new Set();
         this.claimed.set(key, claimed);
       }
-      claimed.add(found.id);
+      claimed.add(id);
       matched.add(item.id);
-      landed.set(item.id, found.id);
+      landed.set(item.id, id);
+    };
+    /**
+     * `item`'s match among `placed` after its baseline, or null: not there at the send, not taken, timed no more than
+     * the clock slack before the send (or with no time), and the same by `same`.
+     */
+    const after = (item: PendingMessage, baseline: Baseline, placed: readonly Placed[], same: (message: ChatUserMessage) => boolean): string | null =>
+      messagesAfter(flat, placed, baseline).find(
+        (message) =>
+          !baseline.before.has(message.id) &&
+          !taken(message.id) &&
+          !this.olderThanSend(item, message.id, timeline) &&
+          (message.time === null || message.time >= item.sentAtMs / 1_000 - clockSlackSeconds) &&
+          same(message),
+      )?.id ?? null;
+    /** `item` with no baseline yet: the message it settles into at once (`adoptedMatch`), else this timeline is its baseline. */
+    const first = (item: PendingMessage): void => {
+      // A send made with no session, or into a transcript not written yet, and the first live transcript
+      // already holds it: it settles into that message (one bubble, no note) instead of taking it as its baseline.
+      // One brought back with no history takes no baseline either: nothing tells its message from history.
+      const adopted = this.adoptedMatch(item, flat, taken);
+      if (adopted !== null) {
+        claim(item, adopted);
+        return;
+      }
+      if (item.restored === true && item.noSession !== true) return;
+      this.baselines.set(item.id, baselineOf(flat, item.shell !== undefined));
+      fresh.add(item.id);
+      this.tellHistory(item);
+    };
+    // Ordinary bubbles first, oldest first: your messages are theirs before a shell line's.
+    for (const item of waiting) {
+      if (item.shell !== undefined) continue;
+      const baseline = this.baselines.get(item.id);
+      if (baseline === undefined) {
+        first(item);
+        continue;
+      }
+      const found = after(item, baseline, flat.users, (message) => sameSend(item, message));
+      if (found !== null) claim(item, found);
     }
     // The rest settle on a later message of yours made
     // of their texts, the interrupt line taken off first: Claude's joined
     // queue after an Esc, glued text from older builds. Only a message they
     // cover whole (with the texts that settled before; nothing else in it but
     // space) settles them, and it takes two parts, or one after an interrupt
-    // line: "yes" never settles on "yes please".
-    const open = waiting.filter((item) => !matched.has(item.id) && !fresh.has(item.id) && item.match !== "" && this.baselines.has(item.id));
+    // line: "yes" never settles on "yes please". A shell line is never one of them.
+    const open = waiting.filter(
+      (item) => !matched.has(item.id) && !fresh.has(item.id) && item.match !== "" && item.shell === undefined && this.baselines.has(item.id),
+    );
     if (open.length > 0) {
       const earlier = (this.settled.get(key) ?? []).map((entry) => entry.match).filter((match) => match !== "");
-      const after = new Map(open.map((item) => [item.id, new Set(messagesAfter(timeline, this.baselines.get(item.id)!).map((message) => message.id))]));
-      for (const message of userMessages(timeline)) {
+      const later = new Map(open.map((item) => [item.id, new Set(messagesAfter(flat, flat.users, this.baselines.get(item.id)!).map((message) => message.id))]));
+      for (const { message } of flat.users) {
         if (claimed?.has(message.id) ?? false) continue;
         const stripped = interruptedThen(message.text) !== null;
         let text = containedText(message.text);
         if (text === "") continue;
         const parts: PendingMessage[] = [];
         for (const item of open) {
-          if (matched.has(item.id) || !(after.get(item.id)?.has(message.id) ?? false)) continue;
+          if (matched.has(item.id) || !(later.get(item.id)?.has(message.id) ?? false)) continue;
           if (this.baselines.get(item.id)!.before.has(message.id)) continue;
+          if (this.olderThanSend(item, message.id, timeline)) continue;
           if (message.time !== null && message.time < item.sentAtMs / 1_000 - clockSlackSeconds) continue;
           const at = text.indexOf(item.match);
           if (at < 0) continue;
@@ -841,27 +985,33 @@ export class PendingMessages {
           count += 1;
         }
         if (text.split("\u0000").join("").replace(/\s/g, "") !== "" || count < (stripped ? 1 : 2)) continue;
-        if (claimed === undefined) {
-          claimed = new Set();
-          this.claimed.set(key, claimed);
-        }
-        claimed.add(message.id);
-        for (const item of parts) {
-          matched.add(item.id);
-          landed.set(item.id, message.id);
-        }
+        for (const item of parts) claim(item, message.id);
       }
+    }
+    // Then the shell lines, oldest first: a command row of their command; only when none, a message of yours no
+    // ordinary bubble took, by the literal rule (the whole `!` line, its text and attachments).
+    for (const item of shells) {
+      const baseline = this.baselines.get(item.id);
+      if (baseline === undefined) {
+        first(item);
+        continue;
+      }
+      const found = after(item, baseline, flat.rows, (row) => sameCommand(item, row)) ?? after(item, baseline, flat.users, (message) => sameSend(item, message));
+      if (found !== null) claim(item, found);
     }
     if (matched.size === 0) return;
     const log = [...(this.settled.get(key) ?? [])];
     for (const item of waiting) {
       const message = landed.get(item.id);
-      if (message !== undefined) log.push({ message, match: item.match });
+      // A shell line's row is no message of yours: no part of a joined one, nothing an Esc puts back.
+      if (message !== undefined && item.shell === undefined) log.push({ message, match: item.match, text: item.text });
     }
     this.settled.set(key, log.slice(-16));
-    this.settleStopped(waiting, matched, landed, timeline);
+    this.settleStopped(waiting, matched, landed, flat.items);
     for (const id of matched) {
       this.baselines.delete(id);
+      this.fileAtSend.delete(id);
+    this.fileAtSend.delete(id);
       this.anchored.delete(id);
       this.settledIds.push(id);
     }
@@ -870,6 +1020,20 @@ export class PendingMessages {
     this.items = this.items.filter((item) => !matched.has(item.id));
     this.release(settled);
     this.changed();
+  }
+
+  /**
+   * The message `id` of `timeline` was read from a line that starts before the end of the file at `item`'s Send
+   * (`fileAtSend`): the same path and inode, the file not shorter now and not reset since (the follow's reset
+   * count unchanged), so that line was there before the press.
+   * Not known (no mark, no `rowFile`, another file, the file cut or reset, no line start for the message): false.
+   */
+  private olderThanSend(item: PendingMessage, id: string, timeline: ChatTimeline): boolean {
+    const sent = this.fileAtSend.get(item.id);
+    const rows = timeline.rowFile;
+    if (sent === undefined || rows === undefined || rows.path !== sent.path || rows.inode !== sent.inode || rows.resets !== sent.resets || rows.end < sent.end) return false;
+    const start = rows.starts[id];
+    return start !== undefined && start < sent.end;
   }
 
   /**
@@ -905,16 +1069,16 @@ export class PendingMessages {
    * into a message timed no more than the clock slack before it or with no time: the file did not exist at the send,
    * so this first live transcript holds no history from before it. One older than the slack is never taken.
    */
-  private adoptedMatch(item: PendingMessage, timeline: ChatTimeline, taken: (id: string) => boolean): string | null {
+  private adoptedMatch(item: PendingMessage, flat: Flat, taken: (id: string) => boolean): string | null {
     // Brought back with no history but proved by Claude Code's record (a line of its session after its Return): it
     // settles into its session's newest message of its text not taken by another bubble (the session is checked by
     // blindTo). Not proved: nothing tells it from history, so nothing settles it.
     if (item.restored === true && item.noSession !== true) {
       if (item.proved !== true) return null;
-      const newest = userMessages(timeline).findLast(
-        (message) => !taken(message.id) && matchText(message.text) === item.match && attachmentsMatch(item.attachments, shownAttachments(message)),
-      );
-      return newest?.id ?? null;
+      const newest = (placed: readonly Placed[], same: (message: ChatUserMessage) => boolean): string | null =>
+        placed.findLast(({ message }) => !taken(message.id) && same(message))?.message.id ?? null;
+      const row = item.shell === undefined ? null : newest(flat.rows, (message) => sameCommand(item, message));
+      return row ?? newest(flat.users, (message) => sameSend(item, message));
     }
     const unwritten = item.noTranscript === true;
     if (item.noSession !== true && item.state !== "terminalOnly" && !unwritten) return null;
@@ -924,10 +1088,11 @@ export class PendingMessages {
     // Sent into a transcript not written yet: its first live transcript has no history from before the send, so
     // the clock slack applies (the other machine's clock may be behind), and a message with no time counts.
     const timely = (time: number | null): boolean => (unwritten ? time === null || time >= sentAt - clockSlackSeconds : time !== null && time > sentAt);
-    const found = userMessages(timeline).find(
-      (message) => !taken(message.id) && timely(message.time) && matchText(message.text) === item.match && attachmentsMatch(item.attachments, shownAttachments(message)),
-    );
-    return found?.id ?? null;
+    const firstOf = (placed: readonly Placed[], same: (message: ChatUserMessage) => boolean): string | null =>
+      placed.find(({ message }) => !taken(message.id) && timely(message.time) && same(message))?.message.id ?? null;
+    // A shell line: the first command row of its command the same way; only when none, a message of its own `!` line.
+    const row = item.shell === undefined ? null : firstOf(flat.rows, (message) => sameCommand(item, message));
+    return row ?? firstOf(flat.users, (message) => sameSend(item, message));
   }
 
   /**
@@ -938,9 +1103,12 @@ export class PendingMessages {
     return item.noTranscript === true && !this.baselines.has(item.id) && nowMs - item.sentAtMs < notSentWhileWorkingMs;
   }
 
-  /** Whether the pane has a bubble Herdr took that the backstop leaves alone for now (awaitingTranscript). */
+  /**
+   * Whether the pane has a bubble Herdr took that the short backstop leaves alone for now (awaitingTranscript); a
+   * shell line is never the short backstop's, so it never keeps that timer going.
+   */
   awaitsTranscript(key: string, nowMs: number = Date.now()): boolean {
-    return this.items.some((item) => item.key === key && item.state === "sent" && this.awaitingTranscript(item, nowMs));
+    return this.items.some((item) => item.key === key && item.state === "sent" && item.shell === undefined && this.awaitingTranscript(item, nowMs));
   }
 
   /**
@@ -952,9 +1120,12 @@ export class PendingMessages {
     const match = matchText(text);
     this.markBack(key, match);
     if (match !== "") this.returned.set(key, [...(this.returned.get(key) ?? []).filter((back) => back !== match), match].slice(-takeBackKept));
-    const bubble = this.items.findLast((item) => item.key === key && item.match === match);
+    // Never a shell line: Claude Code ran it, it puts nothing back.
+    const bubble = this.items.findLast((item) => item.key === key && item.match === match && item.shell === undefined);
     if (bubble !== undefined) {
       this.baselines.delete(bubble.id);
+      this.fileAtSend.delete(bubble.id);
+      this.tookBack(bubble.id);
       this.items = this.items.filter((item) => item.id !== bubble.id);
       this.release([bubble]);
       this.changed();
@@ -967,6 +1138,31 @@ export class PendingMessages {
     this.takenBack.set(key, new Set([...(this.takenBack.get(key) ?? []), found.message]));
     this.changed();
     return true;
+  }
+
+  /**
+   * The pane's newest settled send, as it was sent, when nothing answered the message it settled into in the timeline
+   * Chat follows for the pane now (claude-screen.ts `unansweredMessage`); null otherwise (no live timeline of this pane,
+   * one without the transcript's newest rows at hand, the message not in it, an answer or a newer message after it).
+   * An Esc before any answer puts it back in Claude Code's box, perhaps as its placeholder for pasted text.
+   */
+  unansweredSend(key: string): string | null {
+    const newest = this.settled.get(key)?.at(-1);
+    const following = this.following;
+    if (newest === undefined || following === null || following.key !== key || !following.current) return null;
+    return unansweredMessage(following.timeline, newest.message) ? newest.text : null;
+  }
+
+  /**
+   * What the read after an Esc may find in Claude Code's box as its placeholder for pasted text: the texts of the
+   * pane's bubbles still waiting, and its newest settled send nothing answered (`unansweredSend`); the newest
+   * maxUnsettledTexts, as main takes them.
+   */
+  afterEscTexts(key: string): string[] {
+    const unanswered = this.unansweredSend(key);
+    // A shell line ran at once: it is never in Claude Code's box after an Esc.
+    const waiting = this.forPane(key).filter((item) => item.shell === undefined);
+    return unsettledTexts([...waiting, ...(unanswered === null ? [] : [{ text: unanswered }])]);
   }
 
   /**
@@ -991,15 +1187,20 @@ export class PendingMessages {
 
   /**
    * The backstop: the pane's bubbles Herdr took and the transcript never showed turn "Not sent"; one still awaiting
-   * the pane's first live transcript (awaitingTranscript at `nowMs`) waits.
+   * the pane's first live transcript (awaitingTranscript at `nowMs`) waits. Each deadline marks only its own kind:
+   * `ordinary` (the short backstop, the working one) never a shell line; `shell` (a shell line's own long bound)
+   * only the shell lines that went `notSentWhileWorkingMs` ago or more, never an ordinary message. A shell line is
+   * never queued and its row may be written only when its command ends, so Claude's queue says nothing of it.
    */
-  markNotSent(key: string, sentByMs: number | null = null, nowMs: number = Date.now()): boolean {
+  markNotSent(key: string, sentByMs: number | null = null, nowMs: number = Date.now(), kind: "ordinary" | "shell" = "ordinary"): boolean {
     let changed = false;
     this.items = this.items.map((item) => {
       if (item.key !== key || item.state !== "sent") return item;
       // Claude Code's record proved it went: the screen never says otherwise.
       if (item.proved === true) return item;
+      if ((item.shell !== undefined) !== (kind === "shell")) return item;
       if (sentByMs !== null && item.sentAtMs > sentByMs) return item;
+      if (kind === "shell" && nowMs - item.sentAtMs < notSentWhileWorkingMs) return item;
       if (this.awaitingTranscript(item, nowMs)) return item;
       changed = true;
       return { ...item, state: "notSent" };
@@ -1032,6 +1233,8 @@ export class PendingMessages {
     if (bubble === undefined) return null;
     this.markBack(bubble.key, bubble.match);
     this.baselines.delete(id);
+    this.fileAtSend.delete(id);
+    this.tookBack(id);
     this.items = this.items.filter((item) => item.id !== id);
     this.release([bubble]);
     this.changed();
@@ -1045,16 +1248,15 @@ export class PendingMessages {
    * message back on Esc (enqueued, never written as your line), so nothing
    * would ever match it: it would stay at the bottom as "Queued" until the app
    * was reopened. Without a stop between, a later send may land first and each
-   * clears its own.
+   * clears its own. A shell line is never queued: it neither settles the older ones nor is settled so.
    */
-  private settleStopped(waiting: readonly PendingMessage[], matched: Set<string>, landed: ReadonlyMap<string, string>, timeline: ChatTimeline): void {
-    const last = waiting.reduce((at, item, index) => (matched.has(item.id) ? index : at), -1);
+  private settleStopped(waiting: readonly PendingMessage[], matched: Set<string>, landed: ReadonlyMap<string, string>, items: readonly ChatItem[]): void {
+    const last = waiting.reduce((at, item, index) => (matched.has(item.id) && item.shell === undefined ? index : at), -1);
     if (last <= 0) return;
-    const items = timeline.turns.flatMap((turn) => turn.items);
     const message = landed.get(waiting[last]!.id);
     const end = items.findIndex((item) => item.value.id === message);
     for (const item of waiting.slice(0, last)) {
-      if (matched.has(item.id)) continue;
+      if (matched.has(item.id) || item.shell !== undefined) continue;
       const baseline = this.baselines.get(item.id);
       if (baseline === undefined) continue;
       const start = baseline.anchor === null ? -1 : items.findIndex((candidate) => candidate.value.id === baseline.anchor);
@@ -1083,6 +1285,7 @@ export class PendingMessages {
       if (now === undefined) {
         changed = true;
         this.baselines.delete(item.id);
+        this.fileAtSend.delete(item.id);
         continue;
       }
       if (item.scope !== null && scopeChanged(item.scope, now)) {
@@ -1101,6 +1304,7 @@ export class PendingMessages {
         }
         changed = true;
         this.baselines.delete(item.id);
+        this.fileAtSend.delete(item.id);
         // One the record proved went to the old session: its kept copy goes with the bubble.
         if (item.kept !== undefined) this.release([item]);
         this.dropped.set(item.key, (this.dropped.get(item.key) ?? 0) + 1);
@@ -1139,12 +1343,14 @@ export class PendingMessages {
     this.anchored.clear();
     this.historyTold.clear();
     this.settledIds.length = 0;
+    this.takenBackIds.length = 0;
     this.claimed.clear();
     this.settled.clear();
     this.takenBack.clear();
     this.back.clear();
     this.returned.clear();
     this.baselines.clear();
+    this.fileAtSend.clear();
     this.dropped.clear();
     this.scopes.clear();
     this.following = null;
@@ -1164,9 +1370,13 @@ export class PendingMessages {
  * read or not Claude) showing no queued messages turns the pane's waiting
  * bubbles "Not sent". Queued on screen: it waits 5 s more. Working again, or
  * nothing waiting, ends the timer.
+ * A shell line (`shellCommand`) is never the short backstop's: idle or working, only the long bound
+ * (`notSentWhileWorkingMs` after it went) turns it Not sent, on a timer of its own.
  */
 export class PendingBackstop {
   private readonly timers = new Map<string, unknown>();
+  /** Per pane: the long bound's timer for its waiting shell lines, and when it is due. */
+  private readonly shellTimers = new Map<string, { readonly timer: unknown; readonly due: number }>();
   /** Per pane: whether its timer runs for an idle agent (5 s) or a working one (10 minutes). */
   private readonly idle = new Map<string, boolean>();
 
@@ -1185,8 +1395,8 @@ export class PendingBackstop {
   watch(key: string, status: string, queued: () => Promise<boolean | null>, noSession = false): void {
     const settled = status === "idle" || status === "done";
     // A bubble Claude Code's record proved is never the backstop's: no timer, no screen read for it.
-    const waiting = this.store.forPane(key).filter((item) => item.state === "sent" && item.proved !== true);
-    if (waiting.length === 0) {
+    const all = this.store.forPane(key).filter((item) => item.state === "sent" && item.proved !== true);
+    if (all.length === 0) {
       this.stop(key);
       return;
     }
@@ -1197,8 +1407,14 @@ export class PendingBackstop {
       this.store.markTerminalOnly(key);
       return;
     }
+    this.watchShells(key, all.filter((item) => item.shell !== undefined));
+    const waiting = all.filter((item) => item.shell === undefined);
+    if (waiting.length === 0) {
+      this.stopShort(key);
+      return;
+    }
     if (this.timers.has(key) && this.idle.get(key) === settled) return;
-    this.stop(key);
+    this.stopShort(key);
     this.idle.set(key, settled);
     if (settled) {
       this.arm(key, queued);
@@ -1215,11 +1431,39 @@ export class PendingBackstop {
   }
 
   stop(key: string): void {
+    this.stopShort(key);
+    const shells = this.shellTimers.get(key);
+    if (shells === undefined) return;
+    this.cancel(shells.timer);
+    this.shellTimers.delete(key);
+  }
+
+  /** Ends the timer of the pane's ordinary bubbles (the short backstop's, or the working one's). */
+  private stopShort(key: string): void {
     this.idle.delete(key);
     const timer = this.timers.get(key);
     if (timer === undefined) return;
     this.cancel(timer);
     this.timers.delete(key);
+  }
+
+  /** The long bound for the pane's waiting shell lines (`shells`): due from the oldest, whatever the agent does. */
+  private watchShells(key: string, shells: readonly PendingMessage[]): void {
+    const running = this.shellTimers.get(key);
+    if (shells.length === 0) {
+      if (running !== undefined) this.cancel(running.timer);
+      this.shellTimers.delete(key);
+      return;
+    }
+    const due = Math.min(...shells.map((item) => item.sentAtMs)) + notSentWhileWorkingMs;
+    if (running !== undefined && running.due === due) return;
+    if (running !== undefined) this.cancel(running.timer);
+    const timer = this.schedule(() => {
+      if (this.shellTimers.get(key)?.timer !== timer) return;
+      this.shellTimers.delete(key);
+      this.store.markNotSent(key, this.now() - notSentWhileWorkingMs, this.now(), "shell");
+    }, Math.max(0, due - this.now()));
+    this.shellTimers.set(key, { timer, due });
   }
 
   private arm(key: string, queued: () => Promise<boolean | null>): void {

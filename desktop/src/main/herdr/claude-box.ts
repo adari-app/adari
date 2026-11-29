@@ -8,8 +8,10 @@
 //   empty, once more if not; the text goes back to Chat's composer.
 // - Before every Chat send to a Claude pane: a fresh read. Our own
 //   sent message in the box is cleared first (proved empty) and the send goes;
-//   other text (Claude Code's suggested prompt, or typing in the terminal) is
-//   left alone and the send goes ahead; an empty box sends.
+//   other text is left alone: drawn as typed (typing in the terminal), the send
+//   is refused before any key and the message stays in Chat's box; Claude Code's
+//   dim suggested prompt, or a box whose styles could not be read, sends as
+//   before; an empty box sends.
 // - A press while neither Herdr nor the last read showed working: one
 //   fresh read; Esc goes only when the working line is on screen.
 //
@@ -57,6 +59,7 @@ import {
   showsOwnSend,
   settled as settledFor,
   takeBackTexts,
+  typedInBox,
   type BoxBefore,
   type ClaudeScreenFacts,
   type Held,
@@ -79,6 +82,11 @@ export const clearSettleMs = 120;
 export interface ClaudeBoxSite {
   /** The pane's screen now (`pane.read`, plain text). */
   read(): Promise<string>;
+  /**
+   * The same screen with its styles kept (`pane.read`, strip_ansi false): tells typed text in the box from Claude
+   * Code's dim suggested prompt. Absent where the backend cannot read so.
+   */
+  readStyled?(): Promise<string>;
   /** Keys to the pane's agent (`agent.send_keys`). */
   keys(keys: readonly string[]): Promise<void>;
   /** Waits `ms`. */
@@ -162,6 +170,7 @@ export class BoxKeysCalledOff extends Error {
 export function boundBoxSite(site: ClaudeBoxSite, holds: () => boolean): ClaudeBoxSite {
   return {
     read: () => site.read(),
+    ...(site.readStyled === undefined ? {} : { readStyled: () => site.readStyled!() }),
     keys: (keys) => (holds() ? site.keys(keys) : Promise.reject(new BoxKeysCalledOff())),
     wait: (ms) => site.wait(ms),
     ...(site.now === undefined ? {} : { now: () => site.now!() }),
@@ -215,6 +224,34 @@ export interface SentClaim {
   last(): string | null;
   /** Takes `text` from the pane's sends; false when it was not there. */
   claim(text: string): boolean;
+  /**
+   * A send a read claimed from Claude's box whose clear did not prove it empty (null: none): until a read sees the box
+   * empty or holding text that is no part of it (`leftoverShows`), the box is that send's leftover, and no earlier
+   * send is taken from it.
+   */
+  leftover?(): Leftover | null;
+  /**
+   * Marks that leftover, or ends it (null). Tied to the send this claim took: a send recorded since the claim ends
+   * it, so a clear that finishes after that marks nothing.
+   */
+  markLeftover?(left: Leftover | null): void;
+}
+
+/** A claimed send whose clear did not prove the box empty, and what the box showed of it. */
+export interface Leftover {
+  readonly text: string;
+  /** The box as the claim read it. */
+  readonly drawn: string;
+  /** What the clear's last read left, a part of `drawn` (the clear's own rule: the send, or a start of `drawn`). */
+  readonly last: string;
+}
+
+/**
+ * The box still shows a part of the claimed send `left`: the send itself (any way Claude Code may show it), or a
+ * start of what the claim read or of what the clear last left (as clearClaudeBox knows its own leftover row).
+ */
+export function leftoverShows(draft: string, left: Leftover): boolean {
+  return draft !== "" && (isOwn(draft, left.text, true) || pulledStart(draft, left.drawn) || pulledStart(draft, left.last));
 }
 
 const nothingFound: AfterStop = { cancelled: null, cleared: false };
@@ -234,15 +271,21 @@ export type ScreenSeen = (working: boolean) => void;
  * the reads ended), so the page puts the message back while the reads for the working line go on.
  * The first read goes at once: the page asks only after its Esc's own round trip, by when Claude Code has
  * put the message back (a frame or two); the 200 ms wait stands between later reads.
+ * `unsettled`: the texts of the page's bubbles for the pane the transcript has not settled, and its last send settled
+ * into a message nothing answered yet (pending.ts `afterEscTexts`). Only when the last send is one of them may Claude
+ * Code's placeholder for pasted text stand for it (`isOwn`'s `unsettled`); a message shown in words matches as before
+ * either way.
  */
 export async function afterStop(
   site: ClaudeBoxSite,
   sent: SentClaim | string | null,
   seen: ScreenSeen = () => undefined,
   known: (found: AfterStop) => void = () => undefined,
+  unsettled: readonly string[] = [],
 ): Promise<AfterStop> {
   const claims: SentClaim = typeof sent === "object" && sent !== null ? sent : { last: () => sent, claim: () => true };
   const lastSent = claims.last();
+  const pasted = lastSent !== null && unsettled.includes(lastSent);
   // Still looking for our last send back in Claude's box (until the box first shows text).
   let looking = lastSent !== null && lastSent.trim() !== "";
   let gone = false;
@@ -260,12 +303,28 @@ export async function afterStop(
     if (now === null || now.draft === null) continue;
     seen(now.working);
     if (!now.working) gone = true;
+    // The box an earlier read claimed a send from, not proved empty since: while it still shows a part of that send
+    // (`leftoverShows`), it is that send's leftover and no earlier send of ours is taken from it. A read that sees it
+    // empty or holding other text ends it.
+    const left = claims.leftover?.() ?? null;
+    const leftover = left !== null && leftoverShows(now.draft, left);
+    if (left !== null && !leftover) claims.markLeftover?.(null);
     if (looking && now.draft !== "") {
       looking = false;
       // Claimed as it matches, so no later or concurrent read matches the same send.
-      // It matches by `isOwn` (its pictures as chips too); text around it never.
-      if (isOwn(now.draft, lastSent!) && claims.claim(lastSent!)) {
-        found = { cancelled: lastSent, cleared: await clearClaudeBox(site, now.draft, lastSent!, undefined, now.rows) };
+      // It matches by `isOwn` (its pictures as chips too, runs of it as placeholders while unsettled); text around it never.
+      if (!leftover && isOwn(now.draft, lastSent!, pasted) && claims.claim(lastSent!)) {
+        const drawn = now.draft;
+        // What the clear's reads left of it, by the clear's own rule (the send, or a start of what it read here).
+        let last = drawn;
+        const ours = (shown: string): boolean => {
+          const mine = isOwn(shown, lastSent!, pasted);
+          if (mine || pulledStart(shown, drawn)) last = shown;
+          return mine;
+        };
+        const cleared = await clearClaudeBox(site, drawn, lastSent!, ours, now.rows);
+        found = { cancelled: lastSent, cleared };
+        if (!cleared) claims.markLeftover?.({ text: lastSent!, drawn, last });
       }
       tell();
     }
@@ -321,9 +380,10 @@ export function afterStopOnce(
   seen: ScreenSeen = () => undefined,
   run?: BoxRun | null,
   known?: (found: AfterStop) => void,
+  unsettled: readonly string[] = [],
 ): Promise<AfterStop> {
   // With `run` (the main process always gives it), only a last send that went to that run is ours.
-  return turns.run(writer, paneID, () => afterStop(site, sent.claims(writer, paneID, run), seen, known));
+  return turns.run(writer, paneID, () => afterStop(site, sent.claims(writer, paneID, run), seen, known, unsettled));
 }
 
 /** What the box allows before a send. */
@@ -355,9 +415,10 @@ export interface PulledRowCheck {
 /**
  * A fresh read before a send; `own` the messages Chat sent to the pane lately.
  * Only our own message in the box is cleared before the send. Any
- * other text there (Claude Code's dimmed suggested prompt at idle reads as text, or
- * the user's own typing in the terminal) never blocks the send and is never cleared: the
- * send goes with no key and no note.
+ * other text there is never cleared. Drawn as typed (the user's typing in the terminal; one styled read,
+ * `typedInBox`), the send is refused with `claudeBoxTexts.otherText` before any key, so the message never reaches
+ * Claude joined with it; Claude Code's dim suggested prompt (a plain read sees it as text), or a box whose styles
+ * could not be read, sends with no key and no note, as before.
  * Our own message found, `allow` (the send's own checks: a fresh
  * snapshot, the same run, the same pane, terminal, agent and session) runs before
  * any key; its note refuses the send with no key written. The keys then go through
@@ -373,6 +434,9 @@ export interface PulledRowCheck {
  * boundaries kept), never `isOwn`'s whitespace-blind match. While a take-back's row
  * is unresolved (`pulled.left`), the send goes only once a read shows the row empty, or exactly the texts the take-back left as spare and the cleanup emptied it;
  * else it is refused (the draft kept), never into the row, and never clearing text the take-back called other.
+ * `unsettled`: the texts of the page's bubbles for the pane the transcript has not settled (this Send's own not among
+ * them). Claude Code's placeholder for pasted text stands for one of `own` (or a stuck text) only when it is one of
+ * these; a spare text's placeholder is read always (the take-back or Esc that left it matched it as ours).
  */
 export async function beforeSend(
   site: ClaudeBoxSite,
@@ -380,7 +444,10 @@ export async function beforeSend(
   allow?: () => Promise<string | null>,
   pulled?: PulledRowCheck,
   stuck?: StuckCheck,
+  unsettled: readonly string[] = [],
 ): Promise<BeforeSend> {
+  // A placeholder for pasted text stands for one of our texts only while its bubble is unsettled.
+  const open = (text: string): boolean => unsettled.includes(text);
   const read = await boxRead(site);
   const now = read?.facts ?? null;
   let unresolved = pulled?.left ?? null;
@@ -398,11 +465,12 @@ export async function beforeSend(
       return { type: "go", cleared: null };
     }
     // Exactly the spare texts, or a start of one (a row an earlier clear did not reach).
-    const spare = unresolved.spare === null ? null : (showsSpare(now.draft, unresolved.spare) ?? spareStart(now.draft, unresolved.spare));
+    // A spare text is Chat's own words, kept by a take-back or an Esc that matched it: its placeholder is read too.
+    const spare = unresolved.spare === null ? null : (showsSpare(now.draft, unresolved.spare, true) ?? spareStart(now.draft, unresolved.spare));
     if (spare !== null) {
       const refusal = allow === undefined ? null : await allow();
       if (refusal !== null) return { type: "refused", note: refusal };
-      const ours = (shown: string): boolean => showsSpare(shown, unresolved.spare!) !== null || spareStart(shown, unresolved.spare!) !== null;
+      const ours = (shown: string): boolean => showsSpare(shown, unresolved.spare!, true) !== null || spareStart(shown, unresolved.spare!) !== null;
       if (!(await clearClaudeBox(site, now.draft, spare, ours, read!.rows))) return { type: "refused", note };
       pulled!.resolved();
       return { type: "go", cleared: spare };
@@ -418,24 +486,30 @@ export async function beforeSend(
   // The same words sent again replace it (one copy, as you sent it). A read of the box without it drops its mark.
   if (stuck !== undefined && stuck.texts.length > 0) {
     const draft = now.draft;
-    const shown = draft === "" ? undefined : stuck.texts.find((text) => showsOwnSend(draft, text, read!.width) || stuckStart(draft, text));
-    for (const text of stuck.texts) if (text !== shown) stuck.gone?.(text);
+    const shown = draft === "" ? undefined : stuck.texts.find((text) => showsOwnSend(draft, text, read!.width, open(text)) || stuckStart(draft, text));
+    // With none shown, a placeholder that fits a stuck text whose bubble is not known to be unsettled (a Send
+    // without the page's list: a command row, a model pick) is not known to be it, nor known not to be.
+    const unsure = draft === "" || shown !== undefined ? undefined : stuck.texts.find((text) => !open(text) && showsOwnSend(draft, text, read!.width, true));
+    for (const text of stuck.texts) if (text !== shown && text !== unsure) stuck.gone?.(text);
+    // Nothing is typed after it, no key clears it, and its mark stays.
+    if (unsure !== undefined) return { type: "refused", note: claudeBoxTexts.stuckNotSent };
     if (shown !== undefined) {
       if (shown !== stuck.sending) return { type: "refused", note: claudeBoxTexts.stuckNotSent };
       const refusal = allow === undefined ? null : await allow();
       if (refusal !== null) return { type: "refused", note: refusal };
-      const again = (box: string): boolean => showsOwnSend(box, shown, null) || stuckStart(box, shown);
+      const again = (box: string): boolean => showsOwnSend(box, shown, null, open(shown)) || stuckStart(box, shown);
       return (await clearClaudeBox(site, draft, shown, again, read!.rows)) ? { type: "go", cleared: shown } : { type: "refused", note: claudeBoxTexts.notSentStillHasText };
     }
   }
   if (now.draft === "") return { type: "go", cleared: null };
   // Exactly ours, word boundaries kept for a message with pictures too
   // (`showsOwnSend`: Claude Code's chip layout, a path still going in included, never a caption with other spaces).
-  const mine = own.find((text) => showsOwnSend(now.draft!, text, read!.width));
-  if (mine === undefined) return { type: "go", cleared: null };
+  const mine = own.find((text) => showsOwnSend(now.draft!, text, read!.width, open(text)));
+  // Text Chat did not put there: typed text refuses the Send before any key; the dim suggestion, or styles not known, go.
+  if (mine === undefined) return (await typedNow(site)) === true ? { type: "refused", note: claudeBoxTexts.otherText } : { type: "go", cleared: null };
   const refusal = allow === undefined ? null : await allow();
   if (refusal !== null) return { type: "refused", note: refusal };
-  const ours = (shown: string): boolean => showsOwnSend(shown, mine, null);
+  const ours = (shown: string): boolean => showsOwnSend(shown, mine, null, open(mine));
   return (await clearClaudeBox(site, now.draft, mine, ours, read!.rows)) ? { type: "go", cleared: mine } : { type: "refused", note: claudeBoxTexts.notSentStillHasText };
 }
 
@@ -574,11 +648,15 @@ export class PulledRows {
 
 export const pulledRows = new PulledRows();
 
-/** The row shows exactly `texts` joined, or exactly one of them (no wrap read into a row break). */
-export function showsSpare(draft: string, texts: readonly string[]): string | null {
+/**
+ * The row shows exactly `texts` joined, or exactly one of them (no wrap read into a row break). `pasted`: the texts
+ * are Chat's own (a take-back's or an Esc's), so Claude Code's placeholder for pasted text may stand for runs of them
+ * (`showsExactly`'s `unsettled`).
+ */
+export function showsSpare(draft: string, texts: readonly string[], pasted = false): string | null {
   if (texts.length === 0 || draft.trim() === "") return null;
-  if (showsExactly(draft, texts, null)) return texts.join("\n");
-  return texts.find((text) => showsExactly(draft, [text], null)) ?? null;
+  if (showsExactly(draft, texts, null, pasted)) return texts.join("\n");
+  return texts.find((text) => showsExactly(draft, [text], null, pasted)) ?? null;
 }
 
 /**
@@ -604,6 +682,19 @@ async function keysWent(site: ClaudeBoxSite, keys: readonly string[]): Promise<"
     return "went";
   } catch (error) {
     return error instanceof BoxKeysCalledOff ? "calledOff" : "failed";
+  }
+}
+
+/**
+ * One styled read of the box (`typedInBox`): true, text drawn as typed shows there; false, only dim text or none;
+ * null, not known (no styled read here, it failed, or it kept no styles).
+ */
+async function typedNow(site: ClaudeBoxSite): Promise<boolean | null> {
+  if (site.readStyled === undefined) return null;
+  try {
+    return typedInBox(await site.readStyled());
+  } catch {
+    return null;
   }
 }
 
@@ -678,8 +769,9 @@ async function proofAfterUp(site: ClaudeBoxSite, record: QueueRecord, from: numb
       const texts = account.pulled.map((index) => asked[index]!);
       const row = await rowNow();
       if (row === null || row.draft === null || row.draft === "") return { type: "pulled", texts, shown: row };
-      // The row as read after Up: the pull's text, its whitespace and pictures as Claude Code draws them.
-      if (isOwn(row.draft, texts.join("\n"))) return { type: "pulled", texts, shown: row };
+      // The row as read after Up: the pull's text, its whitespace and pictures as Claude Code draws them, or runs of it
+      // as its placeholders for pasted text (the asked texts are the page's bubbles still waiting: unsettled).
+      if (isOwn(row.draft, texts.join("\n"), true)) return { type: "pulled", texts, shown: row };
       // Every text proved and the row holds more: typed in Terminal since the pull, not cleared.
       if (everyText) return { type: "other" };
     } else if (account.pulled.length === 0 && account.delivered.length > 0 && everyText) {
@@ -806,7 +898,7 @@ async function recalled(site: ClaudeBoxSite, shown: Shown | null, asked: readonl
     row(null);
     return left(takeBackTexts.alreadyGot, true);
   }
-  if (showsSpare(shown.draft, asked) === null) {
+  if (showsSpare(shown.draft, asked, true) === null) {
     row({ spare: null });
     return left(takeBackTexts.alreadyGotBoxText, true);
   }
@@ -1003,8 +1095,9 @@ export async function afterPrompt(site: ClaudeBoxSite, sent: string, binding: Af
     frames += 1;
     const box = now.draft;
     empty = box === "";
-    held = empty ? "none" : heldIn(box, sent);
-    settled = held !== "none" && before !== null && settledFor(box, sent, before);
+    // The send this check follows is unsettled: a placeholder for pasted text may stand for runs of it.
+    held = empty ? "none" : heldIn(box, sent, true);
+    settled = held !== "none" && before !== null && settledFor(box, sent, before, true);
     working = now.working;
     if (held !== "none") {
       seen = true;
@@ -1062,7 +1155,7 @@ export async function afterPrompt(site: ClaudeBoxSite, sent: string, binding: Af
     if (now.draft === "") return screenTook;
     // The user's text alone with Claude working (idle when the Return went): it went. Ours still, a piece of it (a
     // picture missing, another caption) or the user's text with Claude idle: read on.
-    if (now.working && heldIn(now.draft, sent) === "none" && !remnant(now.draft, sent)) return screenTook;
+    if (now.working && heldIn(now.draft, sent, true) === "none" && !remnant(now.draft, sent)) return screenTook;
   }
   return "stillInBox";
 }
@@ -1087,8 +1180,23 @@ export class SentTexts {
   /** As many as a take-back asks for (takeBackMost). */
   static readonly kept = takeBackMost;
   private readonly byWriter = new WeakMap<object, Map<string, SentText[]>>();
+  /** Per pane, the send a read after an Esc claimed whose clear did not prove the box empty, and its run. */
+  private readonly leftovers = new WeakMap<object, Map<string, { readonly entry: SentText; readonly left: Leftover }>>();
+  /** Per pane, how many sends were recorded: a leftover mark belongs to the send claimed at one count. */
+  private readonly recorded = new WeakMap<object, Map<string, number>>();
 
-  record(writer: object, paneID: string, text: string, run?: BoxRun | null): void {
+  /** `shell`: a `!` line Claude Code runs at once (pending.ts `shellCommand`): counted as a send, never one of ours in its box. */
+  record(writer: object, paneID: string, text: string, run?: BoxRun | null, shell = false): void {
+    // A new send went: what Claude's box holds now is no earlier claimed send's leftover, and a clear still going
+    // for one marks none.
+    this.leftovers.get(writer)?.delete(paneID);
+    let counts = this.recorded.get(writer);
+    if (counts === undefined) {
+      counts = new Map();
+      this.recorded.set(writer, counts);
+    }
+    counts.set(paneID, (counts.get(paneID) ?? 0) + 1);
+    if (shell) return;
     let panes = this.byWriter.get(writer);
     if (panes === undefined) {
       panes = new Map();
@@ -1152,9 +1260,40 @@ export class SentTexts {
       .map((entry) => entry.text);
   }
 
-  /** The pane's sends as afterStop claims them (a claim forgets the send), for `run`. */
+  /**
+   * The pane's sends as afterStop claims them (a claim forgets the send), for `run`; with the leftover of a claimed
+   * send whose clear did not prove the box empty, kept per pane and run (another run's is none).
+   */
   claims(writer: object, paneID: string, run?: BoxRun | null): SentClaim {
-    return { last: () => this.last(writer, paneID, run), claim: (text) => this.forget(writer, paneID, text) };
+    const count = (): number => this.recorded.get(writer)?.get(paneID) ?? 0;
+    // The pane's count of sends when this claim took one (null: it took none).
+    let claimedAt: number | null = null;
+    return {
+      last: () => this.last(writer, paneID, run),
+      claim: (text) => {
+        const took = this.forget(writer, paneID, text);
+        if (took) claimedAt = count();
+        return took;
+      },
+      leftover: () => {
+        const kept = this.leftovers.get(writer)?.get(paneID);
+        return kept !== undefined && SentTexts.owns(kept.entry, run) ? kept.left : null;
+      },
+      markLeftover: (left) => {
+        let panes = this.leftovers.get(writer);
+        if (left === null) {
+          panes?.delete(paneID);
+          return;
+        }
+        // Only for the send this claim took, and only while no send was recorded since.
+        if (claimedAt === null || claimedAt !== count()) return;
+        if (panes === undefined) {
+          panes = new Map();
+          this.leftovers.set(writer, panes);
+        }
+        panes.set(paneID, { entry: run === undefined ? { text: left.text } : { text: left.text, run }, left });
+      },
+    };
   }
 
   private entries(writer: object, paneID: string): readonly SentText[] {

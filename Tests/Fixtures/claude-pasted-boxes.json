@@ -1,0 +1,227 @@
+{
+ "source": "invented boxes after one observation: Claude Code 2.1.330 put a message of seven lines sent from Chat back in its box after an Esc as `[Pasted text #22 +7 lines]` and nothing else. Each draft is the box's rows as read (blank rows left out, as the box reader reads them). Read by test/claude-pasted-box.test.ts and Tests/HerdrKitTests/ClaudePastedBoxTests.swift.",
+ "messages": {
+  "seven": "The build is green again on my side after the last change.\n\nThe flaky test was the clock one, it read the time zone of the machine.\n\nI pinned its time zone in the setup so it no longer moves.\n\nCan you run the whole suite once more and tell me what you see?",
+  "three": "Here is the failing run from this morning.\nIt stops at the link step every time.\nThe log is in the picture. /Users/fixture/shots/link-step.png",
+  "two": "first line of the note\nsecond line of the note",
+  "one": "please look at the deploy log once more"
+ },
+ "boxes": [
+  {
+   "name": "the observed box: the whole message as one placeholder",
+   "message": "seven",
+   "draft": "[Pasted text #22 +7 lines]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "the same box with no unsettled send of Chat's",
+   "message": "seven",
+   "draft": "[Pasted text #22 +7 lines]",
+   "unsettled": false,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "the count of line breaks, one less than the lines",
+   "message": "seven",
+   "draft": "[Pasted text #22 +6 lines]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "a count two less than the lines fits nothing",
+   "message": "seven",
+   "draft": "[Pasted text #22 +5 lines]",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "a count one more than the lines fits nothing",
+   "message": "seven",
+   "draft": "[Pasted text #22 +8 lines]",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "typed text before the placeholder",
+   "message": "seven",
+   "draft": "please [Pasted text #22 +7 lines]",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "typed text after the placeholder",
+   "message": "seven",
+   "draft": "[Pasted text #22 +7 lines] thanks",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "two placeholders for two runs of one message",
+   "message": "seven",
+   "draft": "[Pasted text #4 +3 lines] [Pasted text #5 +3 lines]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "a second placeholder that fits nothing",
+   "message": "seven",
+   "draft": "[Pasted text #22 +7 lines] [Pasted text #23 +2 lines]",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "the first paragraph in words and the rest as a placeholder",
+   "message": "seven",
+   "draft": "The build is green again on my side after the last change. [Pasted text #9 +5 lines]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "words run together next to a placeholder: whitespace aside only",
+   "message": "seven",
+   "draft": "The build is green again on my side after the lastchange. [Pasted text #9 +5 lines]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": false
+  },
+  {
+   "name": "the whole message in words and a paste after it",
+   "message": "seven",
+   "draft": "The build is green again on my side after the last change.\nThe flaky test was the clock one, it read the time zone of the machine.\nI pinned its time zone in the setup so it no longer moves.\nCan you run the whole suite once more and tell me what you see?\n[Pasted text #3 +2 lines]",
+   "unsettled": true,
+   "held": "within",
+   "shows": false
+  },
+  {
+   "name": "a placeholder and an image chip, the chip first",
+   "message": "three",
+   "draft": "[Image #4] [Pasted text #3 +3 lines]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "a placeholder and an image chip in its place",
+   "message": "three",
+   "draft": "[Pasted text #3 +3 lines] [Image #4]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "the placeholder wrapped across two rows",
+   "message": "seven",
+   "draft": "[Pasted text #22 +7\nlines]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "the placeholder wrapped inside a word",
+   "message": "seven",
+   "draft": "[Pasted text #22 +7 li\nnes]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "the singular line",
+   "message": "two",
+   "draft": "[Pasted text #2 +1 line]",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "the placeholder with no count is not read",
+   "message": "seven",
+   "draft": "[Pasted text #22]",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "a message shown in words, as before",
+   "message": "two",
+   "draft": "first line of the note\nsecond line of the note",
+   "unsettled": false,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "a message of one line as a placeholder of one line: matched by its words only",
+   "message": "one",
+   "draft": "[Pasted text #1 +1 line]",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "a message of one line as a count of zero",
+   "message": "one",
+   "draft": "[Pasted text #1 +0 lines]",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "a placeholder of one line for a run with no line break in it",
+   "message": "two",
+   "draft": "[Pasted text #1 +1 line] second line of the note",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "a count of zero for the words of one line",
+   "message": "two",
+   "draft": "[Pasted text #1 +0 lines] second line of the note",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "a message of one line shown in words, as before",
+   "message": "one",
+   "draft": "please look at the deploy log once more",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  },
+  {
+   "name": "a placeholder alone for a picture message: the picture shows nowhere",
+   "message": "three",
+   "draft": "[Pasted text #3 +3 lines]",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "the same with the count of line breaks",
+   "message": "three",
+   "draft": "[Pasted text #3 +2 lines]",
+   "unsettled": true,
+   "held": "none",
+   "shows": false
+  },
+  {
+   "name": "a placeholder and the picture's path in its place",
+   "message": "three",
+   "draft": "[Pasted text #3 +3 lines] /Users/fixture/shots/link-step.png",
+   "unsettled": true,
+   "held": "mine",
+   "shows": true
+  }
+ ]
+}

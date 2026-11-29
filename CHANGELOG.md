@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.3
+
+- Antigravity CLI now has what Claude Code and Codex have in Chat for context: a context ring showing how full the context is against the model's window (1M for Gemini 4 Hydrogen, Neon, Argon and Gemini 3.8 Flash) and a Compact button that types the CLI's own /compact for you. While the agent works, Compact reads "Compact after this turn", and a compaction shows in Chat as one line, "Conversation compacted".
+- If you set your own compaction point with AGY_CLI_AUTO_COMPACT_OVERRIDE in your shell, the context ring uses it and says so, as it already does for Claude Code's and Codex's own settings.
+- Antigravity CLI's question about a file outside the workspace is a card with its three choices, and a very tall question is a card too. A question Adari cannot read says "Answer in Terminal" instead of guessing.
+- Antigravity CLI's feedback survey ("How's the CLI experience so far?") is a card in Chat with its four choices, Good, Fine, Bad and Skip. It has no default choice and never raises Needs you.
+- A message with a picture sent to Antigravity CLI shows once in Chat, with its attachments.
+- A long reply from Antigravity CLI shows whole in Chat. Before, anything over about 4 KB was cut in the middle, which also broke a table across the cut.
+- Antigravity CLI's model list is kept for 7 days and read again when you press Refresh in the picker, so Adari no longer asks the CLI for it over and over.
+- Claude Code's "Switch model?" confirmation is a card with two buttons.
+- A Model, Effort or Compact pick that waits for Claude Code's or Codex's turn to end is never typed into a question the agent is showing, such as "Switch model?". It waits until the question is answered. "Compacting…" ends only on a compaction made after Compact sent its /compact.
+- A long message of yours folds to 8 rows with Show all. Up and Down in the message box recall your earlier prompts, and a very long paste becomes a file attached to the message.
+- When you press Esc on a message Claude Code shows as its placeholder for pasted text, Chat takes your message back into the box. A line that starts with ! sent from Chat to Claude Code settles into its own command row and is no longer called "Queued".
+- On a Claude Code pane the Stop button first takes a queued message of yours back into the box, as Esc does, and the rest of a double click on it neither sends nor stops.
+- When Claude Code's own box in the Terminal holds text you typed there, Chat refuses the Send and says "Claude Code's box already holds text. Send or clear it in the Terminal, then send again." instead of joining the two. A message you send again with the same words as an earlier one settles on its own row.
+- Chat opens faster: it follows new lines while it loads older ones, and after a relaunch over a far connection the saved chat turns live sooner.
+- The sidebar's order and its folded workspaces are kept in one file on the Herdr machine, so every copy of Adari that connects to it shows the same sidebar.
+- Settings and the README now say exactly what leaves your device. The web engine's Reporting API and Network Error Logging are off and the update check runs every 30 minutes.
+- Connects, Chat opens, sends and Terminals leave a timing record that stays on your Mac. "Copy speed timings" copies it for a bug report you choose to send.
+
+Antigravity CLI's context ring shows tokens used with no percent for a model other than Gemini 4 Hydrogen, Neon, Argon and Gemini 3.8 Flash, unless AGY_CLI_AUTO_COMPACT_OVERRIDE is set.
+
 ## 0.1.2
 
 - Antigravity CLI, Google's coding agent that runs Gemini 4 Neon, now has full Chat: its conversation as messages, with tool calls and their results. Its questions arrive as cards you answer with a click (trust this folder, run this command, create this file, accept this edit).

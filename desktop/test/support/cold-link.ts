@@ -271,11 +271,29 @@ interface LinkWatch {
   busy: boolean;
 }
 
+/** A link's round trip and its downstream rate (bytes a millisecond). */
+export interface LinkModel {
+  readonly roundTripMs: number;
+  readonly bytesPerMs: number;
+}
+
 export class ColdLink {
   static readonly roundTripMs = 226;
   static readonly bytesPerMs = 1_500;
 
   file: Uint8Array;
+  readonly roundTripMs: number;
+  readonly bytesPerMs: number;
+  /** Watch pushes (`grew` frames) sent. */
+  pushes = 0;
+  /** Other sessions' files on the same machine (read whole, never growing), by path. */
+  readonly others = new Map<string, Uint8Array>();
+  /** A Herdr request's reply bytes (a pane read's screen), when the relay forwards one. */
+  herdrReplyBytes = 6_000;
+  /** Commands run on the transcript connection (the locate's). */
+  execs = 0;
+  /** The file's bytes with room to grow (`file` is its start). */
+  private store: Uint8Array;
   ino = 777_001;
   relayKind: RelayKind = "v1.2";
   /** Plain reads (no `omit`, no `tail`) of more than nothing answer `io` (a fetch that fails). */
@@ -294,26 +312,40 @@ export class ColdLink {
   constructor(
     readonly path: string,
     text: string | Uint8Array,
+    model: LinkModel = { roundTripMs: ColdLink.roundTripMs, bytesPerMs: ColdLink.bytesPerMs },
   ) {
     this.file = typeof text === "string" ? new TextEncoder().encode(text) : text;
+    this.store = this.file;
+    this.roundTripMs = model.roundTripMs;
+    this.bytesPerMs = model.bytesPerMs;
   }
 
   /** Appends to the file; a watch pushes the growth. */
   append(text: string | Uint8Array): void {
     const more = typeof text === "string" ? new TextEncoder().encode(text) : text;
-    const next = new Uint8Array(this.file.length + more.length);
-    next.set(this.file, 0);
-    next.set(more, this.file.length);
-    this.file = next;
+    const length = this.file.length + more.length;
+    if (length > this.store.length || this.store.buffer !== this.file.buffer) {
+      // Room for more growth, so a long file is not copied whole on every append.
+      const next = new Uint8Array(Math.max(length, Math.ceil(this.file.length * 1.25) + 1_024));
+      next.set(this.file, 0);
+      this.store = next;
+    }
+    this.store.set(more, this.file.length);
+    this.file = this.store.subarray(0, length);
     for (const watch of this.watches.values()) this.pushGrowth(watch);
+  }
+
+  /** The file at `path` (this transcript or another session's), or null. */
+  private fileOf(path: string): Uint8Array | null {
+    return path === this.path ? this.file : (this.others.get(path) ?? null);
   }
 
   /** The time a reply of `wire` bytes, asked now, arrives, its downstream bytes queued behind those before. */
   private arrival(wire: number): number {
     const now = Date.now();
-    const start = Math.max(now + ColdLink.roundTripMs / 2, this.downFreeAt);
-    this.downFreeAt = start + wire / ColdLink.bytesPerMs;
-    return this.downFreeAt + ColdLink.roundTripMs / 2;
+    const start = Math.max(now + this.roundTripMs / 2, this.downFreeAt);
+    this.downFreeAt = start + wire / this.bytesPerMs;
+    return this.downFreeAt + this.roundTripMs / 2;
   }
 
   /** A request whose reply is `wire` bytes: `then` when it arrives. */
@@ -359,6 +391,11 @@ export class ColdLink {
     const frame = JSON.parse(line) as Record<string, unknown>;
     this.frames.push(frame);
     const id = frame["id"];
+    if (frame["relay"] === undefined && typeof frame["method"] === "string") {
+      // A Herdr request the relay forwards (a pane read): its reply, verbatim, behind what is queued.
+      this.reply({ id, result: { text: "x".repeat(this.herdrReplyBytes) } });
+      return;
+    }
     switch (frame["relay"]) {
       case "read":
         this.relayRead(frame);
@@ -404,23 +441,24 @@ export class ColdLink {
       this.reply({ relay: "error", id, code: "bad_frame", detail: fields });
       return;
     }
-    if (path !== this.path) {
+    const file = this.fileOf(path);
+    if (file === null) {
       this.reply({ relay: "gone", id });
       return;
     }
-    const size = this.file.length;
+    const size = file.length;
     const offset = fields.tail !== null ? Math.max(0, size - fields.tail) : Number(frame["offset"] ?? 0);
     const max = Math.min(MAX_READ, Number(frame["max"] ?? fields.tail ?? MAX_READ));
     if (this.plainReadsFail && fields.omit === null && fields.tail === null && max > 0) {
       this.reply({ relay: "error", id, code: "io", detail: "read: Input/output error" });
       return;
     }
-    const slice = offset < size && max > 0 ? this.file.subarray(offset, Math.min(size, offset + max)) : new Uint8Array(0);
+    const slice = offset < size && max > 0 ? file.subarray(offset, Math.min(size, offset + max)) : new Uint8Array(0);
     const answer: Record<string, unknown> = { relay: "read", id, size, ino: this.ino, offset };
     let kept = slice;
     let omitted: [number, number][] = [];
     if (fields.omit !== null) {
-      const left = relayOmit(this.file, offset, slice, fields.omit);
+      const left = relayOmit(file, offset, slice, fields.omit);
       kept = left.kept;
       omitted = left.omitted;
       answer["omitted"] = left.omitted;
@@ -439,11 +477,13 @@ export class ColdLink {
       this.reply({ relay: "error", id, code: "bad_frame", detail: fields });
       return;
     }
-    if (String(frame["path"]) !== this.path) {
+    const path = String(frame["path"]);
+    const file = this.fileOf(path);
+    if (file === null) {
       this.reply({ relay: "gone", id });
       return;
     }
-    const watch: LinkWatch = { id, path: this.path, pos: Number(frame["offset"] ?? 0), size: this.file.length, ino: this.ino, omit: fields.omit, busy: false };
+    const watch: LinkWatch = { id, path, pos: Number(frame["offset"] ?? 0), size: file.length, ino: this.ino, omit: fields.omit, busy: false };
     this.watches.set(id, watch);
     this.pushGrowth(watch);
   }
@@ -451,19 +491,21 @@ export class ColdLink {
   /** The watch's growth from its position, in frames of at most 256 KB of the file, one after another. */
   private pushGrowth(watch: LinkWatch): void {
     if (watch.busy || this.watches.get(watch.id) !== watch) return;
-    if (this.file.length <= watch.pos) return;
-    const slice = this.file.subarray(watch.pos, Math.min(this.file.length, watch.pos + CHUNK));
-    const answer: Record<string, unknown> = { relay: "grew", id: watch.id, offset: watch.pos, size: this.file.length };
+    const file = this.fileOf(watch.path) ?? new Uint8Array(0);
+    if (file.length <= watch.pos) return;
+    const slice = file.subarray(watch.pos, Math.min(file.length, watch.pos + CHUNK));
+    const answer: Record<string, unknown> = { relay: "grew", id: watch.id, offset: watch.pos, size: file.length };
     let kept = slice;
     if (watch.omit !== null) {
-      const left = relayOmit(this.file, watch.pos, slice, watch.omit);
+      const left = relayOmit(file, watch.pos, slice, watch.omit);
       kept = left.kept;
       answer["omitted"] = left.omitted;
     }
     answer["data"] = Buffer.from(kept).toString("base64");
     watch.pos += slice.length;
-    watch.size = this.file.length;
+    watch.size = file.length;
     watch.busy = true;
+    this.pushes += 1;
     const line = JSON.stringify(answer) + "\n";
     this.push(Buffer.byteLength(line), () => {
       watch.busy = false;
@@ -477,13 +519,16 @@ export class ColdLink {
   /** An ssh2 client on the transcript connection (already connected: no handshake on the clock). */
   sshClient(): unknown {
     const client = new EventEmitter() as EventEmitter & Record<string, unknown>;
-    client["exec"] = (_command: string, done: (error: Error | undefined, channel: unknown) => void): void => {
+    client["exec"] = (command: string, done: (error: Error | undefined, channel: unknown) => void): void => {
       const channel = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), close: () => undefined });
+      // The session the command looks for: another one's file when its id (its file's name) is in the command.
+      this.execs += 1;
+      const found = [...this.others.keys()].find((other) => command.includes(other.slice(other.lastIndexOf("/") + 1).replace(/\.jsonl$/, ""))) ?? this.path;
       // An exec on an open connection: about two round trips (the channel, then the command's output).
       this.request(200, () => {
         done(undefined, channel);
-        this.request(this.path.length + 200, () => {
-          channel.emit("data", Buffer.from(this.path + "\n"));
+        this.request(found.length + 200, () => {
+          channel.emit("data", Buffer.from(found + "\n"));
           channel.emit("close");
         });
       });

@@ -47,8 +47,11 @@ const footerWords = ["esc to cancel", "enter to confirm", "enter to select", "pr
 export function promptLike(text: string, agentKind: string | null = null): boolean {
   if (matchPrompt(text, "").type === "matched") return true;
   if (agentKind?.toLowerCase() === "grok" && grokTrace(text)) return true;
-  // On an agy pane, its own questions (the trust question has no digit, no "?" on its last row) or one of their footers.
-  if (agentKind?.toLowerCase() === agyKind && (agyQuestion(text, "") !== null || agyTrace(text))) return true;
+  // On an agy pane, its own questions (except the feedback survey, which never raises Needs you) or one of their footers.
+  if (agentKind?.toLowerCase() === agyKind) {
+    const agy = agyQuestion(text, "");
+    if ((agy !== null && agy.kind !== "agySurvey") || agyTrace(text)) return true;
+  }
   // On a Codex pane, its own question (whole, or any part of it: the notes row open, its confirmation) and its plan question.
   if (agentKind?.toLowerCase() === "codex" && (codexQuestion(text, "") !== null || codexPlan(text, "") !== null || codexQuestionTrace(text))) return true;
   const rows = readRows(text)

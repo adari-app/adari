@@ -3,12 +3,18 @@
 // at a time, images re-encoded (image-prepare.ts, 30 MB before), the other
 // kinds that upload as they are (12 MB), what the composer already keeps
 // counted against 64 MB; refusals are named, and the note says so. A paste of files asks the main process first for files
-// copied in the Finder (Chromium pastes only their icon).
+// copied in the Finder (Chromium pastes only their icon). A very long plain text paste into an agent's box becomes
+// one text file by the same rule (attachLongPaste), unless it is Paste and Match Style.
 
 import {
   attachmentText,
   excessText,
   extensionOf,
+  isLongPaste,
+  longPasteText,
+  pastedTextExtension,
+  pastedTextName,
+  pastedTextStem,
   maxImageSourceBytes,
   maxItemsPerDrop,
   maxUploadBytes,
@@ -184,6 +190,46 @@ export async function attachPasted(
     return sourceOf(file, pastedImage ? `Pasted image${extension === "" ? "" : `.${extension}`}` : file.name);
   });
   await attachSources(key, sources, drafts);
+}
+
+/**
+ * Paste and Match Style's key off the Mac, Ctrl+Shift+V: the page's own editor takes it there and fires its paste
+ * inside that keydown, so the box marks the keystroke itself (paste-style.ts). On the Mac no key is read: the Edit
+ * menu's item tells the box before its paste (main/paste-style.ts), by mouse or by ⌥⇧⌘V alike.
+ */
+export function matchStyleKeys(event: { readonly key: string; readonly code?: string; readonly metaKey: boolean; readonly ctrlKey: boolean; readonly shiftKey: boolean }): boolean {
+  return event.ctrlKey && !event.metaKey && event.shiftKey && ((typeof event.key === "string" && event.key.toLowerCase() === "v") || event.code === "KeyV");
+}
+
+/** How the note names Paste and Match Style's keys: the shortcut the Edit menu shows for it. */
+export const matchStyleLabel = (mac: boolean): string => (mac ? "⌥⇧⌘V" : "Ctrl+Shift+V");
+
+/**
+ * Whether a paste of `text` goes in as a file: plain text of `longPasteBytes` or more, into an agent's box (a shell's
+ * box and a box answering the agent's card take it as text, as before), not Paste and Match Style.
+ */
+export function pasteBecomesFile(text: string, box: { readonly agent: boolean; readonly answersCard: boolean; readonly matchStyle: boolean }): boolean {
+  return box.agent && !box.answersCard && !box.matchStyle && isLongPaste(text);
+}
+
+/**
+ * A long paste: one text file, "pasted-text.txt" (the next in the same message "pasted-text-2.txt"), attached as a
+ * picked text file is, by the same limits, refusals and notes. Refused, nothing is pasted and the refusal is the
+ * note; attached, the note says what happened and how to have the text in the box instead.
+ */
+export async function attachLongPaste(key: string, text: string, matchStyle: string, drafts: ComposerDrafts = composerDrafts): Promise<void> {
+  const data = new TextEncoder().encode(text);
+  const source: SourceFile = { name: `${pastedTextStem}.${pastedTextExtension}`, type: "text/plain", size: data.byteLength, bytes: async () => data };
+  const result = await intakeFiles([source], prepareImage, drafts.residentAllowance(key));
+  const payload = result.payloads[0];
+  if (payload === undefined) {
+    if (result.note !== null) drafts.note(key, result.note);
+    return;
+  }
+  // Named as it goes in, by the chips the message has then (a second paste waits for none of the first's reading).
+  const name = pastedTextName(drafts.get(key).chips.map((chip) => chip.name));
+  drafts.attach(key, [{ ...payload, name }]);
+  drafts.note(key, longPasteText(name, matchStyle));
 }
 
 /** Dragged files over the Chat or the box: a drop attaches them (and never opens them in the window). */

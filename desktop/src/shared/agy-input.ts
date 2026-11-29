@@ -152,6 +152,48 @@ export function agyTypedRead(screen: string, command: string): "shows" | "settli
   return command.startsWith(draft) ? "settling" : "differs";
 }
 
+/** The command-list hint row under the box while a slash command is typed. */
+const slashMenuHint = /^↑\/↓ Navigate\b/u;
+/** The single narrowed `/compact` row in Antigravity CLI's slash command list. */
+const compactMenuRow = /^>\s+\/compact(?:\s|$)/u;
+
+/**
+ * Antigravity CLI's screen after typing `/compact`, before its Return: typing `/compact` narrows the slash command list
+ * under the box to one marked `> /compact ...` row above the navigation hint and `esc to cancel` on the last row.
+ * Returns "shows" when the plain box holds `/compact` (if the list closed) or when the box holds `/compact` with only
+ * that single marked `/compact` row below it; "settling" while the box is empty or holds a prefix of `/compact` (with
+ * or without the slash list open); "differs" for anything else.
+ */
+export function agyCompactTypedRead(screen: string): "shows" | "settling" | "differs" {
+  const plain = agyTypedRead(screen, "/compact");
+  if (plain === "shows" || plain === "settling") return plain;
+  const rows = agyRows(screen);
+  if (rows.length < 6) return "differs";
+  const lastRow = rows[rows.length - 1]!;
+  const lastParts = trimWhitespace(lastRow).split(/ {2,}/u);
+  if (lastParts.length !== 2 || lastParts[0] !== "esc to cancel" || lastRow.startsWith(" ") || !modeLine.test(lastParts[1]!)) return "differs";
+  if (!slashMenuHint.test(trimWhitespace(rows[rows.length - 2]!))) return "differs";
+  let lower = rows.length - 3;
+  while (lower >= 0 && !ruleRow.test(rows[lower]!)) lower -= 1;
+  if (lower < 2) return "differs";
+  const menuRows = rows.slice(lower + 1, rows.length - 2);
+  if (menuRows.length === 0) return "differs";
+  let at = lower - 1;
+  const more: string[] = [];
+  while (at >= 0 && boxMore.test(rows[at]!)) {
+    more.unshift(rows[at]!.slice(2));
+    at -= 1;
+  }
+  if (at < 1 || !boxFirst.test(rows[at]!)) return "differs";
+  const upperRule = rows[at - 1]!;
+  if (!ruleRow.test(upperRule) || upperRule.length !== rows[lower]!.length) return "differs";
+  const draft = [rows[at]!.replace(/^> ?/u, ""), ...more].join("\n");
+  if (draft === "/compact") {
+    return menuRows.length === 1 && compactMenuRow.test(trimWhitespace(menuRows[0]!)) ? "shows" : "differs";
+  }
+  return "/compact".startsWith(draft) ? "settling" : "differs";
+}
+
 /** Antigravity CLI's own refusal of a `--model` id it does not know (model-unknown-1.5.14.txt's first line). */
 const unknownModel = /^error: invalid model selection \(--model "[^"\n]*" --effort "[^"\n]*"\): model \S+ is not recognized\b/iu;
 

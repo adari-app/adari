@@ -10,7 +10,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { catalogAgentNames, type CatalogAgent, type CatalogModel, type CatalogView } from "../../shared/model-catalog";
+import { catalogAgentNames, catalogRefreshable, type CatalogAgent, type CatalogModel, type CatalogView } from "../../shared/model-catalog";
 import { firstHighlight, headerHeight, nextPickable, pickerRows, rowHeight, rowOffsets, visibleRange, type PickerRow } from "../../shared/model-search";
 import { CheckIcon, SearchIcon, StarIcon } from "../icons";
 import { useEscapeOwner } from "./escape-owners";
@@ -40,6 +40,11 @@ export interface ModelPickerProps {
   readonly hideIds?: boolean;
   /** One row at the bottom ("Choose in the Terminal…"). */
   readonly action?: { readonly label: string; run(): void } | null;
+  /**
+   * Reads the machine's list now (Refresh), shown for an agent whose list is not read again on its own (Antigravity
+   * CLI: catalogRefreshable); absent: no Refresh.
+   */
+  readonly onRefresh?: (() => void) | null;
   /** A model (its id), or the agent's default (null). */
   onPick(id: string | null): void;
   onClose(): void;
@@ -77,7 +82,7 @@ export function pickerNotes(view: CatalogView | null, note: string | null): stri
 }
 
 export function ModelPicker(props: ModelPickerProps) {
-  const { agent, view, models, current, defaultRow, favourites, readOnly = null, note = null, notice = null, hideIds = false, action = null, placement = "above" } = props;
+  const { agent, view, models, current, defaultRow, favourites, readOnly = null, note = null, notice = null, hideIds = false, action = null, placement = "above", onRefresh = null } = props;
   useEscapeOwner();
   const ref = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -98,6 +103,9 @@ export function ModelPicker(props: ModelPickerProps) {
   const line = pickerLine(agent, view, rows, query, readOnly);
   const notes = pickerNotes(view, note);
   const onClose = props.onClose;
+  const refresh = onRefresh !== null && catalogRefreshable(agent) ? onRefresh : null;
+  // A read under way (Refresh's own, or any other): the control waits for it.
+  const reading = view === null || view.loading;
 
   // A new search starts at its best match; the list's top with it.
   useEffect(() => {
@@ -310,6 +318,28 @@ export function ModelPicker(props: ModelPickerProps) {
             })}
           </div>
         </div>
+      )}
+      {refresh === null ? null : (
+        // Refresh keeps the picker open with its search and highlight: the focus stays where it is (a click does not
+        // take it), Enter and Space press it without reaching the list's keys; while a read runs it says so and does
+        // nothing (still focusable, so the keys keep working).
+        <button
+          type="button"
+          className="mp-refresh"
+          aria-label={`Read ${catalogAgentNames[agent]}'s models again`}
+          aria-disabled={reading}
+          aria-busy={reading}
+          title={reading ? `Reading ${catalogAgentNames[agent]}'s models` : `Read ${catalogAgentNames[agent]}'s models again`}
+          onMouseDown={(event) => event.preventDefault()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+          }}
+          onClick={() => {
+            if (!reading) refresh();
+          }}
+        >
+          {reading ? "Refreshing\u{2026}" : "Refresh"}
+        </button>
       )}
       {action === null ? null : (
         <button

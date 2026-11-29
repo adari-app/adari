@@ -229,7 +229,10 @@ export class ChatWarmGate {
   }
 }
 
-/** A transcript reader whose reads go through the machine's gate while it warms; once on show (`warming = false`) straight through. */
+/**
+ * A transcript reader whose reads go through the machine's gate while it warms, each one nobody waits on
+ * (`background: "warming"`); once on show (`warming = false`) straight through, as the feed asks them.
+ */
 export class WarmingReader<S extends FeedSession = FeedSession> implements TranscriptFileReader<S>, TranscriptStoreReading, TranscriptFolderListing {
   private warms: boolean;
 
@@ -248,7 +251,7 @@ export class WarmingReader<S extends FeedSession = FeedSession> implements Trans
   ) {
     this.warms = warming;
     if (isTranscriptIdentityReading(base)) {
-      this.readWithIdentity = (path, offset, maxBytes, options) => this.through(() => base.readWithIdentity(path, offset, maxBytes, options));
+      this.readWithIdentity = (path, offset, maxBytes, options) => this.through(() => base.readWithIdentity(path, offset, maxBytes, this.lane(options)));
     }
   }
 
@@ -266,6 +269,16 @@ export class WarmingReader<S extends FeedSession = FeedSession> implements Trans
     return this.warms ? this.gate.run(this.host, operation, this) : operation();
   }
 
+  /**
+   * A read's options as it goes: while warming, one nobody waits on (asked when it leaves the gate), in ordinary frames
+   * (a warming chat's read never takes the larger frames of a chat on show's read back).
+   */
+  private lane(options: TranscriptReadOptions | undefined): TranscriptReadOptions | undefined {
+    if (!this.warms) return options;
+    const { larger: _larger, ...rest } = options ?? {};
+    return { ...rest, background: "warming" };
+  }
+
   locate(session: S): Promise<string | null> {
     return this.through(() => this.base.locate(session));
   }
@@ -274,8 +287,11 @@ export class WarmingReader<S extends FeedSession = FeedSession> implements Trans
     return this.through(() => this.base.size(path));
   }
 
-  read(path: string, offset: number, maxBytes: number): Promise<Uint8Array> {
-    return this.through(() => this.base.read(path, offset, maxBytes));
+  read(path: string, offset: number, maxBytes: number, options?: TranscriptReadOptions): Promise<Uint8Array> {
+    return this.through(() => {
+      const lane = this.lane(options);
+      return lane === undefined ? this.base.read(path, offset, maxBytes) : this.base.read(path, offset, maxBytes, lane);
+    });
   }
 
   /** A folder's names through the gate too (a base without a listing lists none). */

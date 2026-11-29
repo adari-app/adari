@@ -62,7 +62,7 @@ import {
 import type { HerdrHostBackend } from "./herdr/backend";
 import { isRestartBinding } from "../shared/agent-restart";
 import { isStopBinding, stopTexts } from "../shared/agent-stop";
-import { claudeBoxTexts, imagePaths, takeBackTexts } from "../shared/claude-screen";
+import { claudeBoxTexts, imagePaths, maxUnsettledTexts, takeBackTexts } from "../shared/claude-screen";
 import { transcriptQueueRecord, type QueueRecord } from "../shared/claude-queue-record";
 import { sessionRefFromAgentSession } from "../shared/chat/locator";
 import { isAnswerRequest } from "../shared/prompt/view";
@@ -74,13 +74,14 @@ import { folderPickTexts } from "./folder-pick";
 import { isBrowseDirectory, maxBrowsePathBytes, type FolderListing } from "../shared/folder-browse";
 import { AgentStartFailed, agentPollMs, firstAgentTimeoutMs, liveClock, newAgent, type NewAgentClock, type NewAgentHerdr, type NewAgentRequest, type NewAgentResult } from "./herdr/new-agent";
 import { isStartId, newAgentProgressTexts, type NewAgentProgress } from "../shared/new-agent";
-import { keepLater, quietly, speedKind, StepTimer, type IntegrationWord, type SpeedRecord, type StartOutcome, type StartStepName } from "../shared/speed-record";
+import { keepLater, quietly, speedKind, speedRecordFrom, StepTimer, type IntegrationWord, type SpeedRecord, type StartOutcome, type StartStepName } from "../shared/speed-record";
 import { newWorkspace } from "./herdr/new-workspace";
 import { openDrawerShell, type DrawerShellRequest } from "./herdr/drawer-shell";
 import { machineLink } from "./herdr/machine-link";
 import { isNewWorkspaceRequest } from "../shared/new-workspace";
 import { absentStartCommands, isEditableStartKind, maximumSaveRequestLength, updateCommandKey } from "../shared/start-commands";
 import type { HostRegistry } from "./hosts";
+import type { AgyCompactOverrides } from "./agy-compact-override";
 import type { LayoutService } from "./layouts";
 import { isPaneAction, isWorkspaceRename, newAgentInSplit, runPaneAction, runWorkspaceRename } from "./pane-actions";
 import { APP_ORIGIN } from "./protocol";
@@ -93,15 +94,16 @@ import { AttachTimes, PictureWatch } from "./picture-timing";
 import type { StartScreenService } from "./start-screens";
 import { startScreenRefusal, startScreenTexts } from "../shared/prompt/start-screen";
 import { isIntegrationBinding, isShownTarget } from "../shared/integrations";
-import { builtInCatalog, catalogAgentOf, effortPattern, isCatalogAgent, isModelId, type CatalogModel } from "../shared/model-catalog";
+import { builtInCatalog, catalogAgentOf, catalogRefreshable, effortPattern, isCatalogAgent, isModelId, type CatalogModel } from "../shared/model-catalog";
 import { agyRowSaid, cursorFamilyOf, grokRowOfScreenName, grokSwitchedNames, isModelPick, modelPickCommand, sameCursorFamily, startFlags, type StartFlag } from "../shared/model-choices";
-import { agyBoxDraft, agyBoxEmpty, agyTypedRead, readAgyStatusRow, type AgyStatusRow } from "../shared/agy-input";
+import { agyBoxDraft, agyBoxEmpty, agyCompactTypedRead, agyTypedRead, readAgyStatusRow, type AgyStatusRow } from "../shared/agy-input";
 import type { ModelCatalogs } from "./model-catalogs";
+import { isSharedArrangement, isSharedIntent, isSharedPlace, type SidebarSharedService } from "./sidebar-shared";
 
 export interface IpcDependencies {
   readonly info: AppInfo;
   /** The needs-you card's questions and answers; absent in older tests. */
-  readonly prompts?: Pick<PromptService, "list" | "answer"> & Partial<Pick<PromptService, "sendRead">>;
+  readonly prompts?: Pick<PromptService, "list" | "answer"> & Partial<Pick<PromptService, "sendRead" | "pickRead">>;
   /**
    * Where a picture message past its Return is kept until the transcript settles it (drafts.json, DraftStore
    * reserveUnproved, keepUnproved and unprovedOutcome); absent in older tests: not kept.
@@ -164,7 +166,9 @@ export interface IpcDependencies {
   /** Takes the saved secrets out of an error text before it crosses to the page. */
   redact?(text: string): string;
   /** The machines' model lists (absent in older tests: the built-in view, and New agent takes no model). */
-  readonly modelCatalogs?: Pick<ModelCatalogs, "view" | "settled"> & Partial<Pick<ModelCatalogs, "afterReading">>;
+  readonly modelCatalogs?: Pick<ModelCatalogs, "view" | "settled"> & Partial<Pick<ModelCatalogs, "afterReading" | "readAgain">>;
+  /** Each machine's Antigravity CLI shell compaction override (absent in older tests: null). */
+  readonly agyOverrides?: Pick<AgyCompactOverrides, "view">;
   /** The pause between a pick's reads after its keys (absent: 250 ms; the tests wait for nothing). */
   readonly pickSettleMs?: number;
   /** A Cursor pick's reads share the panes' read gate; its last screen's footer goes to the shown Chats. */
@@ -190,8 +194,12 @@ export interface IpcDependencies {
   openLink?(url: string): void;
   /** About's Report a problem or Send feedback: main builds the new issue's address and opens it (absent: ignored). */
   openFeedback?(kind: FeedbackKind): void;
+  /** Settings' Copy speed timings: every kept record's line to the clipboard; how many (absent in older tests: 0). */
+  copySpeedTimings?(): number;
   /** The app's own updates (absent in older tests: refused). */
   readonly updates?: UpdateIpc;
+  /** The shared sidebar file's writes (absent in a demo or capture run, and in older tests: "off"). */
+  readonly sharedSidebar?: Pick<SidebarSharedService, "write">;
 }
 
 /** What the page may ask of the updater (src/main/updates.ts UpdateController). */
@@ -214,6 +222,14 @@ function isTerminalInput(data: unknown): data is string | Uint8Array {
   return data instanceof Uint8Array && data.byteLength >= 1 && data.byteLength <= maxRawInputBytes;
 }
 const maxTextBytes = 100_000;
+
+/** Absent, or the page's unsettled bubble texts for the pane: strings, each within maxTextBytes, at most maxUnsettledTexts. */
+function isUnsettled(value: unknown): value is readonly string[] | undefined {
+  return (
+    value === undefined ||
+    (Array.isArray(value) && value.length <= maxUnsettledTexts && value.every((text) => typeof text === "string" && Buffer.byteLength(text) <= maxTextBytes))
+  );
+}
 const maxIdLength = 256;
 const maxPathBytes = 4_096;
 const maxCopyBytes = 4 * 1_048_576;
@@ -430,7 +446,7 @@ type NewAgentProgressBody = NewAgentProgress extends infer P ? (P extends NewAge
  * for the agent (read first when none is held) and its strict pattern; a choice outside them refuses the start.
  */
 export async function newAgentFlags(
-  catalogs: (Pick<ModelCatalogs, "settled"> & Partial<Pick<ModelCatalogs, "refresh">>) | undefined,
+  catalogs: Pick<ModelCatalogs, "settled"> | undefined,
   hostId: string,
   request: NewAgentRequest,
 ): Promise<readonly StartFlag[]> {
@@ -442,9 +458,8 @@ export async function newAgentFlags(
   const view = await catalogs.settled(hostId, agent);
   const checked = startFlags(agent, { model, effort }, view.models);
   if (!checked.ok) throw new Error(`${checked.reason} Nothing was made.`);
-  // Antigravity CLI's list read again behind a picked start (nothing waits for it): an id the machine no longer
-  // lists, which the CLI then refuses in the new pane, is not offered at the dialog's next opening.
-  if (agent === "agy") void catalogs.refresh?.(hostId, agent).catch(() => undefined);
+  // No read behind a picked start: Antigravity CLI's list is kept 7 days (an id the machine no longer lists is refused
+  // by the CLI in the new pane, and its picker's Refresh reads the list again).
   return checked.flags;
 }
 
@@ -575,7 +590,7 @@ export function registerIpc(deps: IpcDependencies): void {
   // by that window (IPC newAgentShown, for that pane only).
   const newAgentShown = new Map<string, { readonly sender: unknown; readonly mark: (paneId: string) => void }>();
   // Bound to the pane as the user saw it, checked on a fresh snapshot right before writing (send.ts sendBound).
-  const sendBox = (hostId: string, paneId: string, backend: HerdrHostBackend, watch?: PictureWatch): { box?: SendBox } => {
+  const sendBox = (hostId: string, paneId: string, backend: HerdrHostBackend, watch?: PictureWatch, unsettled?: readonly string[]): { box?: SendBox } => {
     const plain = boxSite(hostId, paneId, backend);
     if (plain === null) return {};
     // A picture message's reads and Return timed (picture-timing.ts), nothing else about them changed.
@@ -585,7 +600,7 @@ export function registerIpc(deps: IpcDependencies): void {
         site,
         // Only messages sent to the run in the pane now are ours, each kept with its run.
         own: (run) => sentTexts.recent(backend, paneId, run),
-        sent: (sent, run) => sentTexts.record(backend, paneId, sent, run),
+        sent: (sent, run, shell) => sentTexts.record(backend, paneId, sent, run, shell === true),
         // Each cleanup key goes only while this machine's entry holds this writer and no box mark came.
         machine: () => deps.hosts.backend(hostId) === backend,
         marks: () => boxChecks.marks(backend, paneId),
@@ -605,6 +620,8 @@ export function registerIpc(deps: IpcDependencies): void {
         stuck: (run) => sentTexts.stuck(backend, paneId, run),
         markStuck: (sent) => sentTexts.markStuck(backend, paneId, sent),
         unstuck: (sent) => sentTexts.unstuck(backend, paneId, sent),
+        // The page's bubbles the transcript has not settled: only their texts may show as Claude Code's placeholder.
+        ...(unsettled === undefined ? {} : { unsettled }),
       },
     };
   };
@@ -621,8 +638,11 @@ export function registerIpc(deps: IpcDependencies): void {
     const gate = deps.cursorReads?.gate;
     const key = paneReadKey(hostId, paneId);
     const read = (): Promise<string> => calls.paneRead(paneId, boxReadLines);
+    const styled = calls.paneReadStyled?.bind(calls);
+    const readStyled = styled === undefined ? undefined : (): Promise<string> => styled(paneId, boxReadLines);
     return {
       read: () => (gate === undefined ? read() : gate.reading(key, read)),
+      ...(readStyled === undefined ? {} : { readStyled: () => (gate === undefined ? readStyled() : gate.reading(key, readStyled)) }),
       keys: (keys) => backend.agentKeys(paneId, keys),
       wait: realWait,
     };
@@ -638,6 +658,7 @@ export function registerIpc(deps: IpcDependencies): void {
     command?: TypedCommand,
     checks?: Pick<SendSite, "typed" | "checked" | "stopped">,
     watch?: PictureWatch,
+    unsettled?: readonly string[],
   ): Promise<void> => {
     const backend = deps.hosts.backend(hostId);
     if (backend === null) throw new Error("That machine is no longer listed.");
@@ -668,8 +689,10 @@ export function registerIpc(deps: IpcDependencies): void {
         // An idle or done Antigravity pane's screen, read in this Send's turn through the shared gate (its question
         // read whole becomes the card).
         ...(prompts?.sendRead === undefined ? {} : { agyScreen: () => prompts.sendRead!(hostId, paneId) }),
+        // A held pick's Claude Code or Codex pane, read right before its text (no question, its box empty).
+        ...(prompts?.pickRead === undefined ? {} : { pickScreen: (kind: string) => prompts.pickRead!(hostId, paneId, kind) }),
         ...checks,
-        ...sendBox(hostId, paneId, backend, watch),
+        ...sendBox(hostId, paneId, backend, watch, unsettled),
       },
       paneId,
       text,
@@ -688,13 +711,14 @@ export function registerIpc(deps: IpcDependencies): void {
   // picture message to Claude right after Herdr took it, with the id of the check that still runs in the pane's turn
   // (so the composer empties at the Return). A failure before then rejects with its note, as before. A check never
   // fails the Send: an error in it reads as unknown.
-  handle(IPC.paneSend, async (_event, hostId, paneId, text, binding): Promise<SendReceipt> => {
+  handle(IPC.paneSend, async (_event, hostId, paneId, text, binding, unsettled): Promise<SendReceipt> => {
     if (
       !isId(hostId) ||
       !isId(paneId) ||
       typeof text !== "string" ||
       Buffer.byteLength(text) > maxTextBytes ||
-      !isSendBinding(binding)
+      !isSendBinding(binding) ||
+      !isUnsettled(unsettled)
     ) {
       throw new Error("bad request");
     }
@@ -711,9 +735,47 @@ export function registerIpc(deps: IpcDependencies): void {
       kept.reservation = deps.unproved.reserve(entry);
       if (kept.reservation === null) throw new Error(unprovedNoRoomText);
     }
+    // Antigravity CLI's hidden Compact goes through the same bound, typed send as its Model pick: only when a fresh
+    // read shows its box empty and idle, then `/compact` read back on its screen (closed box or the single `/compact`
+    // row in its slash list), then one Return.
+    let typedCommand: TypedCommand | undefined;
+    let sendBinding = binding;
+    if (binding.isAgent && binding.kind?.toLowerCase() === "agy" && binding.atPromptOnly === true && text === "/compact") {
+      const backend = deps.hosts.backend(hostId);
+      const calls = backend?.promptIO?.();
+      if (backend === null || calls === undefined) throw new Error("Not sent: that machine is no longer listed.");
+      const gate = deps.cursorReads?.gate;
+      const key = paneReadKey(hostId, paneId);
+      const read = (): Promise<string> => {
+        const once = (): Promise<string> => calls.paneRead(paneId, cursorPickReadLines);
+        return gate === undefined ? once() : gate.reading(key, once);
+      };
+      const ready = async (): Promise<string | null> => {
+        let screen: string;
+        try {
+          screen = await read();
+        } catch {
+          return "Not sent: the pane did not answer. Check its terminal.";
+        }
+        if (agyBoxEmpty(screen)) return null;
+        const draft = agyBoxDraft(screen);
+        if (draft === null) return "Not sent: Antigravity CLI's box is not on its screen now (a dialog or a list). Check its terminal.";
+        return "Not sent: Antigravity CLI's box has text in it. Send or clear it, then pick again.";
+      };
+      const shows = async (): Promise<TypedScreenRead> => {
+        try {
+          return agyCompactTypedRead(await read());
+        } catch {
+          return "differs";
+        }
+      };
+      const pause = deps.pickSettleMs === undefined ? undefined : (): Promise<void> => new Promise((resolve) => setTimeout(resolve, deps.pickSettleMs));
+      typedCommand = { ready, shows, ...(pause === undefined ? {} : { pause }) };
+      sendBinding = pickBinding(binding);
+    }
     try {
       const receipt = await sendWithReceipt(sendChecks, (follow) =>
-        sendPaneBound(hostId, paneId, text, binding, undefined, {
+        sendPaneBound(hostId, paneId, text, sendBinding, typedCommand, {
           ...follow,
           typed: () => {
             watch?.typed();
@@ -731,7 +793,7 @@ export function registerIpc(deps: IpcDependencies): void {
             follow.checked?.(outcome);
             if (kept.id !== null) deps.unproved?.outcome(kept.id, outcome);
           },
-        }, watch),
+        }, watch, unsettled),
       );
       // A Send that ended with no check after its write (none of its own) is recorded so.
       if (receipt.check === null) watch?.ended(false);
@@ -1070,8 +1132,10 @@ export function registerIpc(deps: IpcDependencies): void {
     return { sent: note === null, note: note === null ? null : redactError(note) };
   });
   // After an Esc, Chat's last send put back in Claude's box (cancelled before any answer), the box emptied.
-  handle(IPC.paneAfterStop, async (event, hostId, paneId, binding) => {
-    if (!isId(hostId) || !isId(paneId) || !isStopBinding(binding)) throw new Error("bad request");
+  // `unsettled`: the page's bubbles for the pane the transcript has not settled (their texts), and its last send settled
+  // into a message nothing answered yet: only for one of them may Claude Code's placeholder for pasted text stand in the box.
+  handle(IPC.paneAfterStop, async (event, hostId, paneId, binding, unsettled) => {
+    if (!isId(hostId) || !isId(paneId) || !isStopBinding(binding) || !isUnsettled(unsettled)) throw new Error("bad request");
     const backend = deps.hosts.backend(hostId);
     if (backend === null || !claudeShown(hostId, paneId, binding)) return { cancelled: null, cleared: false, working: null };
     const site = boxSite(hostId, paneId, backend);
@@ -1116,7 +1180,7 @@ export function registerIpc(deps: IpcDependencies): void {
     const all = afterStopOnce(backend, paneId, boundBoxSite(site, bound.holds), sentTexts, afterStopTurns, seen, bound.run, (found) => {
       if (found.cancelled !== null && !found.cleared) pulledRows.set(backend, paneId, { spare: [found.cancelled], note: claudeBoxTexts.leftNotSent, loose: true, run: leftoverRun });
       answer(found);
-    });
+    }, unsettled ?? []);
     const found = await Promise.race([known, all]);
     return { ...found, working };
   });
@@ -1377,6 +1441,18 @@ export function registerIpc(deps: IpcDependencies): void {
     if (deps.modelCatalogs === undefined) return builtInCatalog(agent);
     return deps.modelCatalogs.view(hostId, agent);
   });
+  // The picker's Refresh: the list read now on the machine, whatever its age or a failure before; only the machine's id
+  // and an agent whose list is not read again on its own (Antigravity CLI).
+  handle(IPC.modelCatalogRefresh, (_event, hostId, agent, ...rest) => {
+    if (!isId(hostId) || !isCatalogAgent(agent) || !catalogRefreshable(agent) || rest.length > 0) throw new Error("bad request");
+    if (deps.modelCatalogs?.readAgain === undefined) return builtInCatalog(agent);
+    return deps.modelCatalogs.readAgain(hostId, agent);
+  });
+  // Antigravity CLI's shell compaction override for a machine (once per connection, and on card open after 10 min).
+  handle(IPC.agyCompactOverride, (_event, hostId, cardOpened, ...rest) => {
+    if (!isId(hostId) || (cardOpened !== undefined && typeof cardOpened !== "boolean") || rest.length > 0) throw new Error("bad request");
+    return deps.agyOverrides?.view(hostId, { cardOpened: cardOpened === true }) ?? null;
+  });
   handle(IPC.startCommands, (_event, hostId) => {
     if (!isId(hostId)) throw new Error("bad request");
     const backend = deps.hosts.backend(hostId);
@@ -1414,6 +1490,16 @@ export function registerIpc(deps: IpcDependencies): void {
       throw new Error("bad request");
     }
     return saveStartKey(hostId, updateCommandKey(kind), command);
+  });
+  // The window's order and folded workspaces for a machine, into the machine's shared sidebar file (sidebar-shared.ts):
+  // its id, the place its read named, the arrangement, and what the write is for (a change the person made, or the
+  // first meeting). Never by itself in main: the window's step asks.
+  handle(IPC.sidebarSharedWrite, async (_event, hostId, place, arrangement, intent, ...rest) => {
+    if (!isId(hostId) || !isSharedPlace(place) || !isSharedArrangement(arrangement) || !isSharedIntent(intent) || rest.length > 0) {
+      throw new Error("bad request");
+    }
+    if (deps.sharedSidebar === undefined) return { outcome: "off" };
+    return deps.sharedSidebar.write(hostId, place, arrangement, intent);
   });
   // Update on an agent CLI, after its confirmation: a shell tab by the drawer's shell path, the machine's
   // update command typed into it as saved (agent-update.ts). Only on a click; never by itself.
@@ -1727,6 +1813,9 @@ export function registerIpc(deps: IpcDependencies): void {
   on(IPC.chatFollow, (event, following, slot) => {
     if (typeof following === "boolean") deps.chat.setFollowingNewest(event.sender, following, isSlot(slot) ? slot : "");
   });
+  on(IPC.chatCovered, (event, covered) => {
+    if (typeof covered === "boolean") deps.chat.setCovered(event.sender, covered);
+  });
   on(IPC.clipboardWrite, (_event, text) => {
     if (typeof text === "string" && Buffer.byteLength(text) <= maxCopyBytes) deps.copyText(text);
   });
@@ -1739,6 +1828,15 @@ export function registerIpc(deps: IpcDependencies): void {
   on(IPC.openFeedback, (_event, kind, ...rest) => {
     if (rest.length === 0 && isFeedbackKind(kind)) deps.openFeedback?.(kind);
   });
+  // A timing record the page measured (a Chat open, a send, a Terminal): kept only as speedRecordFrom rebuilds it from
+  // its fixed words and numbers (anything else in it is dropped, a record that is not one is ignored).
+  on(IPC.speedRecord, (_event, record, ...rest) => {
+    const kept = rest.length === 0 ? speedRecordFrom(record) : null;
+    const speed = deps.speed;
+    if (kept !== null && speed !== undefined) quietly(() => speed.record(kept));
+  });
+  // Settings' Copy speed timings: no arguments; main writes the clipboard and answers how many records it copied.
+  handle(IPC.copySpeedTimings, (_event, ...rest) => (rest.length === 0 ? (deps.copySpeedTimings?.() ?? 0) : 0));
   on(IPC.appCommandDone, (_event, id) => {
     if (isId(id)) deps.commandDone(id);
   });

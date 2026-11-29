@@ -100,6 +100,8 @@ export const answerTexts = {
   textUnconfirmed: (label: string) => `“${label}” went but did not confirm, so the text was not sent. It is kept.`,
   /** The box's note when the question takes no words (the draft stays). */
   waiting: (name: string) => `Not sent: ${name} is waiting on the question above. The text is kept.`,
+  /** The box's note when Antigravity CLI's feedback survey is on show (the draft stays). */
+  surveyFeedback: "Antigravity CLI asks for feedback. Answer or skip the card above, then send.",
 } as const;
 
 /** Herdr says the pane's agent waits on the user (the sidebar's needs-you rule, sidebar-model.ts). */
@@ -158,10 +160,15 @@ export function doneAskingPane(
   return agyAskingPane(pane, agent) || codexPlanPane(pane, agent);
 }
 
-/** The reading is one of Antigravity CLI's own questions, read whole. */
+/**
+ * The reading is one of Antigravity CLI's own questions, read whole; or the end of one this cannot read (unmatched
+ * on an agy pane, its screen ending in one of agy's footers: `agyTrace`, set by matchPrompt on an agy pane only), so a done or idle agy pane showing it gets the unmatched
+ * card a blocked pane's question gets ("Answer in Terminal": it sends nothing) and needs you, as a blocked one does.
+ */
 export function showsAgyQuestion(reading: PromptReading | null): boolean {
+  if (reading?.type === "unmatched") return reading.agyTrace === true;
   const match = readingMatch(reading);
-  return match !== null && (match.kind === "agyAsk" || match.kind === "agyTrust");
+  return match !== null && (match.kind === "agyAsk" || match.kind === "agyTrust" || match.kind === "agySurvey");
 }
 
 /**
@@ -173,15 +180,23 @@ export function showsDoneQuestion(reading: PromptReading | null): boolean {
 }
 
 /**
+ * Whether a done or idle pane's reading should raise Needs you (sidebar, Priority, notifications, badge, sound).
+ * Antigravity CLI's feedback survey alone never raises Needs you: the pane keeps its done or idle state.
+ */
+export function showsDoneNeedsYou(reading: PromptReading | null): boolean {
+  return showsDoneQuestion(reading) && readingMatch(reading)?.kind !== "agySurvey";
+}
+
+/**
  * The machines as the page shows them: an agy pane main read while Herdr says it is done or idle, showing one of
- * Antigravity CLI's questions, or a Codex pane so read showing its "Implement this plan?" list
- * (on the machine's entry, connection and epoch now, the pane in the same block: promptEpisode), shows
- * as needing you, as a blocked pane's question does: its agent with input pending, so the
- * sidebar, Priority, the header, the notification and the card follow. Its status stays Herdr's (an answer is bound
- * to it). Every other pane is as given.
+ * Antigravity CLI's questions (except the feedback survey, which keeps the pane's done or idle state), or a Codex pane
+ * so read showing its "Implement this plan?" list (on the machine's entry, connection and epoch now, the pane in the
+ * same block: promptEpisode), shows as needing you, as a blocked pane's question does: its agent with input pending,
+ * so the sidebar, Priority, the header, the notification and the card follow. Its status stays Herdr's (an answer is
+ * bound to it). Every other pane is as given.
  */
 export function applyAgyQuestions<H extends Pick<HostView, "id" | "topology" | "incarnation" | "connection" | "epoch">>(hosts: readonly H[], prompts: readonly PanePrompt[]): H[] {
-  const asking = prompts.filter((prompt) => prompt.whileNotBlocked === true && showsDoneQuestion(prompt.reading));
+  const asking = prompts.filter((prompt) => prompt.whileNotBlocked === true && showsDoneNeedsYou(prompt.reading));
   if (asking.length === 0) return [...hosts];
   return hosts.map((host) => {
     const topology: SessionTopology | null = host.topology;

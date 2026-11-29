@@ -1,10 +1,11 @@
 // Esc and the queued send: a Chat send never joins our own message left in
 // Claude Code's box. Before every send to a
 // Claude pane, one fresh read of its box: our own sent message there is cleared
-// (proved empty) and the send goes. Any other text in the box (Claude Code
-// 2.1.319's dimmed suggested prompt at idle, or the user's own typing in the
-// terminal) does not refuse the send: it goes with no key and no note, and
-// that text is never cleared. An empty box sends as usual.
+// (proved empty) and the send goes. Any other text in the box is never cleared;
+// these sites have no styled read, so it is not known to be typed (Claude Code
+// 2.1.319's dimmed suggested prompt at idle reads as text) and the send goes with
+// no key and no note (claude-box-other-text.test.ts: typed text refuses). An
+// empty box sends as usual.
 
 import { describe, expect, it } from "vitest";
 

@@ -34,14 +34,16 @@ import { registerIpc } from "./ipc";
 import { saveStartCommandOf, startCommandsOf } from "./start-commands";
 import { commandFor, updateCommandKey } from "../shared/start-commands";
 import { FileCatalogStore, LocalCatalogRunner, ModelCatalogs, RemoteCatalogRunner, type CatalogRunner } from "./model-catalogs";
+import { AgyCompactOverrides, LocalAgyOverrideReader, RemoteAgyOverrideReader } from "./agy-compact-override";
 import { readInteractiveEnvironment } from "./herdr/local";
 import { LayoutService } from "./layouts";
 import { openShippedLicenses } from "./licenses";
-import { feedbackDetails, openFeedbackIssue, speedLogs } from "./feedback";
-import type { FeedbackKind } from "../shared/feedback";
+import { copySpeedTimings, feedbackDetails, openFeedbackIssue, speedLogs } from "./feedback";
+import type { FeedbackDetails, FeedbackKind } from "../shared/feedback";
 import { hasInstrumentFlag, parseLaunchOptions } from "./launch-options";
 import { installApplicationMenu } from "./menu";
 import { registerAppProtocol, registerSchemePrivileges } from "./protocol";
+import { switchOffChromiumReporting } from "./chromium-switches";
 import { SecretStore, type SecretCipher } from "./secret-store";
 import { TerminalSessions } from "./terminals";
 import { PaneInputs } from "./pane-inputs";
@@ -63,6 +65,7 @@ import { fileNotifySettings, memoryNotifySettings, NeedsNotifier, RecordedNotify
 import { electronNotifyPort } from "./needs-notify-electron";
 import { registerNotifyIpc } from "./needs-notify-ipc";
 import { bringForward, StayOpen, staysOpenWhenClosed } from "./stay-open";
+import { SidebarSharedService } from "./sidebar-shared";
 import { addThisMac, isBuiltInHost, thisMacAvailable, thisMacDescriptor, thisMacId, ThisMacBackend } from "./this-mac";
 // The This Mac fixture (captures 99-100): its code comes through dev() like the demo; only its type here.
 import type { ThisMacFixture } from "./this-mac-fixture";
@@ -96,6 +99,9 @@ function dev(): typeof import("./dev-modes") {
 // A build without the demo reads its flags as the shipped app does: the demo flags are off.
 const options = parseLaunchOptions(process.argv, { packaged: app.isPackaged || devModes === null });
 if (options.userDataDir) app.setPath("userData", options.userDataDir);
+
+// Chromium's Reporting API and Network Error Logging off, before the app is ready (chromium-switches.ts says why).
+switchOffChromiumReporting(app.commandLine);
 
 registerSchemePrivileges();
 
@@ -186,7 +192,7 @@ void app.whenReady().then(() => {
   const policy = new PinningHostKeyPolicy(new FilePinStore(path.join(userData, "known_hosts.json")));
   const commands = new AppCommands();
   // Updates are on only in a signed, packaged Mac build (never in a development, demo or capture run, which never
-  // load electron-updater): the first check 15 s after opening, then every 4 minutes while the setting is on. Its
+  // load electron-updater): the first check 15 s after opening, then every 30 minutes while the setting is on. Its
   // state goes to the page (the sidebar's pill, Settings › Updates) on every change. Also off when opened with a
   // demo, capture or probe flag, which the shipped parser drops (hasInstrumentFlag reads them raw), and off for the
   // run when the app's own signature is not the Developer ID one it was built for.
@@ -247,6 +253,9 @@ void app.whenReady().then(() => {
   // once per text.
   const launchCache = options.demo ? null : new LaunchCache(diskCacheFiles(path.join(userData, "launch-cache")), Date.now, redact, () => book.redactor());
   const savedMachine = (hostId: string): boolean => book.list().some((host) => host.id === hostId);
+  // Each machine's workspace order and folds, shared with the iPhone and iPad app through `~/.adari/sidebar.json` on
+  // the machine (sidebar-shared.ts). Off in a demo, capture or probe run: none reads or writes a machine's file.
+  let sharedSidebar: SidebarSharedService | null = null;
   const registry = new HostRegistry(
     (hosts: HostView[]) => {
       if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.hostsChanged, hosts);
@@ -258,6 +267,7 @@ void app.whenReady().then(() => {
       updateMarks?.hostsChanged();
       integrations?.hostsChanged();
       startScreens?.hostsChanged();
+      sharedSidebar?.hostsChanged(hosts);
       const moved = draftsAnswered(drafts, hosts);
       if (moved !== null) notifyDrafts(moved);
     },
@@ -266,9 +276,24 @@ void app.whenReady().then(() => {
     {
       snapshot: (hostId, topology) => {
         if (launchCache !== null && savedMachine(hostId)) launchCache.noteTopology(hostId, topology);
+        sharedSidebar?.snapshot(hostId);
       },
+      // Each machine's connection timed (speed-record.ts), logged and the last 20 kept beside the others.
+      speed,
     },
   );
+  if (!options.demo && !hasInstrumentFlag(process.argv)) {
+    sharedSidebar = new SidebarSharedService(registry, {
+      // The entry's account and Herdr session: This Mac's default session, or the saved machine's.
+      placeOf: (hostId) => {
+        if (hostId === thisMacId) return { address: thisMacDescriptor().address, session: defaultSessionName };
+        const saved = book.list().find((host) => host.id === hostId);
+        return saved === undefined ? null : { address: sshDescriptor(saved).address, session: saved.herdrSession };
+      },
+      log: (line) => console.log(`sidebar: ${line}`),
+    });
+  }
+  const sharedSidebarWrites = sharedSidebar;
   // The panes with a read out, shared by the card's reads and Chat's live reads (never two of a pane at once).
   const paneReads = new PaneReadGate();
   // Each pane's Terminal input, counted for the chips' picks and for the card's answers.
@@ -443,17 +468,34 @@ void app.whenReady().then(() => {
   // This Mac's lists run in the environment its panes have (the interactive login shell's, read
   // once on the first list; the login environment when that read fails).
   let listEnvironment: Promise<NodeJS.ProcessEnv | null> | null = null;
-  const paneEnvironment = async (backend: ThisMacBackend): Promise<NodeJS.ProcessEnv> => {
+  const catalogEnvironment = async (backend: ThisMacBackend): Promise<NodeJS.ProcessEnv> => {
     listEnvironment ??= readInteractiveEnvironment();
     return (await listEnvironment) ?? backend.loginEnvironment();
   };
+  const agyOverrides = new AgyCompactOverrides({
+    machine: (hostId) => {
+      const host = registry.list().find((candidate) => candidate.id === hostId);
+      const backend = registry.backend(hostId);
+      if (host === undefined || backend === null || host.state !== "connected") return null;
+      const connection = `${host.incarnation ?? 0}:${host.connection ?? 0}:${host.epoch ?? 0}`;
+      if (backend instanceof ThisMacBackend) {
+        return { connection, reader: new LocalAgyOverrideReader(() => catalogEnvironment(backend)) };
+      }
+      const remote = backend.commands?.() ?? null;
+      return remote === null ? null : { connection, reader: new RemoteAgyOverrideReader(remote) };
+    },
+    now: Date.now,
+    changed: (hostId, view) => {
+      if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.agyCompactOverrideChanged, { hostId, view });
+    },
+  });
   const modelCatalogs = new ModelCatalogs({
     machine: (hostId, agent) => {
       const host = registry.list().find((candidate) => candidate.id === hostId);
       const backend = registry.backend(hostId);
       if (host === undefined || backend === null || host.state !== "connected") return null;
       let runner: CatalogRunner | null = null;
-      if (backend instanceof ThisMacBackend) runner = new LocalCatalogRunner(() => paneEnvironment(backend), os.homedir());
+      if (backend instanceof ThisMacBackend) runner = new LocalCatalogRunner(() => catalogEnvironment(backend), os.homedir());
       else {
         const remote = backend.commands?.() ?? null;
         if (remote !== null) runner = new RemoteCatalogRunner(remote, host.name);
@@ -480,8 +522,8 @@ void app.whenReady().then(() => {
   };
   // Report a Problem… and Send Feedback… (the Help menu, Settings › About): a new GitHub issue of the update feed's
   // repository with this build's four details, through the same opener; nothing sent, nothing kept.
-  const openFeedback = (kind: FeedbackKind): void => {
-    const details = feedbackDetails({
+  const currentDetails = (): FeedbackDetails =>
+    feedbackDetails({
       version: app.getVersion(),
       packaged: app.isPackaged,
       signed: signedBuild,
@@ -490,15 +532,19 @@ void app.whenReady().then(() => {
       arch: process.arch,
       translated: app.runningUnderARM64Translation === true,
     });
+  const openFeedback = (kind: FeedbackKind): void => {
+    const details = currentDetails();
     // Report a Problem: the answers not sent because the question changed, as counts (prompt/refusals.ts), and New
-    // agent's and picture messages' timings, numbers and fixed words only (speed-record.ts).
-    openFeedbackIssue(kind, details, openOutsideLink, prompts.refusals.list(), { start: speed.starts.list(), picture: speed.pictures.list() });
+    // agent's, picture messages', connections', Chat opens', sends' and Terminals' timings, numbers and fixed words only
+    // (speed-record.ts).
+    openFeedbackIssue(kind, details, openOutsideLink, prompts.refusals.list(), speed.feedback());
   };
 
   registerIpc({
     info,
     prompts,
     speed,
+    ...(sharedSidebarWrites === null ? {} : { sharedSidebar: sharedSidebarWrites }),
     // A picture message past its Return, kept in drafts.json until the transcript settles it; a reloaded page learns
     // main's check's outcome by drafts-changed.
     unproved: {
@@ -510,6 +556,7 @@ void app.whenReady().then(() => {
       },
     },
     modelCatalogs,
+    agyOverrides,
     integrations,
     startScreens: startScreenService,
     // A Cursor pick reads its pane through the shared gate; its last screen's footer goes to the shown Chats.
@@ -609,6 +656,10 @@ void app.whenReady().then(() => {
     openLink: openOutsideLink,
     // About's Report a problem and Send feedback (the Help menu's same two, below).
     openFeedback,
+    // Settings' Copy speed timings: every kept record's line to the clipboard (a capture run's copy writes nothing).
+    copySpeedTimings: () => copySpeedTimings(currentDetails(), speed.all(), (text) => {
+      if (options.captureDir === null && options.showcaseCaptureDir === null) clipboard.writeText(text);
+    }),
     updates: {
       view: () => updates.view(),
       download: () => updates.download(),
@@ -710,6 +761,7 @@ void app.whenReady().then(() => {
     launchCache?.flush(true);
     prompts.stop();
     startScreenService.stop();
+    sharedSidebarWrites?.close();
     liveReads.closeAll();
     // The drafts not written yet are written now.
     drafts.flush();

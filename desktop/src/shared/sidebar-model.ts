@@ -3,10 +3,11 @@
 // and marks panes exactly as the Mac and phone apps do:
 //
 // - Projects: one section per workspace in Herdr's order (number, then list
-//   order), or in the order this Mac keeps for the machine where one is saved
+//   order), or in the order kept for the machine where one is saved
 //   (orderWorkspaces: the placed ones first, then the rest in Herdr's order;
-//   desktop only for now, never sent to Herdr); rows in tab order (number,
-//   then list order), then pane order;
+//   never sent to Herdr; shared with the phone and iPad through the
+//   machine's `~/.adari/sidebar.json`, sidebar-shared.ts); rows in tab order
+//   (number, then list order), then pane order;
 //   more than five rows show five and "Show N more"; folds per machine.
 // - A row's name: the pane label, else the tab label, else the agent kind,
 //   else the shell; its glyph from the status (blocked = needs you).
@@ -106,7 +107,8 @@ export interface SidebarFoldState {
   readonly expandedWorkspaces: Readonly<Record<string, readonly string[]>>;
   readonly foldedPrioritySections: readonly SidebarPrioritySectionKind[];
   /**
-   * The Projects order this Mac keeps, per machine (never sent to Herdr): its workspaces placed by a
+   * The Projects order kept per machine (never sent to Herdr; shared with the phone and iPad, with the folded
+   * workspaces, through the machine's `~/.adari/sidebar.json`, sidebar-shared.ts): its workspaces placed by a
    * drag or Move up / Move down, gone ones included so they come back to their place. Absent: Herdr's order.
    */
   readonly workspaceOrder?: Readonly<Record<string, readonly PlacedWorkspace[]>>;
@@ -198,8 +200,8 @@ function moveWorkspace(state: SidebarFoldState, mac: string, shown: readonly str
   return { ...state, workspaceOrder: { ...state.workspaceOrder, [mac]: placed } };
 }
 
-/** A machine's saved order as it was saved, or undefined: malformed or past the cap reads as no order. */
-function decodePlaced(raw: unknown): PlacedWorkspace[] | undefined {
+/** A machine's saved order as it was saved, or undefined: malformed, empty or past the cap reads as no order. */
+export function decodePlaced(raw: unknown): PlacedWorkspace[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > workspaceOrderCap) return undefined;
   const out: PlacedWorkspace[] = [];
   for (const entry of raw as unknown[]) {

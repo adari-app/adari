@@ -53,6 +53,8 @@ import { agentPicks, turnAnchor } from "../components/agent-picks";
 import { commandRows } from "./command-rows";
 import { Markdown, type SendCode } from "./Markdown";
 import { revealRequests, useReveal } from "../search/reveal";
+import { openTimes, sendTimes } from "../speed-watches";
+import { bubbleFolds, foldCloseKeep, foldCloseStart, foldKind, foldMeasure, foldRows, showAllText, showLessText, type FoldClose } from "./bubble-fold";
 import { FoldedRow, ToolRow } from "./ToolRows";
 import { AgentMessageRow, SubagentsRow } from "./SubagentRows";
 import { useEscapeOwner } from "../components/escape-owners";
@@ -422,6 +424,85 @@ export function CopyMessage({ text, onCopy }: { text: string; onCopy(text: strin
   );
 }
 
+/**
+ * Your message's bubble (bubble-fold.ts): past 8 rows at its width, its first 8
+ * and Show all; opened, all of it and Show less. The whole text is always in
+ * the bubble (a fold only clips it), so a selection through it copies all of it.
+ * `chat`: the Chat it shows in (bubbleFolds.chatKey); "" keeps it apart from every Chat's.
+ * Measured with the Chat's other bubbles in one batch (foldMeasure): when it shows, when its text changes, when
+ * its width or its text's own height changes, and when a font finishes loading. What is measured and observed is
+ * the text at its whole size (bubble-body), inside the box the fold clips (bubble-t): folding never changes it,
+ * and a type change shows in it even while folded (back to exactly 8 rows from more, say).
+ */
+export function UserBubble({ id, text, chat = "" }: { id: string; text: string; chat?: string }) {
+  const open = useSyncExternalStore(
+    bubbleFolds.subscribe,
+    () => bubbleFolds.isOpen(chat, id),
+    () => false,
+  );
+  // Whether the fold hides rows: from the text alone when it can tell (9 lines or more always), else as the
+  // text draws at the bubble's width now (measured).
+  const kind = foldKind(text);
+  const [measured, setHides] = useState(false);
+  const hides = kind === "always" || (kind === "measure" && measured);
+  const node = useRef<HTMLDivElement | null>(null);
+  // The text last asked for: measured once when the bubble shows, and again only when its text changes.
+  const textNow = useRef(text);
+  textNow.current = text;
+  const asked = useRef<string | null>(null);
+  const attach = useCallback(
+    (element: HTMLDivElement | null): (() => void) | undefined => {
+      node.current = element;
+      if (element === null) return undefined;
+      const stop = foldMeasure.watch(element, chat, setHides);
+      asked.current = textNow.current;
+      // Only a message its text cannot decide is read.
+      foldMeasure.request(element, foldKind(textNow.current));
+      return stop;
+    },
+    [chat],
+  );
+  useLayoutEffect(() => {
+    if (node.current === null || asked.current === text) return;
+    asked.current = text;
+    foldMeasure.request(node.current, foldKind(text));
+  }, [text]);
+  // Show less: the folded message stays in view, as near its old place as the smaller row allows.
+  const control = useRef<HTMLButtonElement | null>(null);
+  const closing = useRef<FoldClose | null>(null);
+  useLayoutEffect(() => {
+    const start = closing.current;
+    closing.current = null;
+    if (start !== null && !open) foldCloseKeep(start, control.current);
+  }, [open]);
+  const folded = hides && !open;
+  return (
+    <div className="bubble">
+      <div className={folded ? "bubble-t folded" : "bubble-t"} style={folded ? { maxHeight: `${foldRows}lh` } : undefined}>
+        <div ref={attach} className="bubble-body">
+          {text}
+        </div>
+      </div>
+      {hides ? (
+        <button
+          ref={control}
+          type="button"
+          className="bubble-more"
+          aria-expanded={open}
+          onClick={(event) => {
+            // Never the bubble's own click as well (a Not sent bubble's Put back).
+            event.stopPropagation();
+            if (open) closing.current = foldCloseStart(control.current);
+            bubbleFolds.setOpen(chat, id, !open);
+          }}
+        >
+          {open ? showLessText : showAllText}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 /** What Send to… sends an item as (handoff): a reply, a progress update, your own message; null: no Send to…. */
 function itemHandoff(item: ChatItem): HandoffKind | null {
   switch (item.type) {
@@ -456,16 +537,18 @@ interface RowProps {
   readonly turn?: ChatTurn;
   /** The chat its inline pictures are asked of (none: their frames). */
   readonly place?: PicturePlace | null;
+  /** The Chat whose opened messages it keeps (bubbleFolds.chatKey). */
+  readonly fold?: string;
 }
 
-export function ItemRow({ item, onCopy, onMenu, onSendCode, turn, place = null }: RowProps) {
+export function ItemRow({ item, onCopy, onMenu, onSendCode, turn, place = null, fold = "" }: RowProps) {
   const menu = (event: React.MouseEvent): void => onMenu(event, itemText(item), itemHandoff(item));
   switch (item.type) {
     case "user":
       return (
         <div className="msg-u" onContextMenu={menu}>
           {attachmentsView(item.value.attachments, place)}
-          {item.value.text === "" ? null : <div className="bubble">{item.value.text}</div>}
+          {item.value.text === "" ? null : <UserBubble id={item.value.id} text={item.value.text} chat={fold} />}
           {item.value.text === "" ? null : <CopyMessage text={item.value.text} onCopy={onCopy} />}
         </div>
       );
@@ -555,6 +638,7 @@ export function Turn({
   onSendCode,
   live = null,
   place = null,
+  fold = "",
 }: {
   turn: ChatTurn;
   onCopy(text: string): void;
@@ -562,6 +646,8 @@ export function Turn({
   onSendCode?: SendCode;
   live?: string | null;
   place?: PicturePlace | null;
+  /** The Chat whose opened messages its rows keep (bubbleFolds.chatKey). */
+  fold?: string;
 }) {
   const rows = turnRows(turn);
   const footer = turnFooter(turn);
@@ -571,7 +657,7 @@ export function Turn({
         <Fragment key={rowID(row)}>
           {/* Where a search result or an away card opens: the ids the next row shows (search/reveal.ts). */}
           <i className="chat-anchor" data-chat-ids={row.type === "folded" ? [row.folded.id, ...row.folded.calls.map((call) => call.id)].join(" ") : rowID(row)} />
-          {row.type === "folded" ? <FoldedRow folded={row.folded} /> : <ItemRow item={row.item} onCopy={onCopy} onMenu={onMenu} onSendCode={onSendCode} turn={turn} place={place} />}
+          {row.type === "folded" ? <FoldedRow folded={row.folded} /> : <ItemRow item={row.item} onCopy={onCopy} onMenu={onMenu} onSendCode={onSendCode} turn={turn} place={place} fold={fold} />}
         </Fragment>
       ))}
       {live === null ? null : <LiveRow text={live} onCopy={onCopy} onSendCode={onSendCode} />}
@@ -630,7 +716,8 @@ export function PendingBubble({
       {...(notSent ? { role: "button", title: "Puts it back in the box", onClick: putBack } : {})}
     >
       {attachmentsView(shown.attachments)}
-      {shown.text === "" ? null : <div className="bubble">{shown.text}</div>}
+      {/* It folds as a sent message does (the phone's pending bubble is its sent message's view). */}
+      {shown.text === "" ? null : <UserBubble id={message.id} text={shown.text} chat={message.key} />}
       {label === "" ? null : (
         <div className="pst">
           {label}
@@ -713,8 +800,11 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
     chatUpdates.attach(bridge);
     liveRows.attach(bridge);
     const follow = chatUpdates.follow(host.id, row.paneID);
+    // Its open timed from here (speed-watches.ts) until its live transcript is complete on screen.
+    openTimes.begin(draftKey(host.id, row.paneID), follow, row.kind);
     bridge.openChat(host.id, row.paneID, slot, follow);
     return () => {
+      openTimes.left(draftKey(host.id, row.paneID), follow);
       chatUpdates.unfollow(host.id, row.paneID, follow);
       liveRows.left(host.id, row.paneID);
     };
@@ -725,6 +815,9 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
   useEffect(() => () => forgetBlobPictures(host.id, slot), [host.id, slot]);
   // What Chat held for this pane is no baseline for sends made once it stopped following it.
   useEffect(() => () => pendingMessages.unfollow(key), [key]);
+  // Your messages opened here fold again once this Chat goes (kept while it shows, never saved).
+  const foldChat = bubbleFolds.chatKey(host.id, row.paneID);
+  useEffect(() => () => bubbleFolds.forget(foldChat), [foldChat]);
 
   const mine = useSyncExternalStore(chatUpdates.subscribe, () => chatUpdates.forPane(host.id, row.paneID));
   // An agent whose kind Chat doesn't read (kinds.ts) has no transcript here; its one plain line shows instead.
@@ -851,16 +944,16 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
   // markdown parsed again on the main thread while the chat scrolls).
   // The last turn's kept apart, as the live row (its last row) changes it.
   const earlierTurnRows = useMemo(
-    () => timeline.turns.slice(0, -1).map((turn) => <Turn key={turn.id} turn={turn} onCopy={rowCopy} onMenu={rowMenu} onSendCode={rowSendCode} place={picturePlace} />),
-    [timeline.turns, rowCopy, rowMenu, rowSendCode, picturePlace],
+    () => timeline.turns.slice(0, -1).map((turn) => <Turn key={turn.id} turn={turn} onCopy={rowCopy} onMenu={rowMenu} onSendCode={rowSendCode} place={picturePlace} fold={foldChat} />),
+    [timeline.turns, rowCopy, rowMenu, rowSendCode, picturePlace, foldChat],
   );
   const finalTurn = timeline.turns.at(-1);
   const finalTurnRow = useMemo(
     () =>
       finalTurn === undefined ? null : (
-        <Turn key={finalTurn.id} turn={finalTurn} onCopy={rowCopy} onMenu={rowMenu} onSendCode={rowSendCode} live={liveText} place={picturePlace} />
+        <Turn key={finalTurn.id} turn={finalTurn} onCopy={rowCopy} onMenu={rowMenu} onSendCode={rowSendCode} live={liveText} place={picturePlace} fold={foldChat} />
       ),
-    [finalTurn, liveText, rowCopy, rowMenu, rowSendCode, picturePlace],
+    [finalTurn, liveText, rowCopy, rowMenu, rowSendCode, picturePlace, foldChat],
   );
   const plainTurnRows = useMemo(() => (finalTurnRow === null ? earlierTurnRows : [...earlierTurnRows, finalTurnRow]), [earlierTurnRows, finalTurnRow]);
   // A "Not sent" bubble stands at its place in time,
@@ -1069,6 +1162,21 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
   useLayoutEffect(() => {
     if (following.current) pinToBottom();
   }, [bottomInset, pinToBottom]);
+
+  // The bubbles that showed or changed in this render measure their folds together, before the Chat paints. While
+  // this Chat's open is timed, or a send of yours, the commit's rows and bubbles are noted as drawn (speed-watches.ts:
+  // a clock read around the batch that runs anyway, nothing more read or rendered).
+  useLayoutEffect(() => {
+    const opening = openTimes.waiting(key);
+    if (!opening && !sendTimes.busy) {
+      foldMeasure.flush();
+      return;
+    }
+    const from = opening ? performance.now() : 0;
+    const reads = foldMeasure.flush();
+    if (opening) openTimes.drawn(key, mine, reads, performance.now() - from);
+    if (sendTimes.busy) sendTimes.drawn(key, pending, working);
+  });
 
   // Pictures and code blocks change height after they render: stay at the bottom while following.
   useEffect(() => {

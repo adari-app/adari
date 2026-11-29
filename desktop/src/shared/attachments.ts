@@ -101,6 +101,37 @@ export function uploadKind(name: string, mimeType: string): UploadKind {
   }
 }
 
+/**
+ * A plain text paste of this many UTF-8 bytes or more goes in as a file (a chip, sent as a picked text file
+ * is), not into the box; Paste and Match Style keeps it text. The phone and the iPad keep today's paste.
+ */
+export const longPasteBytes = 32_768;
+/** The file a long paste becomes: "pasted-text.txt", the next in the same message "pasted-text-2.txt". */
+export const pastedTextStem = "pasted-text";
+export const pastedTextExtension = "txt";
+
+/** Whether `text` is a long paste: `longPasteBytes` or more in UTF-8. */
+export function isLongPaste(text: string): boolean {
+  // Each UTF-16 unit is at least one byte and at most three: most pastes are decided by their length alone.
+  if (text.length >= longPasteBytes) return true;
+  if (text.length * 3 < longPasteBytes) return false;
+  return new TextEncoder().encode(text).byteLength >= longPasteBytes;
+}
+
+/** The name of a long paste's file: the first of "pasted-text.txt", "pasted-text-2.txt", … the message has not taken. */
+export function pastedTextName(taken: readonly string[]): string {
+  const used = new Set(taken);
+  for (let n = 1; ; n += 1) {
+    const name = n === 1 ? `${pastedTextStem}.${pastedTextExtension}` : `${pastedTextStem}-${n}.${pastedTextExtension}`;
+    if (!used.has(name)) return name;
+  }
+}
+
+/** The note under the box once a long paste became a file: what happened, and how to have the text in the box. */
+export function longPasteText(name: string, matchStyleKeys: string): string {
+  return `Pasted as ${name}: a paste of ${longPasteBytes / 1_024} KB or more goes as a file. To have the text in the box, remove it and paste with ${matchStyleKeys} (Paste and Match Style).`;
+}
+
 /** The file picker's kinds (the + button's `accept`). */
 export const pickerAccept = "image/*,.pdf,.txt,.text,.log,.md,.markdown,.json,.csv,.zip";
 

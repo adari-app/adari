@@ -49,6 +49,8 @@
 .nc-cmd { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--bg-code); color: var(--ink); font-family: var(--mono); font-size: 12.5px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Claude's description over its command, and the command's first rows with "N more" under them. */
 .nc-desc { color: var(--ink-2); font-size: 13px; line-height: 19px; }
+/* The rows under a question (Claude's "Switch model?"), a line each. */
+.nc-explain { color: var(--ink-2); font-size: 13px; line-height: 19px; white-space: pre-line; }
 .nc-run { display: flex; flex-direction: column; gap: 4px; }
 .nc-more { color: var(--ink-3); font-size: 12px; padding-left: 12px; }
 /* Chat's running call over a frame read without its header, set apart under its label. */

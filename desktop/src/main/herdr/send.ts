@@ -29,7 +29,8 @@ import {
   RequestTimedOutError,
   RequestTooLargeError,
 } from "./errors";
-import { agentKind, runsAgent, agentSession, isCompactCommand, notAtPromptText, paneChangedTexts, runChangedText, type SendBinding } from "../../shared/send-binding";
+import { agentKind, runsAgent, agentSession, isCompactCommand, notAtPromptText, paneChangedTexts, runChangedText, screenNotReadyText, type SendBinding } from "../../shared/send-binding";
+import { matchPrompt, showsInputPrompt } from "../../shared/prompt/matcher";
 import { APIError, type AgentInfo, type TopologyPaneInfo } from "./wire";
 import { isSlashCommand } from "../../shared/slash-command";
 import { catalogAgentNames } from "../../shared/model-catalog";
@@ -52,8 +53,10 @@ import {
   type TakeBackTurn,
 } from "./claude-box";
 import { agyBoxEmpty, agyInputClear, agySendReadMs } from "../../shared/agy-input";
-import { agyAskingPane } from "../../shared/prompt/view";
+import { agySurvey } from "../../shared/prompt/matcher";
+import { agyAskingPane, answerTexts } from "../../shared/prompt/view";
 import { claudeBoxTexts, imagePaths, sendProofBoundMs } from "../../shared/claude-screen";
+import { shellCommand } from "../../shared/chat/pending";
 import { startScreenKinds, startScreenNotSent, startScreenWhy } from "../../shared/prompt/start-screen";
 import type { StartScreenGuard } from "../start-screens";
 import {
@@ -318,6 +321,12 @@ export interface SendSite {
    * pane Herdr says is idle or done. Absent: no read here, so nothing is written to such a pane.
    */
   agyScreen?(): Promise<string | null>;
+  /**
+   * The pane's screen read now as `kind`'s question card reads it, through the pane's read gate; null when the read
+   * failed or crossed a reconnect. Asked only for a held pick to Claude Code or Codex (SendBinding.readsScreen), the
+   * last thing awaited before its text. Absent: no read, so no such pick is typed.
+   */
+  pickScreen?(kind: string): Promise<string | null>;
 }
 
 /** What a Send to a Claude pane needs of its box. */
@@ -325,8 +334,11 @@ export interface SendBox {
   readonly site: ClaudeBoxSite;
   /** The messages Chat sent lately to `run` in the pane (its own text in Claude's box). */
   own(run: BoxRun | null): readonly string[];
-  /** A message went by agent.prompt to `run` (null: not known). */
-  sent(text: string, run: BoxRun | null): void;
+  /**
+   * A message went by agent.prompt to `run` (null: not known). `shell`: a `!` line to Claude Code (pending.ts
+   * `shellCommand`), which Claude Code runs at once: never one of our texts in its box (no Esc or Send claims it).
+   */
+  sent(text: string, run: BoxRun | null, shell?: boolean): void;
   /** The pane's box marks so far (BoxChecks.marks: Stop, Esc, a pick, a failed send, Terminal input); absent: not counted here. */
   marks?(): number;
   /** The machine's entry still holds this Send's writer; absent: not checked here. */
@@ -353,6 +365,12 @@ export interface SendBox {
   record?(session: string | null): QueueRecord | undefined;
   /** Our sends to `run` still in Claude's box with no other copy (SentTexts.stuck); absent: none kept here. */
   stuck?(run: BoxRun | null): readonly string[];
+  /**
+   * The texts of the page's bubbles for the pane the transcript has not settled, as the page sent them with this
+   * Send (its own bubble not among them); absent: none. Only for these may Claude Code's placeholder for pasted text
+   * stand in the box (claude-box.ts beforeSend).
+   */
+  readonly unsettled?: readonly string[];
   /** The picture check saw `text` still in Claude's box after its corrective Return (SentTexts.markStuck). */
   markStuck?(text: string): void;
   /** A read showed Claude's box without `text`: it is not stuck there any more (SentTexts.unstuck). */
@@ -685,6 +703,7 @@ async function sendBoundNow(
       // Our earlier message still in the box with no other copy, whole or a start of it: never typed after, never
       // cleared (the same words replace it); a read without it drops its mark.
       { texts: box.stuck?.(bound.run) ?? [], sending: text, gone: (left) => box.unstuck?.(left) },
+      box.unsettled ?? [],
     );
     if (allowed.type === "refused") throw new Error(intoDialog ? promptRefusal(new APIError("agent_blocked", "agent is blocked")) : allowed.note);
     // Only a read that lets the send go retires the check; a refusal (thrown above) or a box
@@ -748,10 +767,30 @@ async function sendBoundNow(
   const agyPane = site.pane();
   if (expected.isAgent && agyPane !== null && agyAskingPane(agyPane, site.agent())) {
     const seen = await agyRead(site);
-    if (seen === null || !agyInputClear(seen)) throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
+    if (seen === null || !agyInputClear(seen)) {
+      if (seen !== null && agySurvey(seen, paneID) !== null) throw new Error(answerTexts.surveyFeedback);
+      throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
+    }
     // A typed command (a model pick) goes only into the box this last read shows empty and idle: a draft that came
     // since the pick's own read is never written into (an ordinary Send keeps its own treatment of drafts).
     if (command !== undefined && !agyBoxEmpty(seen)) throw new Error(agyPickDraftText);
+    plan = checkNow();
+  }
+  // A held pick to Claude Code or Codex: Herdr may say the agent is at its prompt while a question shows (Claude
+  // Code's "Switch model?" among them), whose Return the pick's would be. One read of its screen now, the last thing
+  // awaited before the text; it goes only when no reader knows a question there and the agent's input box is empty
+  // at the bottom. Anything else (or a failed read) writes nothing: the page holds it until the pane's status changes.
+  const screenKind = expected.kind?.toLowerCase() ?? null;
+  if (expected.readsScreen === true && expected.atPromptOnly === true && plan.kind === "typed" && (screenKind === "claude" || screenKind === "codex")) {
+    // Not at its prompt by the snapshot (and no Compact Claude would queue): refused as before, with no read.
+    const queues = expected.queuesWhileWorking === true && isCompactCommand(plan.text) && claudeQueues(site.pane(), site.agent());
+    if (!atPrompt(site.pane(), site.agent()) && !queues) throw new Error(notAtPromptText);
+    const seen = site.pickScreen === undefined ? null : await site.pickScreen(screenKind).catch(() => null);
+    if (seen === null || !pickScreenClear(seen, paneID, screenKind)) {
+      // At its prompt by the snapshot after the read: the screen is the refusal (held until the status changes);
+      // working again by then: the status is (held for the next prompt, as before).
+      throw new Error(atPrompt(site.pane(), site.agent()) ? screenNotReadyText : notAtPromptText);
+    }
     plan = checkNow();
   }
   // The record's end, read after every wait of the staging and right before the write (nothing awaited after it):
@@ -766,6 +805,8 @@ async function sendBoundNow(
   if (plan.kind === "prompt" || !expected.isAgent) {
     // The run the message goes to, by the snapshot just checked (its own message for that run only).
     const sentRun = box === undefined ? null : boxRunOf(site);
+    // The agent's kind by the same snapshot: what the write goes as and what the record keeps, whatever comes after.
+    const sentKind = agentKind(site.agent(), site.pane());
     let pictures: { readonly bound: PromptBinding; readonly idleBefore: boolean } | null = null;
     // The latest read of the pane still shows no hook review (nothing awaited before the write).
     if (screen !== null && !screen.guard.clear()) throw new Error(screenRefusal(screen));
@@ -776,12 +817,12 @@ async function sendBoundNow(
       if (pictured && plan.kind === "prompt" && box !== undefined) {
         pictures = { bound: promptBinding(site, expected, box, paneID), idleBefore: idleByStatus(site) };
       }
-      await deliver(site.writer, paneID, plan, agentKind(site.agent(), site.pane()));
+      await deliver(site.writer, paneID, plan, sentKind);
     } catch (error) {
       box?.failed?.();
       throw error;
     }
-    if (plan.kind === "prompt") box?.sent(plan.text, sentRun);
+    if (plan.kind === "prompt") box?.sent(plan.text, sentRun, shellCommand(plan.text, sentKind) !== null);
     if (pictures === null || box === undefined) return;
     // The keys and their Return went with no transport error: the message is not the composer's any more.
     site.typed?.();
@@ -1036,6 +1077,14 @@ async function watchRecord(site: ClaudeBoxSite, watch: RecordWatch, by: number):
     if (await watch.proof()) return "taken";
   }
   return "unknown";
+}
+
+/**
+ * A held pick's screen (SendBinding.readsScreen) lets its text go: no question any reader knows on it for `kind`
+ * (matchPrompt, "Switch model?" included), and `kind`'s own input box empty at its bottom (showsInputPrompt).
+ */
+export function pickScreenClear(screen: string, paneID: string, kind: string): boolean {
+  return matchPrompt(screen, paneID, kind).type !== "matched" && showsInputPrompt(screen, kind);
 }
 
 /** A typed model pick on an Antigravity pane whose last read before the write shows text in its box. */

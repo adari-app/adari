@@ -147,6 +147,10 @@ describe("gemini family: the locate commands, run against a fake HOME", () => {
     write(file, 1_000);
     expect(located(makeSessionRef("antigravity", { kind: "id", id: agyID })!, home)).toEqual([file, file]);
     expect(located(makeSessionRef("antigravity", { kind: "id", id: qwenID })!, home)).toEqual([null, null]);
+    // Its full transcript beside it is followed instead, in both shells.
+    const full = path.join(path.dirname(file), "transcript_full.jsonl");
+    write(full, 500);
+    expect(located(makeSessionRef("antigravity", { kind: "id", id: agyID })!, home)).toEqual([full, full]);
   });
 
   it("accepts only each format's own paths", () => {

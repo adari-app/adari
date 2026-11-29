@@ -1,7 +1,7 @@
 // The Mac app updates itself the T3 Code way
 // (src/main/updates.ts). On only in a signed, packaged Mac build: unsigned
 // packages, development runs, the demo and the captures never load
-// electron-updater. The first check 15 s after opening, then every 4 minutes,
+// electron-updater. The first check 15 s after opening, then every 30 minutes,
 // while "Check for updates automatically" is on; a failed automatic check is
 // a log line only, Check for Updates… says what happened; nothing downloads or
 // installs without the user's click, and Restart asks first. The feed is the github
@@ -295,7 +295,7 @@ describe("when it checks (a fake clock)", () => {
     vi.useFakeTimers();
   });
 
-  it("the first check at 15 s, then every 4 minutes", async () => {
+  it("the first check at 15 s, then every 30 minutes", async () => {
     const h = harness();
     h.controller.start();
     await vi.advanceTimersByTimeAsync(14_999);
@@ -310,7 +310,7 @@ describe("when it checks (a fake clock)", () => {
     expect(h.updater.checks).toBe(3);
     await vi.advanceTimersByTimeAsync(2 * checkIntervalMs);
     expect(h.updater.checks).toBe(5);
-    expect([firstCheckDelayMs, checkIntervalMs]).toEqual([15_000, 240_000]);
+    expect([firstCheckDelayMs, checkIntervalMs]).toEqual([15_000, 1_800_000]);
     h.controller.stop();
     await vi.advanceTimersByTimeAsync(10 * checkIntervalMs);
     expect(h.updater.checks).toBe(5);

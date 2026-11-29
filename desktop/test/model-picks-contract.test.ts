@@ -8,6 +8,7 @@ import { sendBound, type SendSite } from "../src/main/herdr/send";
 import type { SendBinding } from "../src/shared/send-binding";
 import type { AgentInfo, TopologyPaneInfo } from "../src/main/herdr/wire";
 import { mainPickBinding, namedPick, pickLine } from "./support/model-pick-line";
+import { pickScreenOf } from "./support/pick-screens";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -58,6 +59,9 @@ function site() {
     pane: () => state.pane,
     agent: () => state.agent,
     run: () => state.run,
+    // A held pick's read right before its text: the screen as the agent's status draws it.
+    pickScreen: async (kind: string) =>
+      pickScreenOf(kind, (state.agent?.agentStatus ?? "idle") as "idle" | "done" | "working" | "blocked", state.agent?.inputPending === true),
     writer,
   };
   return { state, endpoint: endpoint as typeof endpoint & SendSite };

@@ -7,6 +7,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 
 import {
   IPC,
+  type AgyCompactOverrideChange,
   type AppCommand,
   type ChatLiveEvent,
   type ChatUpdateEvent,
@@ -38,6 +39,20 @@ function subscribe<T>(channel: string, listener: (value: T) => void): () => void
   };
 }
 
+// Edit › Paste and Match Style on the Mac (main/paste-style.ts): the page's listeners mark the focused box, then
+// main is answered, so the paste it does then always finds the mark. Answered with no listener too: the paste goes.
+const pasteStyleListeners = new Set<() => void>();
+ipcRenderer.on(IPC.pasteMatchStyle, (_event: IpcRendererEvent, token: unknown) => {
+  for (const listener of pasteStyleListeners) {
+    try {
+      listener();
+    } catch {
+      // A listener that failed marks nothing; the paste still goes, as an ordinary one.
+    }
+  }
+  ipcRenderer.send(IPC.pasteMatchStyleMarked, token);
+});
+
 const bridge: HerdrDesktopBridge = {
   appInfo: () => ipcRenderer.invoke(IPC.appInfo),
   listHosts: () => ipcRenderer.invoke(IPC.hostsList),
@@ -58,14 +73,14 @@ const bridge: HerdrDesktopBridge = {
   terminalParsed: (sessionId, bytes) => ipcRenderer.send(IPC.terminalParsed, sessionId, bytes),
   onTerminalData: (listener) => subscribe<TerminalDataEvent>(IPC.terminalData, listener),
   onTerminalExit: (listener) => subscribe<TerminalExitEvent>(IPC.terminalExit, listener),
-  sendToPane: (hostId, paneId, text, binding) => ipcRenderer.invoke(IPC.paneSend, hostId, paneId, text, binding),
+  sendToPane: (hostId, paneId, text, binding, unsettled) => ipcRenderer.invoke(IPC.paneSend, hostId, paneId, text, binding, unsettled),
   sendCheck: (checkId) => ipcRenderer.invoke(IPC.paneSendCheck, checkId),
   sendCheckEnd: (checkId) => ipcRenderer.invoke(IPC.paneSendCheckEnd, checkId),
   unprovedRelease: (id) => ipcRenderer.invoke(IPC.unprovedRelease, id),
   unprovedHistory: (id, anchor) => ipcRenderer.invoke(IPC.unprovedHistory, id, anchor),
   stopAgent: (hostId, paneId, binding) => ipcRenderer.invoke(IPC.paneStop, hostId, paneId, binding),
   stopIfWorking: (hostId, paneId, binding) => ipcRenderer.invoke(IPC.paneStopIfWorking, hostId, paneId, binding),
-  afterStop: (hostId, paneId, binding) => ipcRenderer.invoke(IPC.paneAfterStop, hostId, paneId, binding),
+  afterStop: (hostId, paneId, binding, unsettled) => ipcRenderer.invoke(IPC.paneAfterStop, hostId, paneId, binding, unsettled),
   onEscScreen: (listener) => subscribe<EscScreenEvent>(IPC.paneEscScreen, listener),
   paneQueued: (hostId, paneId) => ipcRenderer.invoke(IPC.paneQueued, hostId, paneId),
   takeBackQueued: (hostId, paneId, binding, texts) => ipcRenderer.invoke(IPC.paneTakeBack, hostId, paneId, binding, texts),
@@ -85,6 +100,7 @@ const bridge: HerdrDesktopBridge = {
   closeChat: (slot) => ipcRenderer.send(IPC.chatClose, slot),
   loadEarlierChat: (slot) => ipcRenderer.invoke(IPC.chatEarlier, slot),
   setChatFollowing: (following, slot) => ipcRenderer.send(IPC.chatFollow, following, slot),
+  setChatCovered: (covered) => ipcRenderer.send(IPC.chatCovered, covered),
   onChatUpdate: (listener) => subscribe<ChatUpdateEvent>(IPC.chatUpdate, listener),
   onChatLive: (listener) => subscribe<ChatLiveEvent>(IPC.chatLive, listener),
   onCursorFooter: (listener) => subscribe<CursorFooterEvent>(IPC.cursorFooter, listener),
@@ -108,6 +124,7 @@ const bridge: HerdrDesktopBridge = {
   startCommands: (hostId) => ipcRenderer.invoke(IPC.startCommands, hostId),
   saveStartCommand: (hostId, kind, command) => ipcRenderer.invoke(IPC.startCommandSave, hostId, kind, command),
   saveUpdateCommand: (hostId, kind, command) => ipcRenderer.invoke(IPC.updateCommandSave, hostId, kind, command),
+  writeSharedSidebar: (hostId, place, arrangement, intent) => ipcRenderer.invoke(IPC.sidebarSharedWrite, hostId, place, arrangement, intent),
   runAgentUpdate: (hostId, request) => ipcRenderer.invoke(IPC.agentUpdateRun, hostId, request),
   newAgent: (hostId, request, startId) =>
     startId === undefined ? ipcRenderer.invoke(IPC.newAgent, hostId, request) : ipcRenderer.invoke(IPC.newAgent, hostId, request, startId),
@@ -115,7 +132,11 @@ const bridge: HerdrDesktopBridge = {
   newAgentShown: (startId, paneId) => ipcRenderer.invoke(IPC.newAgentShown, startId, paneId),
   // An agent's model list on a machine, and each change of one.
   modelCatalog: (hostId, agent) => ipcRenderer.invoke(IPC.modelCatalog, hostId, agent),
+  refreshModelCatalog: (hostId, agent) => ipcRenderer.invoke(IPC.modelCatalogRefresh, hostId, agent),
   onModelCatalog: (listener) => subscribe<ModelCatalogChange>(IPC.modelCatalogChanged, listener),
+  // Antigravity CLI's shell compaction override for a machine, and each change of it.
+  agyCompactOverride: (hostId, cardOpened) => ipcRenderer.invoke(IPC.agyCompactOverride, hostId, cardOpened === true),
+  onAgyCompactOverride: (listener) => subscribe<AgyCompactOverrideChange>(IPC.agyCompactOverrideChanged, listener),
   modelPick: (hostId, paneId, pick, binding) => ipcRenderer.invoke(IPC.modelPick, hostId, paneId, pick, binding),
   newWorkspace: (hostId, request) => ipcRenderer.invoke(IPC.newWorkspace, hostId, request),
   browseFolder: (hostId, directory) => ipcRenderer.invoke(IPC.folderBrowse, hostId, directory),
@@ -131,6 +152,12 @@ const bridge: HerdrDesktopBridge = {
   renameWorkspace: (hostId, request) => ipcRenderer.invoke(IPC.renameWorkspace, hostId, request),
   onAppCommand: (listener) => subscribe<AppCommand>(IPC.appCommand, listener),
   onViewCommand: (listener) => subscribe<ViewCommand>(IPC.viewCommand, listener),
+  onPasteMatchStyle: (listener) => {
+    pasteStyleListeners.add(listener);
+    return () => {
+      pasteStyleListeners.delete(listener);
+    };
+  },
   appCommandDone: (id) => ipcRenderer.send(IPC.appCommandDone, id),
   awayState: () => ipcRenderer.invoke(IPC.awayState),
   onAwayUpdate: (listener) => subscribe<AwayViewState>(IPC.awayUpdate, listener),
@@ -154,6 +181,8 @@ const bridge: HerdrDesktopBridge = {
   openLink: (url) => ipcRenderer.send(IPC.openLink, url),
   // About's Report a problem and Send feedback: which one only; main builds and checks the address.
   openFeedback: (kind) => ipcRenderer.send(IPC.openFeedback, kind),
+  speedRecord: (record) => ipcRenderer.send(IPC.speedRecord, record),
+  copySpeedTimings: () => ipcRenderer.invoke(IPC.copySpeedTimings),
   // The app's own updates.
   updateState: () => ipcRenderer.invoke(IPC.updateState),
   onUpdateState: (listener) => subscribe<UpdateView>(IPC.updateChanged, listener),

@@ -35,6 +35,7 @@ export function boxAnswer(input: {
     match,
     tell,
     refusal(text: string, chips: number): string | null {
+      if (match?.kind === "agySurvey") return answerTexts.surveyFeedback;
       if (match === null || tell === null) return answerTexts.waiting(name);
       if (input.busy) return `${answerTexts.busy}. The text is kept.`;
       if (chips > 0) return `Not sent: pictures and files cannot go with “${tell.label}”. The text is kept.`;

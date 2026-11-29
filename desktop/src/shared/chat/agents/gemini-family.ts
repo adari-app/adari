@@ -15,7 +15,7 @@
 //
 // So a Gemini pane follows its folder only (the Grok and Cursor folder rules, locator.ts folderFormats); a Qwen
 // pane Herdr's id, else its folder by the same rules; an Antigravity pane Herdr's id only (its transcripts
-// name no folder Chat could check).
+// name no folder Chat could check), the conversation's full transcript when there is one (antigravityCommand).
 
 import type { TranscriptLineResult } from "../claude-parser";
 import type { TranscriptSessionRef } from "../locator";
@@ -122,12 +122,12 @@ export const isUUID = (value: string): boolean => /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4
 /** Qwen Code's project folder name for a working folder: every character but A–Z, a–z, 0–9 becomes `-` (utils/paths.ts:388-392). */
 export const qwenProjectName = (folder: string): string => folder.replace(/[^A-Za-z0-9]/g, "-");
 
-/** The newest regular file among `globs`' matches (skipping `skip`, a `case` pattern list), printed; always exits 0. */
 /** The one regular file the globs match, or nothing. */
 function onlyCommand(globs: readonly string[]): string {
   return "/bin/sh -c " + quote("set --; for f in " + globs.join(" ") + '; do [ -f "$f" ] && set -- "$@" "$f"; done; ' + onlyOneFile);
 }
 
+/** The newest regular file among `globs`' matches (skipping `skip`, a `case` pattern list), printed; always exits 0. */
 function newestCommand(globs: readonly string[], skip = ""): string {
   const script =
     "set --; for f in " +
@@ -162,9 +162,48 @@ function geminiFolderCommand(folder: string): string {
   return "/bin/sh -c " + quote(script);
 }
 
-/** Antigravity CLI's runtime data, `~/.gemini/antigravity-cli` (Herdr src/integration/env.rs:204-208). */
-const antigravityTranscript = (id: string): string =>
-  [home, quote(".gemini"), quote("antigravity-cli"), quote("brain"), quote(id), quote(".system_generated"), quote("logs"), quote("transcript.jsonl")].join("/");
+/**
+ * The two files Antigravity CLI writes per conversation, side by side in `<home>/.gemini/antigravity-cli/brain/<id>/
+ * .system_generated/logs/` (Herdr src/integration/env.rs:204-208 for the folder), the one Chat follows first: the
+ * full transcript holds every text whole; the short one holds the same lines with each string over about 4 KB cut to
+ * its first and last 2,048 characters around a `<truncated N bytes>` line (1.5.18 and 1.5.20 write both, together).
+ */
+export const antigravityTranscriptNames = ["transcript_full.jsonl", "transcript.jsonl"] as const;
+
+/** The folder parts below the home folder that hold a conversation's transcripts. */
+const antigravityLogParts = (id: string): readonly string[] => [".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs"];
+
+/**
+ * The conversation a path is the transcript of: its id is the folder's, read from the path, whichever of the two
+ * names the file has; null for any other path.
+ */
+export function antigravityConversationID(file: string): string | null {
+  if (!file.startsWith("/") || new TextEncoder().encode(file).length > maxPathBytes || hasControl(file)) return null;
+  const parts = file.split("/").filter((part) => part.length > 0);
+  const name = parts.at(-1) ?? "";
+  if (!(antigravityTranscriptNames as readonly string[]).includes(name) || parts.length < 7) return null;
+  const id = parts[parts.length - 4]!;
+  if (!isUUID(id)) return null;
+  const folder = antigravityLogParts(id);
+  return folder.every((part, index) => parts[parts.length - 1 - folder.length + index] === part) ? id : null;
+}
+
+/**
+ * The conversation's full transcript when it is a regular file that holds something, else its short one when it
+ * is a regular file, else an empty full one, else nothing: tests on the two built paths only, in the one command
+ * (HerdrKit's TranscriptLocator builds the same text), so the choice is made where the file is located and a
+ * follow keeps it. An empty full file never hides a short one with lines.
+ */
+function antigravityCommand(id: string): string {
+  const folder = [home, ...antigravityLogParts(id).map(quote)].join("/");
+  const [full, short] = antigravityTranscriptNames.map((name) => folder + "/" + quote(name));
+  const script =
+    `f=${full}; s=${short}; ` +
+    `if [ -f "$f" ] && [ -s "$f" ]; then printf '%s\\n' "$f"; ` +
+    `elif [ -f "$s" ]; then printf '%s\\n' "$s"; ` +
+    `elif [ -f "$f" ]; then printf '%s\\n' "$f"; fi; exit 0`;
+  return "/bin/sh -c " + quote(script);
+}
 
 /** The one `/bin/sh` command that prints the transcript `ref` names, or null when there is none to run. */
 export function geminiFamilyLocateCommand(ref: TranscriptSessionRef): string | null {
@@ -188,7 +227,7 @@ export function geminiFamilyLocateCommand(ref: TranscriptSessionRef): string | n
       return newestCommand([projects + "/" + quote(qwenProjectName(folder)) + "/" + quote("chats") + "/*" + quote(".jsonl")], skip);
     }
     case "antigravity":
-      return lookup.kind === "id" && isUUID(lookup.id) ? newestCommand([antigravityTranscript(lookup.id)]) : null;
+      return lookup.kind === "id" && isUUID(lookup.id) ? antigravityCommand(lookup.id) : null;
     default:
       return null;
   }
@@ -218,17 +257,8 @@ export function geminiFamilyParseLocateOutput(output: string, ref: TranscriptSes
       return folder !== null && at(3) === qwenProjectName(folder) && !(lookup.exclude ?? []).includes(id) ? line : null;
     }
     case "antigravity":
-      // `<home>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`
-      return lookup.kind === "id" &&
-        at(1) === "transcript.jsonl" &&
-        at(2) === "logs" &&
-        at(3) === ".system_generated" &&
-        at(4) === lookup.id &&
-        at(5) === "brain" &&
-        at(6) === "antigravity-cli" &&
-        at(7) === ".gemini"
-        ? line
-        : null;
+      // `<home>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` or `transcript.jsonl`
+      return lookup.kind === "id" && antigravityConversationID(line) === lookup.id ? line : null;
     default:
       return null;
   }

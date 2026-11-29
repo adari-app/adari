@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 
-import type { HostKeyQuestion, HostNotRunning, HostView } from "../shared/ipc-contract";
+import type { HostKeyQuestion, HostNotRunning, HostView, SharedSidebarRead } from "../shared/ipc-contract";
 import type { HostIntegrations, IntegrationBinding } from "../shared/integrations";
 import type { HostStartScreens } from "../shared/prompt/start-screen";
 import { madePaneKeptMs } from "../shared/new-agent";
@@ -13,7 +13,8 @@ import { PaneLife } from "../shared/pane-life";
 import type { HerdrHostBackend } from "./herdr/backend";
 import { dottedKind, relayOffReason, type EventSubscription } from "./herdr/events";
 import { sidebarEventKinds, sidebarPaneEventKind } from "./herdr/pane-methods";
-import { AuthenticationFailedError, HerdrNotRunningHereError } from "./herdr/errors";
+import { AuthenticationFailedError, ConnectTimedOutError, HerdrNotRunningHereError, RequestTimedOutError } from "./herdr/errors";
+import { SpeedWatch, type ConnectOutcome, type SpeedRecord } from "../shared/speed-record";
 import { NewHostKeyError, hostKeyCheckCommand, keyTypeLabel } from "./herdr/host-key-pinning";
 import type { AgentInfo, SessionTopology, TopologyPaneInfo } from "./herdr/wire";
 
@@ -72,6 +73,8 @@ interface HostEntry {
   integrationsUnread: IntegrationBinding | null;
   /** Its panes showing a start screen (StartScreenService); null: none. */
   startScreens: HostStartScreens | null;
+  /** Its shared sidebar file as last read (SidebarSharedService); null: none. */
+  sharedSidebar: BoundSharedSidebarRead | null;
   /** This Mac's Herdr is not running (HerdrNotRunningHereError): a note, not an error. */
   notRunning: HostNotRunning | null;
   /**
@@ -88,6 +91,11 @@ interface HostEntry {
   /** A burst's 50 ms gather, and one more snapshot due after the one in flight (the latest wins). */
   burst: NodeJS.Timeout | null;
   again: boolean;
+  /**
+   * Its last connect record's outcome (null: none yet, or a deliberate Try again or trust-and-reconnect since): a
+   * failure after a failure makes no new record, so only the app's own repeated retries are quiet.
+   */
+  lastConnect: ConnectOutcome | null;
 }
 
 /** Events gathered this long give one snapshot. */
@@ -101,6 +109,16 @@ export const sendTrustMs = 10_000;
 export interface HostRegistryHooks {
   /** A snapshot landed (the launch cache keeps it; nothing is written here). */
   snapshot?(hostId: string, topology: SessionTopology): void;
+  /** Where each connection's timings go (speed-record.ts; main: logged and the last 20 kept); absent: none made. */
+  speed?: { record(record: SpeedRecord): void };
+  /** The connect timing's clock (a test's; absent: performance.now(), the transport's own clock). */
+  speedNow?: () => number;
+}
+
+/** A connect's outcome for a snapshot's failure: timed out, refused (anything else), or let go (the machine removed). */
+export function connectOutcomeOf(error: unknown): ConnectOutcome {
+  if (error instanceof RequestTimedOutError || error instanceof ConnectTimedOutError) return "timedOut";
+  return "refused";
 }
 
 /** The sidebar's kinds, dotted (an event in either spelling refreshes). */
@@ -115,6 +133,13 @@ export interface ConnectionIdentity {
 /** The epoch of the connection `backend` sends on now (null: none held); 0 for a backend without connections (the demo: one for its life). */
 function epochOf(backend: HerdrHostBackend): number | null {
   return backend.connectionEpoch === undefined ? 0 : backend.connectionEpoch();
+}
+
+/** A read of the shared sidebar file and the entry, connection and command connection it was read on. */
+export interface BoundSharedSidebarRead extends SharedSidebarRead {
+  readonly incarnation: number;
+  readonly connection: number;
+  readonly epoch: number | null;
 }
 
 /** The start a made pane belongs to: the machine's entry, connection and command connection it was bound to. */
@@ -183,6 +208,7 @@ export class HostRegistry {
       integrations: null as HostIntegrations | null,
       integrationsUnread: null as IntegrationBinding | null,
       startScreens: null as HostStartScreens | null,
+      sharedSidebar: null as BoundSharedSidebarRead | null,
       notRunning: null,
       cached,
       events: null,
@@ -191,6 +217,7 @@ export class HostRegistry {
       eventsPanes: "",
       burst: null,
       again: false,
+      lastConnect: null,
     };
   }
 
@@ -281,6 +308,7 @@ export class HostRegistry {
       ...(this.integrationsShown(entry) ? { integrations: entry.integrations! } : {}),
       ...(this.unreadShown(entry) ? { integrationsUnread: entry.integrationsUnread! } : {}),
       ...(this.startScreensShown(entry) ? { startScreens: entry.startScreens! } : {}),
+      ...this.sharedSidebarField(entry),
       ...(entry.notRunning === null ? {} : { notRunning: entry.notRunning }),
       ...madeField(this.madeOf(entry)),
     }));
@@ -333,6 +361,23 @@ export class HostRegistry {
     if (entry === undefined || (entry.startScreens === null && screens === null)) return;
     entry.startScreens = screens;
     this.changed();
+  }
+
+  /**
+   * The machine's shared sidebar file as read now (SidebarSharedService; null: none to show). Shown only while the
+   * machine answers on the entry, connection and command connection it was read on.
+   */
+  setSharedSidebar(hostId: string, read: BoundSharedSidebarRead | null): void {
+    const entry = this.entries.find((candidate) => candidate.descriptor.id === hostId);
+    if (entry === undefined || (entry.sharedSidebar === null && read === null)) return;
+    entry.sharedSidebar = read;
+    this.changed();
+  }
+
+  private sharedSidebarField(entry: HostEntry): { sharedSidebar?: SharedSidebarRead } {
+    const shown = entry.sharedSidebar;
+    if (shown === null || entry.state !== "connected" || shown.incarnation !== entry.incarnation || shown.connection !== entry.connection || shown.epoch !== entry.epoch) return {};
+    return { sharedSidebar: { read: shown.read, place: shown.place, arrangement: shown.arrangement } };
   }
 
   private startScreensShown(entry: HostEntry): boolean {
@@ -514,12 +559,22 @@ export class HostRegistry {
     self.asking = (async () => {
       entry.asked += 1;
       const number = entry.asked;
+      // A snapshot that opens the machine's command connection (none held, or the machine not connected yet) is a
+      // connect, timed at the points this path passes anyway (speed-record.ts); the outcome word set below.
+      const watch = this.connectWatch(entry);
+      let outcome: ConnectOutcome = "cancelled";
       try {
         const reply = entry.backend.snapshot();
         // The connection that request went on (a backend picks it, or opens one, when asked).
         const epoch = epochOf(entry.backend);
         const topology = await reply;
+        if (watch !== null) {
+          const up = entry.backend.connectedAt?.() ?? null;
+          if (up !== null && up >= watch.started) watch.add("ssh", up - watch.started);
+          watch.mark("list");
+        }
         if (number > entry.answered) {
+          outcome = "connected";
           entry.epoch = epoch;
           if (entry.state !== "connected" || entry.connection === 0) {
             this.connections += 1;
@@ -539,6 +594,7 @@ export class HostRegistry {
           entry.backend.observeSnapshot?.(topology);
         }
       } catch (error) {
+        outcome = connectOutcomeOf(error);
         if (number > entry.answered) {
           entry.state = "offline";
           // This Mac's Herdr not running is a note with its hint, not an error.
@@ -561,7 +617,9 @@ export class HostRegistry {
       if (this.entries.includes(entry)) {
         this.follow(entry);
         this.changed();
-      }
+        if (outcome === "connected") watch?.mark("sidebar");
+      } else outcome = "cancelled";
+      if (watch !== null) this.connectEnded(entry, watch, outcome);
       // Events that came while this one was out get one more, now (the latest wins).
       if (entry.again && this.entries.includes(entry)) {
         entry.again = false;
@@ -569,6 +627,29 @@ export class HostRegistry {
       }
     })();
     return self.asking;
+  }
+
+  /**
+   * A connect's timer when this snapshot opens the machine's command connection: none held (a reconnect after sleep
+   * or after the window came back, which drops it), or the machine not connected yet (the app's start, Try again, an
+   * edit). Null otherwise, or with nowhere to keep it.
+   */
+  private connectWatch(entry: HostEntry): SpeedWatch<"connect"> | null {
+    const speed = this.hooks.speed;
+    if (speed === undefined) return null;
+    if (epochOf(entry.backend) !== null && entry.state === "connected" && entry.connection !== 0) return null;
+    return new SpeedWatch("connect", entry.descriptor.kind, this.hooks.speedNow ?? (() => performance.now()), (record) => speed.record(record));
+  }
+
+  /**
+   * The connect's record, except a failure right after a failure of the app's own retrying (a machine out of reach
+   * polled again says nothing new); your Try again clears the last outcome first, so it always has its record.
+   */
+  private connectEnded(entry: HostEntry, watch: SpeedWatch<"connect">, outcome: ConnectOutcome): void {
+    const failed = outcome === "refused" || outcome === "timedOut";
+    const again = failed && (entry.lastConnect === "refused" || entry.lastConnect === "timedOut");
+    if (outcome !== "cancelled") entry.lastConnect = outcome;
+    if (!again) watch.finish(outcome);
   }
 
   // MARK: the sidebar by events
@@ -668,6 +749,8 @@ export class HostRegistry {
     if (entry === undefined) return Promise.resolve();
     entry.authRefused = false;
     entry.hostKeyDeclined = false;
+    // Your Try again is timed whatever came before it.
+    entry.lastConnect = null;
     return this.refresh(id);
   }
 
@@ -697,6 +780,8 @@ export class HostRegistry {
       return;
     }
     entry.error = null;
+    // Your trust-and-reconnect is timed whatever came before it.
+    entry.lastConnect = null;
     this.changed();
     await this.refresh(id);
   }

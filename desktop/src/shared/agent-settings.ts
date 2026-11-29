@@ -83,6 +83,15 @@ export interface PaneSettings extends AgentSettings {
 
 export const emptySettings: AgentSettings = { model: null, modelLabel: null, effort: null };
 
+/**
+ * Where the newest line the values were read from starts (a byte offset), -1 when none named a value. Every
+ * compaction line read so far is at or before it (a compaction moves `compactedAt`), and a line written later starts
+ * after it, so a compaction past it was written after these values were read: Compact's mark when its command goes.
+ */
+export function readMark(settings: AgentSettings): number {
+  return Math.max(-1, settings.compactedAt ?? -1, settings.compactFailedAt ?? -1, settings.usedAt ?? -1, settings.modeAt ?? -1);
+}
+
 export type ChipAgent = "claude" | "codex";
 /** The chips' picks, and the context card's Compact. */
 /** "mode", the Permissions chip (its picks go to main's modePick, never as a command line here). */
@@ -373,7 +382,7 @@ export class AgentSettingsReader {
     if (this.format === "grok" || this.format === "cursor") return false;
     if (isPiFormat(this.format)) return false; // Pi's and omp's chips are not built yet.
     if (isOpenCodeFormat(this.format)) return false; // OpenCode's and Kilo's chips are not built yet.
-    if (isGeminiFamilyFormat(this.format)) return false;
+    if (isGeminiFamilyFormat(this.format) && this.format !== "antigravity") return false;
     if (this.format === "copilot" || this.format === "droid") return false; // No chips read from their lines yet
     if (this.format === "kimi") return false;
     // Maki's lines name no chip values Chat reads.
@@ -383,6 +392,8 @@ export class AgentSettingsReader {
     if (this.format === "claude") {
       // An assistant line naming its effort and no model is read too.
       if (!text.includes('"model"') && !text.includes('"effort"') && !text.includes(stdoutOpen) && !text.includes("ompact")) return false;
+    } else if (this.format === "antigravity") {
+      if (!text.includes("PLANNER_RESPONSE") && !text.includes("CHECKPOINT")) return false;
     } else if (!text.includes("turn_context") && !text.includes("token_count") && !text.includes("compacted")) {
       return false;
     }
@@ -393,7 +404,9 @@ export class AgentSettingsReader {
       return false;
     }
     if (object === null) return false;
-    return this.format === "claude" ? this.claude(object, offset) : this.codex(object, offset);
+    if (this.format === "claude") return this.claude(object, offset);
+    if (this.format === "antigravity") return this.antigravity(object, offset);
+    return this.codex(object, offset);
   }
 
   private setModel(model: string | null, label: string, offset: number): boolean {
@@ -499,6 +512,39 @@ export class AgentSettingsReader {
     changed = this.setEffort(typeof effort === "string" && levelPattern.test(effort) ? effort : null, offset) || changed;
     // The turn's approval policy, reviewer and sandbox, as Codex's presets.
     changed = this.setMode(codexModeOfTurn(payload), offset) || changed;
+    return changed;
+  }
+
+  /**
+   * Antigravity CLI's transcript (read live on 1.5.18; transcript_full.jsonl and transcript.jsonl carry the same steps
+   * and token fields):
+   * - `PLANNER_RESPONSE` with `status: "DONE"`: context used is `input_tokens + cache_read_tokens` (when at least one
+   *   token field is present as a finite non-negative number), and `model` is the step's model id.
+   * - `CHECKPOINT` with `status: "DONE"` (and `source: "SYSTEM"`, or no source): marks a compaction and clears `used`
+   *   until a newer planner step arrives (its own token fields are the compaction call's, never context used).
+   */
+  private antigravity(object: Record<string, unknown>, offset: number): boolean {
+    if (object["status"] !== "DONE") return false;
+    const type = object["type"];
+    if (type === "CHECKPOINT") {
+      const source = object["source"];
+      if (source !== undefined && source !== "SYSTEM") return false;
+      return this.setCompacted(offset);
+    }
+    if (type !== "PLANNER_RESPONSE") return false;
+    let changed = false;
+    const model = object["model"];
+    if (typeof model === "string" && model.trim() !== "") {
+      const id = model.trim();
+      changed = this.setModel(id, modelLabel(id), offset) || changed;
+    }
+    const rawInput = object["input_tokens"];
+    const rawCache = object["cache_read_tokens"];
+    const input = typeof rawInput === "number" && Number.isFinite(rawInput) && rawInput >= 0 ? rawInput : null;
+    const cacheRead = typeof rawCache === "number" && Number.isFinite(rawCache) && rawCache >= 0 ? rawCache : null;
+    if (input !== null || cacheRead !== null) {
+      changed = this.setUsed((input ?? 0) + (cacheRead ?? 0), null, offset) || changed;
+    }
     return changed;
   }
 }
@@ -697,8 +743,13 @@ export function tapReader<S extends FeedSession>(
   // without one (a load before the relay was up): the feed may throw it away (its poll starts over), so nothing
   // of it is tapped, notified or taken as the inode until the feed says it kept it; any other call drops it.
   let held: { readonly path: string; readonly offset: number; readonly read: TranscriptIdentityRead; readonly generation: number } | null = null;
+  // Moves on with every start-over (another file, a replacement or a shorter file found by a read or a size, the
+  // feed's reread, a watch's reset): a read of earlier lines sent before it is the old file's and is dropped when it
+  // comes back.
+  let epoch = 0;
   const onFile = (path: string): void => {
     if (path === file) return;
+    epoch += 1;
     file = path;
     settings.file = path;
     grokReadAt = null;
@@ -709,6 +760,7 @@ export function tapReader<S extends FeedSession>(
   };
   /** The settings start over (another file under the name, or a shorter one): said with the reread. */
   const startOver = (): void => {
+    epoch += 1;
     held = null;
     tap.reset();
     if (!fresh) resetSettings();
@@ -721,6 +773,20 @@ export function tapReader<S extends FeedSession>(
     if (tap.position >= 0 && offset < tap.position) new TranscriptLineTap((text, at) => settings.line(text, at)).read(offset, bytes);
     else tap.read(offset, bytes);
     if (bytes.length > 0 || grokReadAt === null || grokPending) void readGrokFiles(path);
+  };
+  /**
+   * A read of lines before what the follow holds (TranscriptReadOptions.earlier) came back: its lines are taken by
+   * offset, each in its own framing, and the offsets keep an older line from replacing a newer one. Its size and inode
+   * are not the file's now (it was sent before the follow's last reads), so it never starts the settings over and
+   * never moves the live cursor, the inode or a reread the feed announced. Dropped when the tap started over since it
+   * was sent, or when it is not the inode the follow reads. A reset still pending is said by its reread, not here.
+   */
+  const earlierRead = (path: string, sent: number, offset: number, bytes: Uint8Array, ino: number | null): void => {
+    // A read with identity needs the inode the follow holds (unknown: nothing to tell it from the old file's).
+    if (sent !== epoch || path !== file || (ino !== null && ino !== inode)) return;
+    const before = settings.settings;
+    new TranscriptLineTap((text, at) => settings.line(text, at)).read(offset, bytes);
+    if (baseline === null && !same(before, settings.settings)) changed();
   };
   /** A read's bytes are in: notify a change (fresh: from the settings last notified, with this reread). */
   const settled = (before: AgentSettings): void => {
@@ -737,11 +803,18 @@ export function tapReader<S extends FeedSession>(
    * - an empty one reads Grok's files on the file's first read (or one held back), as read() does;
    * - one answered while the inode is unknown after reads without identity is
    *   held until the feed says it kept it (keptIdentityRead), else dropped: a poll the feed throws away queues
-   *   no notification and leaves the last-notified settings as they were.
+   *   no notification and leaves the last-notified settings as they were;
+   * - a read of earlier lines (the read back, Load earlier) is taken by offset only (earlierRead).
    */
   const identityRead =
     (identity: TranscriptIdentityReading) =>
     async (path: string, asked: number, maxBytes: number, options?: TranscriptReadOptions): Promise<TranscriptIdentityRead | null> => {
+      if (options?.earlier === true) {
+        const sent = epoch;
+        const read = await identity.readWithIdentity(path, asked, maxBytes, options);
+        if (read !== null) earlierRead(path, sent, read.offset ?? asked, read.data, read.ino);
+        return read;
+      }
       held = null;
       const sent = generation;
       const read = await identity.readWithIdentity(path, asked, maxBytes, options);
@@ -788,12 +861,23 @@ export function tapReader<S extends FeedSession>(
       const size = await reader.size(path);
       onFile(path);
       if (grokPending) void readGrokFiles(path);
-      if (tap.size(size)) resetSettings();
+      if (tap.size(size)) {
+        // A shorter file: a read of earlier lines still out is the old file's, retired now, before the feed checks
+        // the reload's header.
+        epoch += 1;
+        resetSettings();
+      }
       return size;
     },
-    async read(path, offset, maxBytes) {
+    async read(path, offset, maxBytes, options?: TranscriptReadOptions) {
+      if (options?.earlier === true) {
+        const sent = epoch;
+        const bytes = await reader.read(path, offset, maxBytes, options);
+        earlierRead(path, sent, offset, bytes, null);
+        return bytes;
+      }
       held = null;
-      const bytes = await reader.read(path, offset, maxBytes);
+      const bytes = await reader.read(path, offset, maxBytes, options);
       onFile(path);
       rereading = false;
       const before = settings.settings;
@@ -818,6 +902,7 @@ export function tapReader<S extends FeedSession>(
       // A held read is thrown away with the start-over (nothing of it was said).
       held = null;
       onFile(path);
+      epoch += 1;
       rereading = true;
       if (!replaced) {
         tap.reset();

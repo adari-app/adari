@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 import { agyListCaptureSteps } from "../src/main/agy-list-captures";
 import { DemoRemote } from "../src/main/demo/demo-remote";
 import { demoHostIds } from "../src/main/demo/demo-hosts";
-import { ModelCatalogs, plainSaid, readRemoteList, RemoteCatalogRunner, type CatalogStore, type ListRun, type StoredCatalog } from "../src/main/model-catalogs";
+import { ModelCatalogs, plainSaid, readRemoteList, RemoteCatalogRunner, type CatalogStore, type ListRun, type StoredCatalog, type StoredFailure } from "../src/main/model-catalogs";
 import {
   agyBuiltIn,
   agyFallbackLine,
@@ -89,13 +89,15 @@ class StandInMachine implements RemoteCommandRunner {
 
 class MemoryStore implements CatalogStore {
   saved: readonly StoredCatalog[] = [];
+  failures: readonly StoredFailure[] = [];
   saves = 0;
   load(): Promise<readonly StoredCatalog[]> {
     return Promise.resolve([]);
   }
-  save(catalogs: readonly StoredCatalog[]): Promise<void> {
+  save(catalogs: readonly StoredCatalog[], failures: readonly StoredFailure[] = []): Promise<void> {
     this.saves += 1;
     this.saved = catalogs;
+    this.failures = failures;
     return Promise.resolve();
   }
 }
@@ -182,23 +184,26 @@ describe("the SSH read, through the real remote script", () => {
     expect(run).toEqual({ kind: "ran", code: 1, output: "", said: "Please sign in to view available models. Launch the CLI without arguments to sign in." });
   });
 
-  it("the view: the 23 built-in rows under the sign-in line, nothing stored, never read", async () => {
+  // Changed with the 7-day rule: the failed read is kept (a time and its kind's word, no list), so `saves` is 1, not
+  // 0; and a picked start begins no read behind it, so the machine ran once, not twice.
+  it("the view: the 23 built-in rows under the sign-in line, no list stored, only that it failed; read once", async () => {
     const s = overSsh();
     const view = await s.catalogs.settled("mini", "agy");
     expect(view).toMatchObject({ agent: "agy", readAt: null, error: agySshSignInLine, none: null, loading: false });
     expect(view.models).toEqual(agyBuiltIn);
-    expect(s.store.saves).toBe(0);
+    expect(s.store.saves).toBe(1);
     expect(s.store.saved).toEqual([]);
+    expect(s.store.failures).toEqual([{ host: "mini", agent: "agy", at: 1_000_000, kind: "sign-in" }]);
     // New agent's check of the preselect against the same list: `--model gemini-4-neon-high`; Default: no model.
     expect(flagWords(await newAgentFlags(s.catalogs, "mini", { workspaceId: "w1", folder: null, kind: "agy", ...agyPreselect }))).toEqual(["--model", "gemini-4-neon-high"]);
     expect(await newAgentFlags(s.catalogs, "mini", { workspaceId: "w1", folder: null, kind: "agy", model: null, effort: null })).toEqual([]);
     expect(await newAgentFlags(s.catalogs, "mini", { workspaceId: "w1", folder: null, kind: "agy" })).toEqual([]);
-    // settled did not read again for each check (the built-in list is a list): the one read, and the one a picked
-    // start begins behind it (ipc.ts newAgentFlags), which asks to sign in again and keeps the built-in list.
-    expect(s.machine.runs).toBe(2);
+    // settled did not read again for each check (the built-in list is a list), and a picked start begins no read.
+    expect(s.machine.runs).toBe(1);
     await s.catalogs.afterReading("mini", "agy");
     expect(await s.catalogs.view("mini", "agy")).toMatchObject({ models: agyBuiltIn, readAt: null, error: agySshSignInLine });
-    expect(s.store.saves).toBe(0);
+    expect(s.machine.runs).toBe(1);
+    expect(s.store.saves).toBe(1);
   });
 
   it("a later successful read replaces the built-in rows and clears the line; a failed read after it keeps the read rows (unchanged)", async () => {

@@ -35,6 +35,10 @@
 // - Claude Code's question dialog: "Claude asks", the question, one button
 //   per real choice with its description under it, and always Answer in
 //   Terminal with one line saying an own answer is typed there.
+// - Claude Code's "Switch model?" confirmation: "Claude asks", the question,
+//   the rows under it, and its two choices as buttons in Claude's order and
+//   words, answered with the footer's keys (Return for the marked one, Esc for
+//   "No, go back"); "Yes" while the mark is on "No" shows the Terminal instead.
 // - Codex's own question in Plan mode: "Codex asks", "Question 1 of 2" over
 //   the question, one button per asked choice with its description, a line
 //   saying where the answer goes, and always Answer in Terminal with one line
@@ -74,8 +78,11 @@ const sign: Record<CardLine["kind"], string> = { added: "+", removed: "−", con
  * frame left the screen; Grok's waits show only there).
  */
 export function needsCardShown(row: Pick<SidebarRow, "isAgent" | "status"> & { readonly kind?: string | null }, prompt: PanePrompt | null = null): boolean {
-  if (!row.isAgent || row.status !== "blocked") return false;
-  return !(row.kind?.toLowerCase() === "grok" && prompt !== null && prompt.reading?.type === "unmatched" && prompt.quiet);
+  if (!row.isAgent) return false;
+  if (row.status === "blocked") {
+    return !(row.kind?.toLowerCase() === "grok" && prompt !== null && prompt.reading?.type === "unmatched" && prompt.quiet);
+  }
+  return (row.status === "done" || row.status === "idle") && prompt !== null && prompt.whileNotBlocked === true && readingMatch(prompt.reading)?.kind === "agySurvey";
 }
 
 /** A command's rows in mono and "N more" under them. */
@@ -121,7 +128,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
   const content = match === null ? null : cardContent(match, row.kind);
   // A frame read without its header (always unmatched), and Chat's call the screen agrees with.
   const subject = prompt === null ? null : promptSubject(pending, readingCut(prompt.reading));
-  const selection = match === null || content === null ? 0 : needsCards.selection(host.id, row.paneID, match, content.returnIndex);
+  const selection = match === null || content === null ? -1 : needsCards.selection(host.id, row.paneID, match, content.returnIndex);
   const answering = card.busy || card.sent !== null;
 
   const pick = (target: PromptMatch, index: number): void => {
@@ -132,14 +139,15 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
       onShowTerminal();
       return;
     }
-    needsCards.select(host.id, row.paneID, target, index);
+    if (target.kind !== "agySurvey") needsCards.select(host.id, row.paneID, target, index);
     void needsCards.answer(bridge, host, row.paneID, row.kind, target, option);
   };
   const pickRef = useRef(pick);
   pickRef.current = pick;
 
   // The card's keys: digits, ↑ ↓ and Return, while no text field has the focus.
-  const keyed = shown && keysActive && match !== null && !answering && host.state === "connected";
+  // The feedback survey has no default choice and answers only on a press of one of its four buttons.
+  const keyed = shown && keysActive && match !== null && match.kind !== "agySurvey" && !answering && host.state === "connected";
   const paneId = row.paneID;
   const hostId = host.id;
   useEffect(() => {
@@ -255,6 +263,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
       )}
       {content.progress === null ? null : <div className="nc-progress">{content.progress}</div>}
       <div className="nc-q">{content.question}</div>
+      {content.explanation === null ? null : <div className="nc-explain">{content.explanation}</div>}
       {content.command === null ? null : <pre className="nc-cmd">{content.command}</pre>}
       {content.parameters.length === 0 ? null : <pre className="nc-params">{content.parameters.join("\n")}</pre>}
       {card.sent !== null ? (
@@ -280,7 +289,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
             ))}
           </div>
           {content.flow === null ? null : <div className="nc-flow">{content.flow}</div>}
-          <div className="nc-hint">{keyHint(content)}</div>
+          {content.returnIndex < 0 ? null : <div className="nc-hint">{keyHint(content)}</div>}
         </>
       )}
       {card.terminal === null && content.ownAnswer === null ? null : (

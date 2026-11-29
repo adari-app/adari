@@ -46,7 +46,8 @@
 //   watch's and an answer's) is readPromptScreen's: 40 lines, then once 200
 //   when the 40 end in Claude's frame cut off at its top (a command or diff
 //   taller than the read). A frame still cut after it is unmatched, so it is
-//   never answered here.
+//   never answered here. An agy pane's the same, when the 40 end in one of its
+//   permission questions with its title above them.
 // - "The same question" is matcher.ts
 //   `sameFingerprint` everywhere here (the card's reading against main's last,
 //   the answerer's fresh read, the claim): the question's words, not how its
@@ -63,12 +64,14 @@ import type { HostView } from "../../shared/ipc-contract";
 import { agentKind, agentSession } from "../../shared/send-binding";
 import { PaneReadGate } from "../../shared/chat/live-reader";
 import { episodeOf, type StopBinding } from "../../shared/agent-stop";
+import { agyInputClear } from "../../shared/agy-input";
 import { answerPrompt, readWithColumns } from "../../shared/prompt/answerer";
 import {
   agyKind,
   matchPrompt,
   optionByKey,
   type PromptFingerprint,
+  type PromptKind,
   promptReadLines,
   readingForAgent,
   readingMatch,
@@ -153,6 +156,7 @@ const keyOf = (hostId: string, paneId: string): string => `${hostId}\u0000${pane
 interface Claim {
   readonly hostId: string;
   readonly episode: string;
+  readonly kind: PromptKind;
   readonly fingerprint: PromptFingerprint;
 }
 
@@ -301,27 +305,43 @@ export class PromptService {
    * would (the watch of this block, on this connection, takes the reading).
    */
   async sendRead(hostId: string, paneId: string): Promise<string | null> {
+    const startedAt = this.clock.now();
+    const read = await this.screenRead(hostId, paneId, agyKind);
+    if (read === null) return null;
+    const watch = this.watches.get(keyOf(hostId, paneId));
+    const pane = this.hosts.pane(hostId, paneId);
+    const agent = this.hosts.agent(hostId, paneId);
+    if (watch !== undefined && watch.whileNotBlocked && watch.connection === read.connection && pane !== null && promptEpisode(pane, agent) === watch.episode) {
+      this.observe(watch, read.text, startedAt);
+      this.emit();
+    }
+    return read.text;
+  }
+
+  /**
+   * A held pick's read of its Claude Code or Codex pane right before its text (send.ts SendSite.pickScreen): read as
+   * `kind`'s question card reads it, through the pane's read gate. Null when there is no reader, the read failed or it
+   * crossed a reconnect.
+   */
+  async pickRead(hostId: string, paneId: string, kind: string): Promise<string | null> {
+    return (await this.screenRead(hostId, paneId, kind))?.text ?? null;
+  }
+
+  /** One read of the pane as `kind`'s card reads it, in its turn at the read gate, on one connection throughout (else null). */
+  private async screenRead(hostId: string, paneId: string, kind: string): Promise<{ readonly text: string; readonly connection: number } | null> {
     const calls = this.hosts.backend(hostId)?.promptIO?.();
     const before = this.hosts.connectionIdentity(hostId);
     const connection = this.hosts.connection(hostId);
     if (calls === undefined || before === null || connection === null) return null;
-    const startedAt = this.clock.now();
     let text: string | null;
     try {
-      text = await this.gate.reading(keyOf(hostId, paneId), () => readPromptScreen((lines) => calls.paneRead(paneId, lines), agyKind));
+      text = await this.gate.reading(keyOf(hostId, paneId), () => readPromptScreen((lines) => calls.paneRead(paneId, lines), kind));
     } catch {
       text = null;
     }
     const after = this.hosts.connectionIdentity(hostId);
     if (text === null || after === null || after.incarnation !== before.incarnation || after.epoch !== before.epoch || this.hosts.connection(hostId) !== connection) return null;
-    const watch = this.watches.get(keyOf(hostId, paneId));
-    const pane = this.hosts.pane(hostId, paneId);
-    const agent = this.hosts.agent(hostId, paneId);
-    if (watch !== undefined && watch.whileNotBlocked && watch.connection === connection && pane !== null && promptEpisode(pane, agent) === watch.episode) {
-      this.observe(watch, text, startedAt);
-      this.emit();
-    }
-    return text;
+    return { text, connection };
   }
 
   /** Reads the pane once; a read that crossed a reconnect, or a block that changed meanwhile, counts as failed. */
@@ -363,11 +383,17 @@ export class PromptService {
     if (text !== null) {
       // The pane's agent picks the reader (a Grok pane reads Grok 1.0.70's approval frame).
       watch.reading = readingForAgent(matchPrompt(text, watch.paneId, watch.kind, columns), watch.kind);
-      // A whole frame of another question ends the claim; anything else keeps it.
+      // A whole frame of another question ends the claim; for the feedback survey on a done or idle pane,
+      // a read that positively shows the idle input box also ends the survey claim so a later survey can be answered.
+      // Every other kind keeps its claim across blank or unmatched reads.
       const key = keyOf(watch.hostId, watch.paneId);
       const claim = this.claims.get(key);
       const shown = readingMatch(watch.reading);
-      if (claim !== undefined && shown !== null && !sameFingerprint(shown.fingerprint, claim.fingerprint)) this.claims.delete(key);
+      if (claim !== undefined) {
+        const anotherQuestion = shown !== null && !sameFingerprint(shown.fingerprint, claim.fingerprint);
+        const surveyGone = claim.kind === "agySurvey" && watch.whileNotBlocked && agyInputClear(text);
+        if (anotherQuestion || surveyGone) this.claims.delete(key);
+      }
     }
     // Two quiet reads in a row clear the mark; a prompt, or a read that failed, brings it back.
     // Read as the pane's agent (Grok's frame rows count on a Grok pane only).
@@ -533,18 +559,26 @@ export class PromptService {
       case "refused":
         return refused(outcome.reason);
       case "unconfirmed":
-        this.claims.set(keyOf(hostId, paneId), { hostId, episode: watch.episode, fingerprint: shown.fingerprint });
+        this.claims.set(keyOf(hostId, paneId), { hostId, episode: watch.episode, kind: shown.kind, fingerprint: shown.fingerprint });
         void this.hosts.refresh(hostId);
         return text === undefined
           ? { type: "unconfirmed", label: option.label, note: answerTexts.unconfirmed }
           : { type: "answeredOnly", label: option.label, note: answerTexts.textUnconfirmed(option.label) };
       case "sent":
-        this.claims.set(keyOf(hostId, paneId), { hostId, episode: watch.episode, fingerprint: shown.fingerprint });
+        // For the feedback survey on a done or idle pane, the read-back already proved the survey is gone:
+        // drop the survey reading now so the card closes and the message box reopens immediately.
+        if (shown.kind === "agySurvey" && watch.whileNotBlocked && this.watches.get(keyOf(hostId, paneId)) === watch) {
+          watch.reading = { type: "unmatched", lines: [] };
+          this.claims.delete(keyOf(hostId, paneId));
+          this.emit();
+        } else {
+          this.claims.set(keyOf(hostId, paneId), { hostId, episode: watch.episode, kind: shown.kind, fingerprint: shown.fingerprint });
+        }
         break;
       case "unsettled": {
         // Grok's digit went, its screen did not show the frame gone: nothing more goes
         // (this question is answered once), the card shows what the screen showed and Answer in Terminal.
-        this.claims.set(keyOf(hostId, paneId), { hostId, episode: watch.episode, fingerprint: shown.fingerprint });
+        this.claims.set(keyOf(hostId, paneId), { hostId, episode: watch.episode, kind: shown.kind, fingerprint: shown.fingerprint });
         if (outcome.now !== null && this.watches.get(keyOf(hostId, paneId)) === watch) {
           watch.reading = readingForAgent(outcome.now, watch.kind);
           this.emit();

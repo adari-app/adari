@@ -16,7 +16,7 @@
 // comes off every line and the escapes Swift reads are read (\\, \", \n, \t,
 // \r, \0, \u{…}); an interpolation is refused.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { desktopRoot, repoRoot } from "./swift-fixtures";
@@ -320,6 +320,49 @@ export const A = {
   wideLabelWrap: claudeAsk("wide-label-wrap"),
   longLabels: claudeAsk("long-labels"),
   longUnbroken: claudeAsk("long-unbroken"),
+} as const;
+
+const claudeSwitchModelFolder = path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/ClaudeSwitchModel");
+
+/**
+ * Whether the "Switch model?" screens are in the tree (checked once). The public copy does not carry their folder:
+ * there `S` holds empty screens and the cases that read them are skipped (test/claude-switch-model.test.ts).
+ */
+export const hasClaudeSwitchModel = existsSync(claudeSwitchModelFolder);
+
+function claudeSwitchModel(name: string): string {
+  if (!hasClaudeSwitchModel) return "";
+  return readFileSync(path.join(claudeSwitchModelFolder, `drawn-switch-model-${name}.txt`), "utf8");
+}
+
+/**
+ * CompanionClaudeSwitchModelFixtures, Claude Code's "Switch model?" confirmation: every screen drawn by hand from a
+ * screenshot of the frame in a wide pane (its words certain; the rule over the title, the blank rows, the padding and
+ * the wrap in a narrow pane are not), never recorded as text. The conversation above it is invented. Each file in
+ * Tests/HerdrCompanionTests/Fixtures/ClaudeSwitchModel, which the Swift tests read too.
+ */
+export const S = {
+  drawn: claudeSwitchModel("drawn"),
+  noRule: claudeSwitchModel("no-rule"),
+  tight: claudeSwitchModel("tight"),
+  padZero: claudeSwitchModel("pad-0"),
+  marked2: claudeSwitchModel("marked-2"),
+  otherModel: claudeSwitchModel("other-model"),
+  narrow2: claudeSwitchModel("narrow-2"),
+  narrow3: claudeSwitchModel("narrow-3"),
+  named: claudeSwitchModel("named"),
+  namesDiffer: claudeSwitchModel("names-differ"),
+  thirdChoice: claudeSwitchModel("third-choice"),
+  otherWords: claudeSwitchModel("other-words"),
+  noFooter: claudeSwitchModel("no-footer"),
+  footerAfter: claudeSwitchModel("footer-after"),
+  noMark: claudeSwitchModel("no-mark"),
+  bothMarked: claudeSwitchModel("both-marked"),
+  swapped: claudeSwitchModel("swapped"),
+  quoted: claudeSwitchModel("quoted"),
+  otherList: claudeSwitchModel("other-list"),
+  trustNumbered: claudeSwitchModel("trust-numbered"),
+  after: claudeSwitchModel("after"),
 } as const;
 
 function overlay(name: string): string {

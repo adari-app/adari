@@ -100,7 +100,7 @@ describe("the words", () => {
     expect(lastCheckLine(available, at, words)).toBe("Last checked today at 14:02.");
     expect(lastCheckLine(onCheckFailed(start, "No release is published on GitHub yet.", at), at, words)).toBe("Last check today at 14:02 failed. No release is published on GitHub yet.");
     expect(lastCheckLine(start, at, words)).toBe("Not checked yet. The first check is about 15 seconds after Adari opens.");
-    expect(automaticFoot(true)).toBe("About 15 seconds after Adari opens, then every 4 minutes. Nothing downloads or installs until you click.");
+    expect(automaticFoot(true)).toBe("About 15 seconds after Adari opens, then every 30 minutes. Nothing downloads or installs until you click.");
     expect(automaticFoot(false)).toBe("Adari checks only when you ask (Check for Updates…).");
   });
 

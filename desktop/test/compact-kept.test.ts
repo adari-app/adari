@@ -17,6 +17,7 @@ import { DraftStore, MemoryDraftFiles } from "../src/main/drafts";
 import type { SendBinding } from "../src/shared/send-binding";
 import { compactKeptReason, compactUnsureReason, keptLimit, type DraftInput, type DraftsChangedEvent, type KeptDraft } from "../src/shared/drafts";
 import { IPC } from "../src/shared/ipc-contract";
+import { pickScreenOf } from "./support/pick-screens";
 
 const registered = vi.hoisted(() => ({
   handles: new Map<string, (...args: unknown[]) => unknown>(),
@@ -68,6 +69,8 @@ function pane() {
     pane: () => ({ paneID: "p1", terminalID: "t1", agent: "claude", agentStatus: state.status }) as unknown as TopologyPaneInfo,
     agent: () => ({ paneID: "p1", agent: "claude", agentStatus: state.status, inputPending: false, agentSession: { value: "session-1" } }) as unknown as AgentInfo,
     run: () => ({ connection: 2, arrival: 1 }),
+    // A held pick's read right before its text: the screen as the pane's status draws it.
+    pickScreen: async () => pickScreenOf("claude", state.status),
     writer: {
       prompt: async (_p: string, text: string) => void log.push(["prompt", text]),
       sendInput: async (_p: string, text: string) => void log.push(["input", text]),

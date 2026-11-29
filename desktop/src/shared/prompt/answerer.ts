@@ -43,6 +43,15 @@
 // Enter, never Esc (Esc cancels the question). Then the same reads: the
 // dialog gone, it took; anything else is "unsettled" and nothing more is sent.
 //
+// Claude Code's "Switch model?" confirmation (kind `claudeSwitchModel`) is
+// read again with Claude's reader too: the fingerprint (the title, the rows
+// under it, the two choices with the mark) must match and the choice must
+// still be offered with a key, the gate must allow it, then the choice's key
+// once: Return for the marked choice, Esc for "No, go back" when the mark is
+// not on it, never a digit or an arrow ("Yes" while the mark is on "No" is
+// answered in the Terminal: nothing is sent). Then the same reads: the frame
+// gone, it took; anything else is "unsettled" and nothing more is sent.
+//
 // Antigravity CLI's questions are read again with agy's reader. Its permission
 // questions (kind `agyAsk`) are answered as a menu is: the fingerprint must
 // match and the option must still be offered, then the digit once, no reads
@@ -80,9 +89,12 @@
 
 import {
   agyKind,
+  agySurvey,
   agyTrust,
   claudeAsk,
   claudeAskTrace,
+  claudeSwitchModel,
+  claudeSwitchModelTrace,
   codexForm,
   codexFormTrace,
   codexPlan,
@@ -171,12 +183,14 @@ export const grokSettleMs = 300;
 /** The reads after Grok's digit (or Codex's form's), at most, for its frame to go. */
 export const grokSettleReads = 5;
 
-/** The prompts answered by their digit alone and then read until they go. */
-type Settling = "grok" | "codexForm" | "codexQuestion" | "codexPlan" | "claudeAsk";
+/** The prompts answered by their digit alone (Claude's model switch confirmation: Return or Esc) and then read until they go. */
+type Settling = "grok" | "codexForm" | "codexQuestion" | "codexPlan" | "claudeAsk" | "claudeSwitchModel";
 
-/** `kind`, when its answer is the digit alone and then reads; null for every other. */
+/** `kind`, when its answer is one key and then reads; null for every other. */
 function settlingReader(kind: PromptKind): Settling | null {
-  return kind === "grok" || kind === "codexForm" || kind === "codexQuestion" || kind === "codexPlan" || kind === "claudeAsk" ? kind : null;
+  return kind === "grok" || kind === "codexForm" || kind === "codexQuestion" || kind === "codexPlan" || kind === "claudeAsk" || kind === "claudeSwitchModel"
+    ? kind
+    : null;
 }
 
 /** One settling prompt: the agent whose reader reads it, its whole frame and any part of it, and what else proves its answer took. */
@@ -194,11 +208,12 @@ const settlers: Readonly<Record<Settling, Settler>> = {
   codexQuestion: { agent: "codex", frame: codexQuestion, trace: codexQuestionTrace, next: codexQuestionNext },
   codexPlan: { agent: "codex", frame: codexPlan, trace: codexPlanTrace },
   claudeAsk: { agent: "claude", frame: claudeAsk, trace: claudeAskTrace },
+  claudeSwitchModel: { agent: "claude", frame: claudeSwitchModel, trace: claudeSwitchModelTrace },
 };
 
 /** The agent whose reader reads `kind`'s screens again (Codex's update question too, agy's questions); null: the general one. */
 function readerOf(kind: PromptKind): string | null {
-  if (kind === "agyAsk" || kind === "agyTrust") return agyKind;
+  if (kind === "agyAsk" || kind === "agyTrust" || kind === "agySurvey") return agyKind;
   if (kind === "codexUpdate") return "codex";
   const settling = settlingReader(kind);
   return settling === null ? null : settlers[settling].agent;
@@ -243,6 +258,7 @@ export async function answerPrompt(
   } catch (error) {
     return outcomeOf(error);
   }
+  if (match.kind === "agySurvey") return settleAgySurvey(io, match);
   return reader === null ? { type: "sent" } : confirmSettled(io, match, reader);
 }
 
@@ -340,6 +356,30 @@ async function arrowThenReturn(io: PaneIO, option: PromptOption, match: PromptMa
       return outcomeOf(error);
     }
     return { type: "sent" };
+  }
+  return { type: "unsettled", now: last };
+}
+
+/**
+ * After agy's feedback survey digit: reads (each after `grokSettleMs`, at most
+ * `grokSettleReads`) until the survey is gone. Still showing after the bound:
+ * "unsettled" (Answer in Terminal), and nothing more is ever sent.
+ */
+async function settleAgySurvey(io: PaneIO, match: PromptMatch): Promise<AnswerOutcome> {
+  const paneID = match.fingerprint.paneID;
+  let last: PromptReading | null = null;
+  for (let read = 0; read < grokSettleReads; read += 1) {
+    await wait(io, grokSettleMs);
+    let screen: ColumnsRead;
+    try {
+      screen = await readPane(io, paneID);
+    } catch {
+      continue;
+    }
+    if (!readable(screen.text)) continue;
+    const now = matchPrompt(screen.text, paneID, agyKind, screen.columns);
+    if (agySurvey(screen.text, paneID) === null) return { type: "sent" };
+    last = now;
   }
   return { type: "unsettled", now: last };
 }

@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "note": "written by hand; kept as it is",
+  "sessions": {
+    "2": {
+      "order": [],
+      "folded": [
+        "a"
+      ]
+    },
+    "default": {
+      "order": [
+        {
+          "id": "w3",
+          "seen": 1763900000000
+        },
+        {
+          "id": "w9",
+          "seen": 1763800000000
+        },
+        {
+          "id": "w1",
+          "seen": 1763900000000
+        }
+      ],
+      "folded": [
+        "w1",
+        "w7"
+      ],
+      "pinned": {
+        "by": "a later build",
+        "ids": [
+          "w3"
+        ]
+      }
+    },
+    "work": {
+      "order": [
+        {
+          "id": "x1",
+          "seen": 1763700000000.5
+        }
+      ],
+      "folded": [],
+      "colour": "teal"
+    }
+  },
+  "later": [
+    1,
+    2.5,
+    -3,
+    true,
+    null,
+    "é😀"
+  ]
+}

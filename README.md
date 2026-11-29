@@ -6,7 +6,7 @@ Adari is a free, open-source Mac app for [Herdr](https://herdr.dev), the termina
 - **Codex** (OpenAI): the GPT models Astra, Sol, Terra and Luna
 - **Antigravity CLI** (Google): Gemini 4 Neon, Carbon, Argon and Hydrogen
 
-**New in 0.1.2:** Antigravity CLI moves from Early to first class, with full Chat, its four question cards (trust this folder, run this command, create this file and accept this edit) and model, level and mode chips. See [CHANGELOG.md](CHANGELOG.md).
+**New in 0.1.3:** Antigravity CLI gets the context ring and Compact, a card for its question about a file outside the workspace and one for its feedback survey, and a model list kept for 7 days. See [CHANGELOG.md](CHANGELOG.md).
 
 ![Adari's window: a demo workspace in the sidebar with Claude Code, Codex and Antigravity CLI panes, and the Claude Code pane in Chat with its model, effort and mode chips](docs/images/adari-overview.png)
 
@@ -43,7 +43,7 @@ Chat is first class for Claude Code, Codex and Antigravity CLI. **New agent** le
 
 ### Known limitations
 
-- **Mac only for now**, on Apple silicon, and Herdr is required. Adari 0.1.2 is for Herdr only. herdr-core comes after: its code is in 0.1.2, but it has not been tested against a live herdr-core.
+- **Mac only for now**, on Apple silicon, and Herdr is required. Adari 0.1.3 is for Herdr only. herdr-core comes after: its code is in 0.1.3, but it has not been tested against a live herdr-core.
 - **Amp has no Chat.** Amp keeps its threads on Amp's servers, not in files on your Mac, and a running Amp doesn't say which thread it is on, so Adari has nothing local to read. Amp works in its own tab. Chat for Amp can come if Amp offers a local thread file or Herdr reports the thread.
 - **Coming soon:** the iPhone and iPad app (not released yet), herdr-core and Chat out of Early for more agents, starting with Grok Build, Cursor Agent and OpenCode.
 
@@ -57,7 +57,7 @@ Chat is first class for Claude Code, Codex and Antigravity CLI. **New agent** le
 
 ### Updates
 
-The signed download updates itself from this repository's Releases. About 15 seconds after it opens, and then every 4 minutes, it asks GitHub whether a newer version is out. When one is, a **Download** button appears at the bottom of the sidebar. Nothing downloads or installs until you click it. When the download is done the button reads **Restart**, and Adari asks before it quits and opens the new version. Your agents keep running in Herdr while Adari restarts.
+The signed download updates itself from this repository's Releases. About 15 seconds after it opens, and then every 30 minutes, it asks GitHub whether a newer version is out. When one is, a **Download** button appears at the bottom of the sidebar. Nothing downloads or installs until you click it. When the download is done the button reads **Restart**, and Adari asks before it quits and opens the new version. Your agents keep running in Herdr while Adari restarts.
 
 To check only when you ask, turn off **Check for updates automatically** in Settings › Updates and use **Check for Updates…** in the Adari menu. A build you make yourself (below) is not signed, so it does not update itself.
 
@@ -90,6 +90,16 @@ docs/images/  the pictures on this page
 The files outside `desktop/` are shared with the iPhone and iPad app and keep their paths. The iPhone and iPad app's source comes with that app.
 
 </details>
+
+## What leaves your device
+
+Adari has no analytics, tracking, crash reporting, account or server. Chats and terminals come straight from your machines: This Mac directly, the others over SSH, host keys checked. Adari itself sends your messages, agents' replies and code only to your machines. Your agents still talk to their providers as they do without Adari.
+
+- **Only the signed Mac app** asks GitHub for a newer version, 15 seconds after it opens, then every 30 minutes, while "Check for updates automatically" is on. GitHub sees your IP address and language setting. The check carries no identifier of you or your Mac. A download can show your current version. Settings › Updates › "Check for updates automatically" turns timed checks off. Checking by hand still works.
+- **"Report a problem" and "Send feedback"** open a filled-in GitHub issue outside Adari. It holds versions, build type and chip or device class. A problem report adds any diagnostic counts and records, with times and timings. It holds no message, reply or code. It reaches GitHub when the page opens. It is posted and public only if you submit it.
+- **Links** open in your browser, or on the iPhone and iPad in the app that owns them. Neither app loads pictures, fonts or scripts from websites.
+- **The Mac app's web engine** has Reporting API and Network Error Logging off.
+- **The iPhone and iPad app** has no update check and, in this version, sends no notifications.
 
 ## Security
 

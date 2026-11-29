@@ -10,7 +10,9 @@
 // - folds keyed per machine (the Swift model's `mac`), and so is the
 //   workspace order this Mac keeps (moved by a header's drag or its menu's
 //   Move up / Move down; made by sidebar-model.ts orderWorkspaces, nothing
-//   sent to Herdr);
+//   sent to Herdr); the order and the folded workspaces are shared with the
+//   phone and iPad through the machine's `~/.adari/sidebar.json`
+//   (sidebar-shared.ts);
 // - the terminal drawers' shells left out (they
 //   live in the drawer only): no row, nor in Priority, Needs you, the badge,
 //   the counts, search or the ⇧⌘J cycle.

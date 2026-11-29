@@ -112,6 +112,12 @@ export interface Draft {
    * Kept drafts has each one (or it comes back into the box), so a line is at worst in both, never in neither.
    */
   readonly keeping: readonly string[];
+  /**
+   * A prompt Up or Down recalled (prompt-recall.ts) that the person has not touched: the box shows it, but it is
+   * not their draft (`text` stays empty, so it is never saved and nothing joins it). Anything that lands text in
+   * the box replaces it; a chip, or a Send, makes it theirs (`text`). Null or absent: none.
+   */
+  readonly recalled?: string | null;
 }
 
 export interface SendTicket {
@@ -295,8 +301,11 @@ export class ComposerDrafts {
     return () => this.listeners.delete(listener);
   }
 
-  private set(key: string, draft: Draft, save = true): void {
+  private set(key: string, next: Draft, save = true): void {
+    // Text the app or the person put in the box replaces a recalled prompt nobody touched; so does a send.
+    const draft = next.recalled != null && (next.text !== "" || next.sending) ? { ...next, recalled: null } : next;
     if (
+      (draft.recalled ?? null) === null &&
       draft.text === "" &&
       draft.chips.length === 0 &&
       draft.lost.length === 0 &&
@@ -394,7 +403,7 @@ export class ComposerDrafts {
   putBack(key: string, text: string, chips: readonly RestoredChip[]): boolean {
     const current = this.get(key);
     if (current.text !== "" || current.chips.length > 0 || current.sending) return false;
-    this.set(key, { ...current, text, chips: this.restoredChips(key, chips), error: null });
+    this.set(key, { ...current, text, chips: this.restoredChips(key, chips), error: null, recalled: null });
     return true;
   }
 
@@ -411,8 +420,27 @@ export class ComposerDrafts {
     for (const listener of this.listeners) listener();
   }
 
+  /** The box's text: typed, edited, pasted or dictated, or landed by the app. A recalled prompt shown is over. */
   edit(key: string, text: string): void {
-    this.set(key, { ...this.get(key), text });
+    this.set(key, { ...this.get(key), text, recalled: null });
+  }
+
+  /**
+   * A recalled prompt shown in the empty box, untouched (null: none any more, the box empty again). Only while the
+   * draft has no text, no chip and no send: there is nothing it could replace or join.
+   */
+  recall(key: string, text: string | null): void {
+    const draft = this.get(key);
+    const shown = text === null || text === "" ? null : text;
+    if ((draft.recalled ?? null) === shown) return;
+    if (shown !== null && (draft.text !== "" || draft.chips.length > 0 || draft.sending)) return;
+    this.set(key, { ...draft, recalled: shown });
+  }
+
+  /** What the box shows: the recalled prompt while one is shown, else the draft's text. */
+  shownText(key: string): string {
+    const draft = this.get(key);
+    return draft.recalled ?? draft.text;
   }
 
   /** The bytes the pane's chips still keep to upload or retry may grow by this much (64 MB in all). */
@@ -430,7 +458,8 @@ export class ComposerDrafts {
       nextChip += 1;
       return { ...payload, id: `chip-${nextChip}`, preview: previewOf(payload), state: transport === null ? { kind: "ready" } : { kind: "uploading" } };
     });
-    this.set(key, { ...draft, chips: [...draft.chips, ...chips], error: null });
+    // A chip makes a recalled prompt shown in the box the person's own draft, as shown.
+    this.set(key, { ...draft, text: draft.recalled ?? draft.text, recalled: null, chips: [...draft.chips, ...chips], error: null });
     if (transport === null) return;
     for (const chip of chips) this.enqueue(key, chip, transport.upload, transport);
     this.pump();
@@ -531,7 +560,9 @@ export class ComposerDrafts {
    * is the draft's `taken` until the result); the chips stay until they went.
    */
   begin(key: string): SendTicket | null {
-    const draft = this.get(key);
+    const shown = this.get(key);
+    // Send sends a recalled prompt as any message.
+    const draft = shown.recalled != null ? { ...shown, text: shown.recalled, recalled: null } : shown;
     const going = draft.chips.filter(isSendable);
     if ((draft.text.trim() === "" && going.length === 0) || draft.sending) return null;
     this.set(key, { ...draft, text: "", sending: true, error: null, taken: draft.text });

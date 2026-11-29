@@ -326,6 +326,9 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .model-picker .mp-row .star:hover { background: rgba(255, 255, 255, 0.12); }
 .model-picker .mp-act { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line-2); text-align: left; font-size: 12.5px; color: var(--ink-2, var(--ink)); }
 .model-picker .mp-act:hover { background: var(--accent); color: var(--accent-ink); }
+.model-picker .mp-refresh { margin: 0; padding: 6px 12px; border-top: 1px solid var(--line-2); text-align: left; font-size: 12px; color: var(--ink-3, var(--ink-2, var(--ink))); }
+.model-picker .mp-refresh:hover:not([aria-disabled="true"]) { color: var(--ink); }
+.model-picker .mp-refresh[aria-disabled="true"] { cursor: default; }
 /* The Effort menu marks a model's own default level. */
 .chip-menu .ctx-i .k { font-size: 11px; }
 .cmp-bar .err[title] { cursor: default; }

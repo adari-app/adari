@@ -482,6 +482,7 @@ export function NewAgentDialog({
                       defaultRow={{ ticked: chosenModel === null, note: defaultNote(catalogAgent, catalogModels) }}
                       favourites={modelFavourites}
                       onToggleFavourite={(id) => setModelFavourites(toggleFavourite(storage, place.hostId, catalogAgent, id))}
+                      onRefresh={() => modelCatalogStore.refresh(place.hostId, catalogAgent)}
                       onClose={() => {
                         setModelOpen(false);
                         dialogRef.current?.focus();

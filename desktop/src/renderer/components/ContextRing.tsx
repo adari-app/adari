@@ -18,6 +18,7 @@ import type { HostView } from "../../shared/ipc-contract";
 import type { SidebarRow } from "../../shared/sidebar-model";
 import { contextView, type ContextView } from "../../shared/context-meter";
 import { agentPicks, pickContext, type CompactState, type PickContext } from "./agent-picks";
+import { agyOverrideStore } from "./agy-override-store";
 import { contextScreens } from "./context-screens";
 import { draftKey } from "./composer-drafts";
 import { useEscapeOwner } from "./escape-owners";
@@ -45,6 +46,7 @@ const circumference = 2 * Math.PI * radius;
 export function ContextRing({ host, row }: { host: HostView; row: SidebarRow }) {
   useSyncExternalStore(agentPicks.subscribe, agentPicks.version);
   useSyncExternalStore(contextScreens.subscribe, contextScreens.version);
+  useSyncExternalStore(agyOverrideStore.subscribe, agyOverrideStore.version);
   const key = draftKey(host.id, row.paneID);
   // A Grok pane's ring from its signals.json, only with both its numbers;
   // without them it has no ring, and its card no Esc (as a pane the ring does not read).
@@ -60,6 +62,11 @@ export function ContextRing({ host, row }: { host: HostView; row: SidebarRow }) 
   // shows it; one whose context went does not.
   const held = (pinned || hover) && context !== null;
   useEscapeOwner(held);
+  const isAgy = context !== null && context.agent === "agy";
+  const agyConnection =
+    isAgy && host.state === "connected"
+      ? `${host.incarnation ?? 0}:${host.connection ?? host.run?.connection ?? 0}:${host.epoch ?? 0}`
+      : null;
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     setPinned(false);
@@ -72,6 +79,16 @@ export function ContextRing({ host, row }: { host: HostView; row: SidebarRow }) 
     setPinned(false);
     setHover(false);
   }, [gone]);
+  // Read Antigravity CLI's shell compaction override once per machine and connection when its ring shows.
+  useEffect(() => {
+    if (!isAgy || agyConnection === null) return;
+    agyOverrideStore.ensure(host.id, agyConnection);
+  }, [isAgy, host.id, agyConnection]);
+  // When the ring's card opens on an Antigravity pane, ask main to re-read if the kept answer is older than 10 minutes.
+  useEffect(() => {
+    if (!held || !isAgy || agyConnection === null) return;
+    agyOverrideStore.cardOpened(host.id, agyConnection);
+  }, [held, isAgy, host.id, agyConnection]);
   useEffect(() => {
     if (!held || typeof window.addEventListener !== "function") return;
     const onDown = (event: MouseEvent): void => {
@@ -91,19 +108,21 @@ export function ContextRing({ host, row }: { host: HostView; row: SidebarRow }) 
       window.removeEventListener("keydown", onKey, true);
     };
   }, [held]);
-  // OpenCode's pane has the Model chip only; Antigravity CLI's its three chips and no ring (none is read for it).
-  if (context === null || context.agent === "opencode" || context.agent === "agy") return null;
+  // OpenCode's pane has the Model chip only.
+  if (context === null || context.agent === "opencode") return null;
   const cursor = context.agent === "cursor";
   const grok = context.agent === "grok";
+  const agy = context.agent === "agy";
   if (cursor && agentPicks.cursorFooter(key, context.binding) === null) return null;
-  const settings = agentPicks.settings(key, context.binding);
+  const settings = agy ? agentPicks.known(key, context.binding) : agentPicks.settings(key, context.binding);
+  const agyLimit = agy ? agyOverrideStore.limit(host.id, agyConnection) : null;
   const view = contextView({
     agent: context.agent,
-    used: settings.used ?? null,
-    window: settings.window ?? null,
-    model: settings.model,
-    limits: agentPicks.limits(key, context.binding),
-    screenRemaining: contextScreens.remaining(key, context.binding, { compactedAt: settings.compactedAt ?? null, usedAt: settings.usedAt ?? null }),
+    used: settings?.used ?? null,
+    window: agy ? null : (settings?.window ?? null),
+    model: settings?.model ?? null,
+    limits: agy ? (agyLimit === null ? null : { agyLimit }) : agentPicks.limits(key, context.binding),
+    screenRemaining: agy ? null : contextScreens.remaining(key, context.binding, { compactedAt: settings?.compactedAt ?? null, usedAt: settings?.usedAt ?? null }),
   });
   const compacting = agentPicks.compacting(key, context.binding);
   const atPrompt = context.status === "idle" || context.status === "done";

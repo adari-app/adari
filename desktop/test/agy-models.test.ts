@@ -386,7 +386,7 @@ describe("a start with an id the machine no longer lists", () => {
     // The dialog opened: the list read, the id on it.
     expect((await m.catalogs.settled("mini", "agy")).models.some((model) => model.id === gone)).toBe(true);
     m.remove();
-    // Start: checked against the held list (no wait for a new read), the list read again behind it.
+    // Start: checked against the held list (no wait for a new read), and no read begun behind it.
     const flags = await newAgentFlags(m.catalogs, "mini", { ...request, model: "gemini-4-neon-high", effort: "xhigh" });
     expect(flagWords(flags)).toEqual(["--model", gone]);
     const herdr = new RefusingPane();
@@ -398,9 +398,14 @@ describe("a start with an id the machine no longer lists", () => {
     expect(result.start.type).toBe("noAgent");
     expect(result.summary).toBe(newAgentTexts.modelUnknown("Antigravity CLI", "Mac mini", line, "tab"));
     expect(result.summary).toBe(
-      `Antigravity CLI did not start on Mac mini: it does not know the model picked now. Its tab says “${line}”. Its list is read again; pick another model.`,
+      `Antigravity CLI did not start on Mac mini: it does not know the model picked now. Its tab says “${line}”. Refresh its model list and pick another model.`,
     );
-    // The next opening: the list read again no longer offers the id; its start with that id is refused before anything is made.
+    // Changed with the 7-day rule: the list is not read behind a start (1 run, was 2), so the next opening still offers
+    // the id until the person presses Refresh, which reads it; after that it is gone and a start with it is refused
+    // before anything is made.
+    expect((await m.catalogs.afterReading("mini", "agy")).models.some((model) => model.id === gone)).toBe(true);
+    expect(m.runs).toHaveLength(1);
+    await m.catalogs.readAgain("mini", "agy");
     const view = await m.catalogs.afterReading("mini", "agy");
     expect(m.runs).toHaveLength(2);
     expect(view.models.some((model) => model.id === gone)).toBe(false);

@@ -26,6 +26,7 @@ import type { ContextLimits } from "../../shared/context-meter";
 import { ContextSettings } from "./context-settings";
 import type { ChatUpdateEvent, ChatViewState } from "../../shared/ipc-contract";
 import { ChatFeed, standardColdLoad, type ChatFeedOptions, type ChatFeedUpdate } from "../../shared/chat/feed";
+import { cachedRows, holdsCache, type CachedRows } from "../../shared/chat/cache-cover";
 import { approximateBytes, ChatShelf, ChatWarmGate, WarmingReader, warmLimit, warmPlan } from "../../shared/chat/shelf";
 import {
   chatSessionKey,
@@ -150,15 +151,8 @@ interface HeldCache {
   readonly arrival: PaneArrival | null;
 }
 
-/**
- * As in the iOS app, the launch cache's `cachedItems` stay on show over `live`
- * while it holds fewer and its earlier history is still read back (the cold load's screenful, which reads back
- * to at least the cached items); the whole file read, or a read back that ended (failed, the cap), hands over
- * to the live read.
- */
-export function holdsCache(cachedItems: number, live: ChatTimeline): boolean {
-  return itemCount(live) < cachedItems && live.earlier === "loading";
-}
+/** The launch cache's hold (shared/chat/cache-cover.ts, where the feed reads it too). */
+export { holdsCache };
 
 /** The same folders, in the same order. */
 const sameFolders = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((folder, index) => folder === b[index]);
@@ -351,6 +345,8 @@ export class ChatService {
   private readonly windows = new Map<string, WindowChat>();
   /** Windows out of sight (minimized, hidden): their feeds stop until they are back. */
   private readonly pausedOwners = new Set<number>();
+  /** Windows whose Chats something covers (Settings over the panes): their feeds read on, in ordinary frames. */
+  private readonly coveredOwners = new Set<number>();
   /**
    * By `hostId|session key`: the feeds of the panes the user opened, kept paused for a quick way back;
    * the warmed ones beside them (paused too, not yet opened); those warming now.
@@ -533,6 +529,22 @@ export class ChatService {
 
   paused(owner: { readonly id: number }): boolean {
     return this.pausedOwners.has(owner.id);
+  }
+
+  /**
+   * Something covers the window's Chats (true: Settings over the panes) or no longer does. Nothing stops: their feeds
+   * read on as before, but a saved chat's read back takes larger frames only while its Chat is not covered (at once,
+   * from its next frame), and again, with what is left of its budget, once it is not.
+   */
+  setCovered(owner: { readonly id: number }, covered: boolean): void {
+    if (covered) this.coveredOwners.add(owner.id);
+    else this.coveredOwners.delete(owner.id);
+  }
+
+  /** Whether a window shows `handle`'s chat with nothing over it. */
+  private onScreen(handle: FeedHandle): boolean {
+    for (const chat of this.windows.values()) if (chat.handle === handle) return !this.coveredOwners.has(chat.owner.id);
+    return false;
   }
 
   loadEarlier(owner: { readonly id: number }, slot = ""): Promise<void> {
@@ -1130,8 +1142,8 @@ export class ChatService {
     const readsOn = kept !== null && (keptStatus === "live" || keptStatus === "loading");
     const folders = readsOn ? handle.folders : resolution.folders;
     handle.folders = folders;
-    // The cold load reads back at least the cached items on show.
-    handle.feed.start(resolution.ref, folders, chat.fromCache === true ? (chat.cachedItems ?? 0) : 0);
+    // The cold load reads back for the cached rows on show (until it holds the oldest, within its byte bound).
+    handle.feed.start(resolution.ref, folders, chat.fromCache === true ? this.cachedOf(chat) : 0);
   }
 
   /** A feed of the service's: cold first loads, its reads through the machine's gate while it warms. */
@@ -1149,9 +1161,11 @@ export class ChatService {
     const settings = new AgentSettingsReader(format);
     let handle: FeedHandle | null = null;
     const tapped = tapReader(reader, settings, () => handle?.onSettings?.());
-    // A first load whose screenful named no model reads on for it (the chips only).
+    // A first load whose screenful named no model (or, for Antigravity CLI, no token count or compaction) reads on for it.
     const lookBack = {
-      wants: () => (format === "claude" || format === "codex") && settings.settings.modelLabel === null,
+      wants: () =>
+        ((format === "claude" || format === "codex") && settings.settings.modelLabel === null) ||
+        (format === "antigravity" && settings.settings.used === null && settings.settings.compactedAt === null),
       line: (text: string, offset: number) => {
         if (settings.line(text, offset)) handle?.onSettings?.();
       },
@@ -1163,6 +1177,8 @@ export class ChatService {
       lookBack,
       subagentReader: reader,
       stepsShown: () => !reader.warming,
+      // The saved chat's read back takes larger frames only while the window showing it has nothing over its Chat.
+      onScreen: () => handle !== null && this.onScreen(handle),
     });
     const made: FeedHandle = {
       feed,
@@ -1439,10 +1455,11 @@ export class ChatService {
     }
     // The cached chat stays on show until the feed's first read lands.
     if (chat.fromCache === true && update.state.status === "loading" && update.timeline.turns.length === 0) return;
-    // The launch cache's items stay on show (catching up, no row action) while the live
-    // read holds fewer and still reads its screenful back; never fewer than cached, never the newest few and
-    // then the rest. Nothing of the live read is kept for the next launch meanwhile.
-    if (chat.fromCache === true && update.state.status === "live" && holdsCache(chat.cachedItems ?? 0, update.timeline)) {
+    // The launch cache stays on show alone (catching up, no row action) while the live read lacks the rows
+    // it stands for and still reads its screenful back; never fewer than cached, never the newest few and then
+    // the rest, and never cached and live rows together. Nothing of the live read is kept for the next launch
+    // meanwhile; lines written meanwhile show with the hand-over.
+    if (chat.fromCache === true && update.state.status === "live" && holdsCache(this.cachedOf(chat), update.timeline, update.loadRows ?? null)) {
       const changed = chat.state.status !== "live" || chat.caughtUp;
       chat.state = update.state;
       chat.caughtUp = false;
@@ -1460,6 +1477,11 @@ export class ChatService {
     chat.timeline = update.timeline;
     chat.caughtUp = update.caughtUp === true;
     this.emit(chat);
+  }
+
+  /** The launch cache on show (`fromCache`): its rows (the timeline on show), counted as `cachedItems`. */
+  private cachedOf(chat: WindowChat): CachedRows {
+    return { ...cachedRows(chat.timeline), items: chat.cachedItems ?? 0 };
   }
 
   /** A state of the service's own (not an agent, no session, no reader): no feed runs. */

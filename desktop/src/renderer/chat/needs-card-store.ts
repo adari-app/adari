@@ -6,7 +6,7 @@
 import type { HerdrDesktopBridge, HostView } from "../../shared/ipc-contract";
 import { stopBindingOf } from "../../shared/agent-stop";
 import { readingMatch, sameFingerprint, type PromptFingerprint, type PromptMatch, type PromptOption } from "../../shared/prompt/matcher";
-import { showsDoneQuestion, type AnswerResult, type PanePrompt } from "../../shared/prompt/view";
+import { showsDoneNeedsYou, type AnswerResult, type PanePrompt } from "../../shared/prompt/view";
 import { agentName } from "../../shared/prompt/card";
 
 export interface CardState {
@@ -72,7 +72,7 @@ export class NeedsCardStore {
     // The panes the page shows otherwise than Herdr says: the cleared ones, and the done or idle agy panes
     // showing one of agy's questions, or Codex panes showing its plan list (with their block).
     const cleared = prompts
-      .filter((prompt) => prompt.cleared || (prompt.whileNotBlocked === true && showsDoneQuestion(prompt.reading)))
+      .filter((prompt) => prompt.cleared || (prompt.whileNotBlocked === true && showsDoneNeedsYou(prompt.reading)))
       .map((prompt) => (prompt.whileNotBlocked === true ? `${keyOf(prompt.hostId, prompt.paneId)}\u0002${prompt.episode}` : keyOf(prompt.hostId, prompt.paneId)))
       .sort()
       .join("\u0001");

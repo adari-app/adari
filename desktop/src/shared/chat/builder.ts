@@ -408,6 +408,22 @@ export class ChatTimelineBuilder {
     return Math.max(0, this.heldItemCount - this.limit);
   }
 
+  /**
+   * How many of `timeline`'s items that `counting` takes come from lines before `offset` (by where each item's line
+   * starts; an item with no offset is not counted).
+   */
+  rowsBefore(offset: number, timeline: ChatTimeline, counting: (item: ChatItem) => boolean): number {
+    let count = 0;
+    for (const turn of timeline.turns) {
+      for (const item of turn.items) {
+        if (!counting(item)) continue;
+        const at = this.itemOffsets.get(itemID(item));
+        if (at !== undefined && at < offset) count += 1;
+      }
+    }
+    return count;
+  }
+
   /** Whether everything held shows: the limit grows with what arrives. */
   get hasEarlierHistory(): boolean {
     return this.showsAllHeld;
@@ -433,6 +449,19 @@ export class ChatTimelineBuilder {
   /** Whether no more earlier history fits. */
   get isAtHistoryCap(): boolean {
     return this.limit >= this.historyCap;
+  }
+
+  /** Where the line of each message of yours in `timeline` starts, by its id (one with no known start left out). */
+  userStarts(timeline: ChatTimeline): Record<string, number> {
+    const starts: Record<string, number> = {};
+    for (const turn of timeline.turns) {
+      for (const item of turn.items) {
+        if (item.type !== "user") continue;
+        const at = this.itemOffsets.get(itemID(item));
+        if (at !== undefined) starts[item.value.id] = at;
+      }
+    }
+    return starts;
   }
 
   /** One transcript line's events, read at `offset` (or events with no line, `offset` null). */

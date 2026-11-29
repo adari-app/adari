@@ -21,7 +21,8 @@ import { handoffStore } from "../handoff/handoff-state";
  * Your sends to the pane that may wait in Claude's queue, oldest first: bubbles Herdr took (`sent`: not one still
  * going, nor one the backstop turned Not sent), and a picture message past its Return whose check still runs
  * (`checking`), to the terminal shown (or one not known). Whether one is queued is the take-back's own proof (Claude
- * Code's record of the pull), never this list.
+ * Code's record of the pull), never this list. Never a shell line (pending.ts `shellCommand`): Claude Code runs it at
+ * once.
  */
 export function queuedSends(pending: readonly PendingMessage[], terminalID: string): PendingMessage[] {
   return pending.filter((item) => {
@@ -31,8 +32,9 @@ export function queuedSends(pending: readonly PendingMessage[], terminalID: stri
   });
 }
 
-/** Herdr took it and nothing settled it: sent, or past its Return with its check still running. */
+/** Herdr took it and nothing settled it: sent, or past its Return with its check still running; never a shell line. */
 function mayBeQueued(item: PendingMessage): boolean {
+  if (item.shell !== undefined) return false;
   return item.state === "sent" || (item.state === "sending" && item.checking === true);
 }
 

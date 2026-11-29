@@ -32,6 +32,28 @@ export interface ChatTimeline {
    * those the item cap let go too, oldest first (the builder sets it).
    */
   readonly running?: readonly ChatRunningWork[];
+  /**
+   * The file the rows were read from, as far as the follow had read it (absent: not known, a store laid out in
+   * pages, or no inode). A Send's bubble keeps where it ended (pending.ts): a message of yours whose line starts
+   * before that end was there before the press, so it is never that Send (HerdrKit `ChatRowFile`).
+   */
+  readonly rowFile?: ChatRowFile;
+}
+
+/** The file a timeline's rows were read from (HerdrKit `ChatRowFile`). */
+export interface ChatRowFile {
+  readonly path: string;
+  /** The file's inode as the follow read it: a path alone is no identity (the file may have been replaced). */
+  readonly inode: number;
+  /** How far the follow had read it: the end of its last whole line read. */
+  readonly end: number;
+  /** Where the line of each message of yours on show starts, by its id (one with no known start left out). */
+  readonly starts: Readonly<Record<string, number>>;
+  /**
+   * The follow's reset count: a new number each time the follow saw the file cut, replaced or read again from its
+   * start, whether or not that read showed a row. Another number than at a Send: the end kept then says nothing.
+   */
+  readonly resets: number;
 }
 
 /** Running subagents, background and foreground. */

@@ -399,6 +399,49 @@ export class ArmedStops {
 
 export const armedStops = new ArmedStops();
 
+/** How long after a take-back started from the Stop square answers that a click on its place still belongs to that press. */
+export const squareHoldMs = 500;
+
+/**
+ * Per pane: a take-back started by a click on the Stop square. Until it has answered, and for
+ * `squareHoldMs` after, a click on the square's place (Stop or Send, whichever is drawn) is the
+ * same gesture (the rest of a double click) and does nothing. The Esc key never looks here.
+ */
+export class SquareHolds {
+  private readonly holds = new Map<string, { answeredAt: number | null }>();
+
+  constructor(private readonly now: () => number = () => Date.now()) {}
+
+  /** A click on the square started a take-back that ends with `answered`. */
+  started(key: string, answered: Promise<unknown>): void {
+    const hold: { answeredAt: number | null } = { answeredAt: null };
+    this.holds.set(key, hold);
+    const end = (): void => {
+      hold.answeredAt = this.now();
+    };
+    void answered.then(end, end);
+  }
+
+  /**
+   * True when a click on the square's place now belongs to the press that started the take-back:
+   * it has not answered, or answered less than `squareHoldMs` ago, whatever the click's count
+   * (`detail` 2 or more included).
+   */
+  blocks(key: string): boolean {
+    const hold = this.holds.get(key);
+    if (hold === undefined) return false;
+    if (hold.answeredAt === null || this.now() - hold.answeredAt < squareHoldMs) return true;
+    this.holds.delete(key);
+    return false;
+  }
+
+  clear(): void {
+    this.holds.clear();
+  }
+}
+
+export const squareHolds = new SquareHolds();
+
 /** The focused element as the window's Esc reads it (document.activeElement). */
 export interface FocusedElement {
   readonly tagName?: string;

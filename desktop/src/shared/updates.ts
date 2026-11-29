@@ -311,7 +311,7 @@ export const automaticLabel = "Check for updates automatically";
 /** The setting's line under its switch. */
 export function automaticFoot(automatic: boolean): string {
   return automatic
-    ? "About 15 seconds after Adari opens, then every 4 minutes. Nothing downloads or installs until you click."
+    ? "About 15 seconds after Adari opens, then every 30 minutes. Nothing downloads or installs until you click."
     : "Adari checks only when you ask (Check for Updates…).";
 }
 

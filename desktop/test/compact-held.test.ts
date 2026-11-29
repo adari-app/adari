@@ -12,6 +12,7 @@ import { claudeQueues, sendBound, type SendSite } from "../src/main/herdr/send";
 import { isSendBinding, notAtPromptText, type SendBinding } from "../src/shared/send-binding";
 import type { AgentInfo, TopologyPaneInfo } from "../src/main/herdr/wire";
 import { mainPickBinding, namedPick, pickLine } from "./support/model-pick-line";
+import { pickScreenOf } from "./support/pick-screens";
 
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 40; i += 1) await Promise.resolve();
@@ -62,6 +63,8 @@ function pane(kind = "claude") {
     pane: paneInfo,
     agent: agentInfo,
     run: () => ({ connection: 2, arrival: 1 }),
+    // A held pick's read right before its text: the screen as the pane's state draws it.
+    pickScreen: async () => pickScreenOf(kind, state.status, state.inputPending),
     writer: {
       prompt: async () => undefined,
       sendInput: async () => undefined,
@@ -131,7 +134,7 @@ describe("the ring's Compact held during a turn, with background tasks running",
     expect(picks.confirmations(key, "turn-2")).toEqual([]);
   });
 
-  it("a monitor's event that starts a new turn before its check no longer holds it again: typed for Claude to queue", async () => {
+  it("a monitor's event that starts a new turn before its check: the screen read before its text shows Claude working, so it stays held and goes once that turn ends", async () => {
     const { state, site } = pane();
     const clock = { now: 1_000 };
     const { picks, sends, settle } = picksOn(site, clock);
@@ -141,11 +144,18 @@ describe("the ring's Compact held during a turn, with background tasks running",
     state.onFresh = () => (state.status = "working");
     picks.sync(key, ctx("done"));
     await settle();
-    expect(sends[0]!.binding).toMatchObject({ atPromptOnly: true, queuesWhileWorking: true });
-    // Typed and its Return pressed while Claude works: Claude Code queues it and runs it when the turn ends.
-    expect(state.submitted).toEqual([{ text: "/compact", while: "working" }]);
-    expect(picks.compacting(key, claudeBinding)).toBe("running");
+    expect(sends[0]!.binding).toMatchObject({ atPromptOnly: true, queuesWhileWorking: true, readsScreen: true });
+    // Its screen is no empty box (Claude works): nothing typed, held with no note.
+    expect(state.writes).toEqual([]);
+    expect(picks.compacting(key, claudeBinding)).toBe("held");
     expect(picks.note(key)).toBeNull();
+    // That turn ends: typed once, at the prompt.
+    picks.sync(key, ctx("working"));
+    state.status = "done";
+    picks.sync(key, ctx("done"));
+    await settle();
+    expect(state.submitted).toEqual([{ text: "/compact", while: "done" }]);
+    expect(picks.compacting(key, claudeBinding)).toBe("running");
   });
 
   it("keeps spinning while Claude works past five minutes (a long compaction, or queued behind a monitor's long turn), then shows Compacted", async () => {

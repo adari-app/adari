@@ -10,7 +10,8 @@
 // read while paused, its follower, parser and timeline stay, and `resume`
 // reads on at once from its offset (the catch-up). With `cold`, a first load
 // reads only the end's first window, then earlier only until it holds a
-// screenful of turns plus one (`ChatColdLoad`); `loaded()` waits for that.
+// screenful of turns plus one or has read back its bound (`ChatColdLoad`), beside
+// the follow, which reads what is new meanwhile; `loaded()` waits for that.
 
 import {
   blobLineText,
@@ -31,6 +32,7 @@ import { cursorMetaFolder, cursorMetaPath, isTranscriptStoreReading, maxCursorMe
 import { isStoreFormat } from "./stores"; // the store registry (Cursor, OpenCode, Kilo, Hermes, Mastra Code, Cline)
 import { isMakiSessionPath, MakiLogFormatError, makiHeaderFolder, maxMakiHeaderBytes } from "./agents/maki-session";
 import { KiroSessionFormatError, kiroSessionFolder, kiroSessionJSONPath, maxKiroSessionBytes } from "./agents/kiro-locate";
+import { cacheKeeps, cachedRows, cachedRowsMissing, holdsCache, type CachedRows } from "./cache-cover";
 import { codexHeaderVerdict, readCodexHeader, sameCodexHeader, type CodexHeader } from "./codex-header";
 import { ChatFolderMatch, grokLookupExcludes, grokSessionOwned, grokSummaryFolder, grokSummaryPath, maxGrokSummaryBytes, type TranscriptSessionRef } from "./locator";
 import { emptyTimeline, sameRunning, type ChatEarlierHistory, type ChatImageBlob, type ChatSubagent, type ChatTimeline } from "./model";
@@ -77,6 +79,12 @@ export interface ChatFeedUpdate {
    * Chat's live row starts only then.
    */
   readonly caughtUp?: boolean;
+  /**
+   * While live, the rows of `timeline` a launch cache's count rule counts (cachedRowsMissing): rows the cache keeps
+   * from lines before where this load's first read ended, that read's own and those its read back brought, never
+   * those the follow brought after it. Absent: not known (no first read yet).
+   */
+  readonly loadRows?: number;
 }
 
 /** What the feed follows: at least which agent wrote it; the reader knows how to find it. */
@@ -98,8 +106,8 @@ export interface TranscriptFileReader<S extends FeedSession = FeedSession> {
   locate(session: S): Promise<string | null>;
   /** The file's size in bytes; throws TranscriptNotFoundError when it is gone. */
   size(path: string): Promise<number>;
-  /** Up to `maxBytes` from `offset`; fewer at the end of the file. */
-  read(path: string, offset: number, maxBytes: number): Promise<Uint8Array>;
+  /** Up to `maxBytes` from `offset`; fewer at the end of the file (`options.background`: as a read with identity's). */
+  read(path: string, offset: number, maxBytes: number, options?: TranscriptReadOptions): Promise<Uint8Array>;
 }
 
 /** A watch on a transcript (the relay's `watch`), ended by close(). */
@@ -146,7 +154,57 @@ export interface TranscriptReadOptions {
   readonly omit?: boolean;
   /** Read the file's last `tail` bytes (no size first); the reply's `offset` says where it started. */
   readonly tail?: number;
+  /**
+   * A read nobody waits on: the chat on show's (`shown`) read back before its first screen and its chips'
+   * look-back, and every read of a chat not on show (`warming`). A machine's reader sends such reads as relay
+   * frames of 512 KB (larger ones only as `larger` says), one in flight at a time, the chat on show's first; what the
+   * person waits on (the first read and the follow of the chat on show, a pane's screen, Herdr's requests) goes at
+   * once, behind one such frame at most.
+   */
+  readonly background?: "shown" | "warming";
+  /**
+   * Lines before what the follow holds (the read back, Load earlier, a line's start looked for): a reader that taps
+   * the follow's reads (the chips) takes their lines by offset only, never their size as the file's or their
+   * inode as a replacement, and never moves its live cursor for them.
+   */
+  readonly earlier?: boolean;
+  /**
+   * The chat on show's read back while its saved chat is on show and not handed over (with `background: "shown"`
+   * only; a warming read never carries it): its frames may be larger than 512 KB, as `larger` says before each one.
+   * Still one frame in flight on the machine.
+   */
+  readonly larger?: LargerFrames;
 }
+
+/**
+ * The larger frames of the chat on show's read back while its saved chat (the launch cache) is on show in its place.
+ * Nothing live of that chat shows before the hand-over (a line written meanwhile shows with it), and the hand-over is
+ * what the person waits for. So in that window, and only there, the read back toward the saved rows goes in larger
+ * frames. A pane's screen or a Herdr request asked meanwhile still waits behind one frame at most, a larger one, never
+ * more than behind the 4 MB reads of before there were frames. Every other read keeps its ordinary frames: a warming
+ * chat's, the look-back, a restore of left-out text, Load earlier, the follow, and the read back of an open with no
+ * saved chat on show. Nor does a larger frame make a later read larger: the runs it leaves out are listed as 512 KB
+ * frames would list them (an image fetched on show asks for the same pieces), and that read back's runs are put back
+ * in the machine's lane, in 512 KB frames.
+ */
+export interface LargerFrames {
+  /**
+   * Asked before each frame: the file bytes it may cover, at most `want`; 0, or less than an ordinary frame, means an
+   * ordinary one. 0 from the moment the saved chat was handed over, the chat left the screen (its feed paused) or the
+   * read back was retired (a reset, a replaced file, a cut), while something covers the chat (`onScreen`), and once the
+   * budget is spent.
+   */
+  frame(want: number): number;
+}
+
+/** How large those frames are, and how many bytes of the read back they may cover (its first; past them, ordinary). */
+export interface HandOverFrames {
+  readonly frameBytes: number;
+  readonly budgetBytes: number;
+}
+
+/** 2 MB frames for the first 8 MB of the read back, the size chosen by measurement (chat-mac-open-measure.test.ts). */
+export const standardHandOverFrames: HandOverFrames = { frameBytes: 2 * 1_024 * 1_024, budgetBytes: 8 * 1_024 * 1_024 };
 
 /**
  * A reader (HerdrKit's TranscriptIdentityReading) that can read with the file's size
@@ -321,11 +379,24 @@ export interface ChatColdLoad {
   readonly readBytes?: readonly [number, number];
   /** The screenful's read backs read every byte once: the tail of a line one ends inside waits for the next. */
   readonly readsOnce?: boolean;
+  /**
+   * The most the screenful's read backs bring over the link (absent: no bound but the screenful; the base64 runs a
+   * relay leaves out do not count): they stop there with what they hold, and Load earlier goes on from there. With
+   * less than the smallest of `readBytes` left of it they stop too (no read back asks for less than that unless the
+   * file's start is nearer), the line their last read ended inside left to Load earlier. While nothing at all is on
+   * show (no launch cache either) they read on, to `emptyReadBackBytes` at most. The read back for the launch
+   * cache's rows (`fillCache`) stops at this bound: the cached rows it did not reach are behind Load earlier.
+   */
+  readonly readBackBytes?: number;
+  readonly emptyReadBackBytes?: number;
 }
 
 /**
  * 512 KB first, then a screenful (four turns or 20 items) read back in reads of 1 to 4 MB (`relayReadMax`:
- * one relay frame each); 2 MB reads where a line's start is looked for.
+ * one relay frame each), bringing 16 MB over the link at most (24 MB while nothing shows); 2 MB reads where a
+ * line's start is looked for. A long agent run's screenful takes about 2 MB, a screenful of pictures read without
+ * the relay up to 12.5 MB: the bound keeps every such screen whole and stops a tail with few items short of the
+ * whole file. The follow does not wait for it.
  */
 export const standardColdLoad: ChatColdLoad = {
   window: 512 * 1_024,
@@ -334,6 +405,8 @@ export const standardColdLoad: ChatColdLoad = {
   chunkBytes: 2 * 1_024 * 1_024,
   readBytes: [1_024 * 1_024, 4 * 1_024 * 1_024],
   readsOnce: true,
+  readBackBytes: 16 * 1_024 * 1_024,
+  emptyReadBackBytes: 24 * 1_024 * 1_024,
 };
 
 /** A cold load as the feed runs it (every field given). */
@@ -345,12 +418,16 @@ interface ColdLoad {
   readonly items: number;
   readonly readBytes: readonly [number, number];
   readonly readsOnce: boolean;
+  /** `Infinity`: no bound but the screenful. */
+  readonly readBackBytes: number;
+  readonly emptyReadBackBytes: number;
 }
 
 function coldLoad(cold: ChatColdLoad): ColdLoad {
   const chunkBytes = Math.max(1, cold.chunkBytes);
   const range = cold.readBytes ?? [chunkBytes, chunkBytes];
   const least = Math.max(1, range[0]);
+  const readBackBytes = cold.readBackBytes === undefined ? Infinity : Math.max(1, cold.readBackBytes);
   return {
     window: Math.max(1, cold.window),
     turns: Math.max(1, cold.turns),
@@ -358,6 +435,8 @@ function coldLoad(cold: ChatColdLoad): ColdLoad {
     items: cold.items === undefined ? Infinity : Math.max(1, cold.items),
     readBytes: [least, Math.max(least, range[1])],
     readsOnce: cold.readsOnce === true,
+    readBackBytes,
+    emptyReadBackBytes: Math.max(readBackBytes, cold.emptyReadBackBytes ?? readBackBytes),
   };
 }
 
@@ -445,6 +524,13 @@ export interface ChatFeedOptions {
   readonly lookBack?: ChatLookBack;
   /** The look-back's time budget (absent: `lookBackMs`). */
   readonly lookBackMs?: number;
+  /** The read back's larger frames while a saved chat is on show (absent: `standardHandOverFrames`). */
+  readonly handOverFrames?: HandOverFrames;
+  /**
+   * Whether this chat's Chat is what the person sees now (nothing covers it: Settings over the panes), asked with each
+   * larger frame: while not, ordinary frames, the budget kept for the return (absent: as far as the feed knows, it is).
+   */
+  readonly onScreen?: () => boolean;
 }
 
 /** The folder rule lives with the locator (one copy); re-exported here as the Swift ChatFeed.swift names it. */
@@ -485,6 +571,9 @@ interface Follow<S> {
 interface Work {
   cancelled: boolean;
 }
+
+/** Every follow's resets, all feeds together: a reset count is never another feed's or an earlier reset's. */
+let fileResetSerial = 0;
 
 export class ChatFeed<S extends FeedSession = FeedSession> {
   private readonly reader: TranscriptFileReader<S>;
@@ -527,10 +616,25 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
    */
   private screenToFill = false;
   /**
-   * The items a cold first load reads back to at least (the launch cache's on show while it
-   * does, so the screen never holds fewer), beside its screenful; 0: the screenful alone.
+   * The rows a cold first load reads back until it holds them (the launch cache's on show while it does, so the
+   * screen never holds fewer of them), beside its screenful; no items: the screenful alone.
    */
-  private fillItems = 0;
+  private fillCache: CachedRows = cachedRows(0);
+  /**
+   * The saved chat (`fillCache`) is still on show in this chat's place: from a start with one until the first update
+   * the window takes as the hand-over (holdsCache, the service's rule, on each update it gets), for good. Only then
+   * does the read back go in larger frames (`largerFrames`).
+   */
+  private savedOnShow = false;
+  /** The read back's larger frames: their size and budget, and the bytes of the budget this start has left. */
+  private readonly handOverFrames: HandOverFrames;
+  private readonly onScreen: (() => boolean) | undefined;
+  private largerLeft = 0;
+  /**
+   * Where this load's first read ended (null: none yet): rows from lines at or after it came by the follow, and
+   * never count for the launch cache (`loadRows`).
+   */
+  private firstReadEnd: number | null = null;
   /**
    * The screenful's reader between its read backs (the tail of the line its last read ended
    * inside, read once), for the history it read (`windowRevision`) and only while what is held starts where
@@ -542,6 +646,13 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
    * back's), and the end it read to: the bytes its items took, for the next read's size.
    */
   private coldSpan: { from: number; readonly to: number } | null = null;
+  /** The bytes the screenful's read backs brought over the link (the runs a relay left out not counted). */
+  private fillBytes = 0;
+  /** The screenful's read back now running (a newer number ends it), and whether one runs. */
+  private fillRun = 0;
+  private fillLive = false;
+  /** A first load's look-back waits for its screenful (one a pause cut short reads on later). */
+  private lookBackDue = false;
   private loadWaiters: ((live: boolean) => void)[] = [];
 
   private builder: ChatTimelineBuilder;
@@ -580,6 +691,10 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
   path: string | null = null;
   /** The followed file's inode as the last read with identity gave it (null: not known). */
   private fileInode: number | null = null;
+  /** How far the follow has read the followed file: the end of its last whole line read (null: not yet). */
+  private rowEnd: number | null = null;
+  /** The follow's reset count as `rowFile` gives it (`fileResetSerial`: a number no other reset of any feed had). */
+  private fileResets = 0;
   /** The transcript's working folder, once a line has given it. */
   transcriptFolder: string | null = null;
   /** The followed Grok session's folder (its summary.json's info.cwd). */
@@ -620,6 +735,8 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     this.cold = options.cold === undefined ? null : coldLoad(options.cold);
     this.lookBack = options.lookBack ?? null;
     this.lookBackBudgetMs = Math.max(0, options.lookBackMs ?? lookBackMs);
+    this.handOverFrames = options.handOverFrames ?? standardHandOverFrames;
+    this.onScreen = options.onScreen;
     this.builder = new ChatTimelineBuilder(this.maxItems, this.historyCap);
     this.subagentReader = options.subagentReader ?? reader;
     this.stepsShown = options.stepsShown ?? (() => true);
@@ -825,6 +942,8 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
         reset: () => {
           if (this.watched !== watched) return;
           this.rereadFile = file;
+          // What is read earlier from now on would be the old file's.
+          if (this.isCurrent(current)) this.retireEarlier();
           ended();
         },
         gone: ended,
@@ -962,12 +1081,12 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     // base64; a run's bytes stay filler), else an untapped read where the reader has one. What
     // came over the link is counted.
     const read = async (offset: number, maxBytes: number): Promise<Uint8Array> => {
-      const leftOut = isRangeReading(reader) && !isStoreFormat(this.format) ? await reader.readRange(file, offset, maxBytes, { omit: true }) : null;
+      const leftOut = isRangeReading(reader) && !isStoreFormat(this.format) ? await reader.readRange(file, offset, maxBytes, { omit: true, background: "shown" }) : null;
       if (leftOut !== null) {
         this.bytesRead += keptLength(leftOut.data.length, leftOut.omitted);
         return leftOut.data;
       }
-      const bytes = await (isUntappedReading(reader) ? reader.readUntapped(file, offset, maxBytes) : reader.read(file, offset, maxBytes));
+      const bytes = await (isUntappedReading(reader) ? reader.readUntapped(file, offset, maxBytes) : reader.read(file, offset, maxBytes, { background: "shown" }));
       this.bytesRead += bytes.length;
       return bytes;
     };
@@ -998,31 +1117,41 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
 
   // MARK: relay v1.2 reads
 
-  /** What fetches the transcript's ranges (rule 5): past the chips' tap when the reader has one; null: none. */
-  private rangeReader(): RangeReading | null {
+  /**
+   * What fetches the transcript's ranges (rule 5): past the chips' tap when the reader has one, with `options` (a
+   * read nobody waits on goes in the machine's lane); null: none.
+   */
+  private rangeReader(options?: TranscriptReadOptions): RangeReading | null {
     const reader = this.reader;
-    if (isRangeReading(reader)) return { readWithIdentity: (path, offset, maxBytes) => reader.readRange(path, offset, maxBytes) };
-    return isTranscriptIdentityReading(reader) ? { readWithIdentity: (path, offset, maxBytes) => reader.readWithIdentity(path, offset, maxBytes) } : null;
+    if (isRangeReading(reader)) {
+      return { readWithIdentity: (path, offset, maxBytes) => (options === undefined ? reader.readRange(path, offset, maxBytes) : reader.readRange(path, offset, maxBytes, options)) };
+    }
+    if (!isTranscriptIdentityReading(reader)) return null;
+    return { readWithIdentity: (path, offset, maxBytes) => (options === undefined ? reader.readWithIdentity(path, offset, maxBytes) : reader.readWithIdentity(path, offset, maxBytes, options)) };
   }
 
   /**
    * Rule 1: a read with base64 runs left out while the relay is up (the file's bytes, each run filled, and the
    * runs), else a plain read; null when the reply is another file's than `ino` (replaced: the follow
-   * reads it again). A relay that refuses `omit` gets plain reads (the reader learns it once).
+   * reads it again). A relay that refuses `omit` gets plain reads (the reader learns it once). Its bytes are
+   * before what the follow holds (`earlier`); `background`: a read nobody waits on (TranscriptReadOptions), in larger
+   * frames as `larger` says (the read back while a saved chat is on show).
    */
-  private async readLeavingOut(file: string, offset: number, maxBytes: number, ino: number | null): Promise<LeftOutRead | null> {
+  private async readLeavingOut(file: string, offset: number, maxBytes: number, ino: number | null, background = false, larger?: LargerFrames): Promise<LeftOutRead | null> {
     const reader = this.reader;
+    const options: TranscriptReadOptions = background
+      ? { omit: true, earlier: true, background: "shown", ...(larger === undefined ? {} : { larger }) }
+      : { omit: true, earlier: true };
     if (!isStoreFormat(this.format) && isTranscriptIdentityReading(reader)) {
-      const read = await reader.readWithIdentity(file, offset, maxBytes, { omit: true });
+      const read = await reader.readWithIdentity(file, offset, maxBytes, options);
       if (read !== null) {
         if (ino !== null && read.ino !== ino) return null;
-        // Kept at once: the chips' tap applies a read it held.
-        if (isStartOverListening(reader)) reader.keptIdentityRead(file);
+        // Nothing to keep: the chips' tap holds none of an earlier read (it takes its lines by offset).
         this.bytesRead += keptLength(read.data.length, read.omitted);
         return { data: read.data, omitted: read.omitted ?? [] };
       }
     }
-    const data = await reader.read(file, offset, maxBytes);
+    const data = await reader.read(file, offset, maxBytes, background ? { earlier: true, background: "shown" } : { earlier: true });
     this.bytesRead += data.length;
     return { data, omitted: [] };
   }
@@ -1036,11 +1165,13 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
    *
    * A whole-line reread that fails (no relay now, the file replaced) is a failed read of that
    * line: it comes back `unread`, never parsed with its placeholders; the caller keeps its cursor there.
+   * `inLane`: those reads go in the machine's lane as the chat on show's, in 512 KB frames, one in flight (the read
+   * back of a saved chat on show, which takes larger frames: what it left out is put back without them).
    */
-  private async readyLines(file: string, lines: readonly TranscriptLine[], ino: number | null): Promise<ReadyLine[]> {
+  private async readyLines(file: string, lines: readonly TranscriptLine[], ino: number | null, inLane = false): Promise<ReadyLine[]> {
     const plans = lines.map((line) => (line.blobs === undefined || line.blobs.length === 0 ? null : blobsToRestore(line.text, line.blobs)));
     const wanted = plans.some((plan) => plan !== null && (plan.whole || plan.restore.length > 0));
-    const reader = wanted ? this.rangeReader() : null;
+    const reader = wanted ? this.rangeReader(inLane ? { background: "shown" } : undefined) : null;
     const fetched = await Promise.all(
       lines.map((line, index) => {
         const plan = plans[index];
@@ -1083,33 +1214,126 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     return fetchImageBase64(reader, { ...blob, ino: blob.ino ?? this.fileInode });
   }
 
-  private async fillScreen(cold: ColdLoad, current: number): Promise<void> {
+  /**
+   * The screenful's read backs, beside the follow (which reads on meanwhile, never waiting for them); when they are
+   * done, what the first load holds back for them goes on (`loadSettled`). A start over or a newer run ends them.
+   */
+  private startFill(cold: ColdLoad, file: string, current: number): void {
+    this.fillRun += 1;
+    const run = this.fillRun;
+    this.fillLive = true;
+    const done = (): void => {
+      if (run !== this.fillRun) return;
+      this.fillLive = false;
+      if (!this.isCurrent(current) || this.screenToFill) return;
+      this.loadSettled(file, current);
+      // A Claude session's running subagents' steps, once the load is done (the follow's passes go on doing so).
+      this.endHiddenSteps();
+      if (this.format === "claude" && !this.newerWaiting && this.firstLoadDone) this.scheduleSteps(file, current);
+    };
+    void this.fillScreen(cold, current, run).then(done, done);
+  }
+
+  /** The first load is done (its screenful in, or none due): its look-back is scheduled and `loaded()` answers. */
+  private loadSettled(file: string, current: number): void {
+    // What the screenful did not name, read on for (the chips only): once
+    // the load is done, beside the follow (never holding it up), from where the
+    // screenful ended, once it has (never the bytes it is still to read).
+    if (this.lookBackDue && !this.screenToFill) {
+      this.lookBackDue = false;
+      this.lookBackFrom = this.historyStart;
+    }
+    if (!this.firstLoadDone && this.state.status === "live") {
+      this.firstLoadDone = true;
+      this.finishLoadWaiters(true);
+    }
+    if (this.lookBackFrom !== null && this.firstLoadDone) {
+      const from = this.lookBackFrom;
+      this.lookBackFrom = null;
+      this.scheduleLookBack(file, from, lookBackBytes, this.lookBackBudgetMs, current);
+    }
+  }
+
+  private async fillScreen(cold: ColdLoad, current: number, run: number): Promise<void> {
     let last: number | null = null;
     for (;;) {
       const start = this.historyStart;
-      if (!this.isCurrent(current) || this.paused || !this.needsFill(cold)) break;
+      if (!this.isCurrent(current) || this.paused || run !== this.fillRun || !this.needsFill(cold)) break;
       if (start === null || start <= 0 || start === last || this.builder.isAtHistoryCap) break;
       last = start;
       // Sized by the items and whole turns read so far (the plain load: `chunkBytes`); the
-      // cache's items to reach (`fillItems`): by the items only.
+      // cached rows the cache still stands for (`fillCache`, up to its oldest): by the items only.
       const held = this.shownItemCount;
-      const want = Math.max(this.fillItems, cold.items === Infinity ? held + 1 : cold.items);
+      const missing = this.cachedMissing();
+      const cachedTarget = missing > 0 ? held + missing : 0;
+      const want = Math.max(cachedTarget, cold.items === Infinity ? held + 1 : cold.items);
       const spanned = this.coldSpan === null ? 0 : Math.max(0, this.coldSpan.to - this.coldSpan.from);
       const shown = this.builder.timeline.turns;
-      const turns = held < this.fillItems ? null : { whole: shown.filter((turn) => !turn.isPartial).length, held: shown.length, want: cold.turns };
-      const bytes = coldNextRead(cold.readBytes, held, want, spanned, turns);
+      const turns = missing > 0 ? null : { whole: shown.filter((turn) => !turn.isPartial).length, held: shown.length, want: cold.turns };
+      // No read past the bound, for the launch cache's rows too.
+      const room = this.readBackBound(cold, held) - this.fillBytes;
+      // The bound's last bytes: with less than the smallest ordinary read left, a read of that size would be followed
+      // by more of it until it crossed the line it ended inside (one byte left: a request a byte). The read back
+      // stops there instead, the bound reached, unless the file's start lies within it; Load earlier reads on from
+      // the last whole line, in ordinary reads.
+      if (room < cold.readBytes[0] && start > room) break;
+      const bytes = Math.max(1, Math.min(coldNextRead(cold.readBytes, held, want, spanned, turns), room));
       // Twice the items missing are parsed at most (the seam may take a few).
-      const target = Math.max(this.fillItems, cold.items);
+      const target = Math.max(cachedTarget, cold.items);
       const parse = cold.readsOnce && Number.isFinite(target) ? 2 * Math.max(1, target - held) : null;
-      await this.loadEarlierIn(bytes, bytes, cold.readsOnce, parse);
-      if (this.earlierFailed) break;
+      await this.loadEarlierIn(bytes, bytes, cold.readsOnce, parse, this.largerFrames(run, current));
+      if (this.earlierFailed || run !== this.fillRun) break;
     }
     // Paused, it reads on after the resume; else the screenful is done (or cannot be: the file's start, the
-    // cap, a failed read).
-    if (!this.isCurrent(current) || this.paused) return;
+    // cap, its bound, a failed read).
+    if (!this.isCurrent(current) || this.paused || run !== this.fillRun) return;
     this.screenToFill = false;
     this.fillCarry = null;
     if (this.state.status === "live" && !sameTimeline(this.snapshot, this.timeline)) this.publish({ status: "live" }, this.snapshot);
+  }
+
+  /**
+   * The bound of the screenful's read backs with `held` items in the live timeline: the larger one only while
+   * nothing at all is on show, the live timeline empty and no launch cache on show in its place.
+   */
+  private readBackBound(cold: ColdLoad, held: number): number {
+    return held === 0 && this.fillCache.items === 0 ? cold.emptyReadBackBytes : cold.readBackBytes;
+  }
+
+  /**
+   * The larger frames of this read back (`run`) while its saved chat is on show (none: no saved chat on show at its
+   * start). Answered before each frame from what holds then: ordinary from the frame after the hand-over, a pause
+   * (the chat left the screen) or the run's end (retired, started over; a retire spends the budget whole), and past
+   * the start's budget, which a resume of the same start goes on spending; none while the chat is covered
+   * (`onScreen`), and again once it is not.
+   */
+  private largerFrames(run: number, current: number): LargerFrames | undefined {
+    if (!this.savedOnShow) return undefined;
+    return {
+      frame: (want) => {
+        if (!this.savedOnShow || this.paused || !this.isCurrent(current) || run !== this.fillRun || this.largerLeft <= 0) return 0;
+        // Covered (Settings over the panes): an ordinary frame, what is left of the budget kept for the return.
+        if (this.onScreen !== undefined && !this.onScreen()) return 0;
+        const bytes = Math.max(0, Math.min(Math.floor(want), this.handOverFrames.frameBytes, this.largerLeft));
+        this.largerLeft -= bytes;
+        return bytes;
+      },
+    };
+  }
+
+  /**
+   * The launch cache's rows the live read still lacks, by the rule the service's hold reads (cachedRowsMissing, with
+   * `loadRows`): new rows the follow brought never stand for them.
+   */
+  private cachedMissing(): number {
+    if (this.fillCache.items <= 0) return 0;
+    const timeline = this.builder.timeline;
+    return cachedRowsMissing(this.fillCache, timeline, this.loadRowsOf(timeline));
+  }
+
+  /** The rows of `timeline` (the builder's) a launch cache's count rule counts (ChatFeedUpdate.loadRows); null: no first read yet. */
+  private loadRowsOf(timeline: ChatTimeline): number | null {
+    return this.firstReadEnd === null ? null : this.builder.rowsBefore(this.firstReadEnd, timeline, cacheKeeps);
   }
 
   /** The display items on show. */
@@ -1119,11 +1343,15 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
 
   /**
    * A cold first load reads earlier while the timeline holds less than a screenful
-   * (`cold.turns` turns or `cold.items` items) or fewer items than `fillItems`.
+   * (`cold.turns` turns or `cold.items` items), or while the launch cache on show stands for rows it lacks
+   * (`fillCache`: up to the cache's oldest row), and only while its read backs are within their bound (the larger
+   * one while nothing shows).
    */
   private needsFill(cold: ColdLoad): boolean {
     const items = this.shownItemCount;
-    return (this.builder.timeline.turns.length < cold.turns && items < cold.items) || items < this.fillItems;
+    if (!(this.fillBytes < this.readBackBound(cold, items))) return false;
+    if (this.cachedMissing() > 0) return true;
+    return this.builder.timeline.turns.length < cold.turns && items < cold.items;
   }
 
   /** Snapshots as they change. Returns the unsubscribe. */
@@ -1137,10 +1365,10 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
    * once. `paneFolders` are the pane's working folders; empty skips the folder
    * check. Starting what is already followed is ignored while loading or live.
    *
-   * `fillItems`: the items its cold first load reads back to at least (the launch cache's
-   * on show), beside its screenful.
+   * `fill`: the launch cache on show, whose rows its cold first load reads back for (until it holds the oldest,
+   * within its byte bound; a count alone: at least that many items), beside its screenful.
    */
-  start(session: S | null, paneFolders: readonly string[] = [], fillItems = 0): void {
+  start(session: S | null, paneFolders: readonly string[] = [], fill: number | CachedRows = 0): void {
     const folders = paneFolders.filter((folder) => ChatFolderMatch.normalised(folder).length > 0);
     const follow = session === null ? null : { session, paneFolders: folders };
     if (
@@ -1154,7 +1382,10 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     }
     this.cancelWork();
     this.moved = false;
-    this.fillItems = Math.max(0, fillItems);
+    this.fillCache = typeof fill === "number" ? cachedRows(fill) : fill;
+    // A saved chat on show: its read back may take larger frames, within this start's budget.
+    this.savedOnShow = this.fillCache.items > 0;
+    this.largerLeft = this.savedOnShow ? Math.max(0, this.handOverFrames.budgetBytes) : 0;
     this.followed = follow;
     const current = this.generation;
     this.publish({ status: "loading" }, emptyTimeline);
@@ -1209,16 +1440,36 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     this.followed = null;
     this.path = null;
     this.fileInode = null;
+    this.rowEnd = null;
     this.codexProof = null;
     this.transcriptFolder = null;
     this.wakeAll(false);
     this.closeWatch();
     this.rereadFile = null;
     this.firstLoadDone = false;
+    this.lookBackDue = false;
     this.finishLoadWaiters(false);
     // The follow's look-back ends with it.
     this.retireLookBack();
     this.startOver(null, []);
+  }
+
+  /**
+   * The followed file was replaced or cut (a watch's reset, another inode, a shorter size): what is read earlier
+   * from here on would be the old file's. The read back, a Load earlier and the look-back in flight end at once
+   * (their replies are dropped), and nothing but the file's reload settles the first load.
+   */
+  private retireEarlier(): void {
+    // A cut, a replacement or a read from the start: the reset count changes now, before any row of it shows.
+    fileResetSerial += 1;
+    this.fileResets = fileResetSerial;
+    // A read back due or under way retired: its larger frames end, for the read back of the file read again too.
+    if (this.screenToFill || this.fillLive) this.largerLeft = 0;
+    this.windowRevision += 1;
+    this.fillRun += 1;
+    this.fillLive = false;
+    this.fillCarry = null;
+    this.retireLookBack();
   }
 
   /** A new timeline: a new file, or the file replaced. */
@@ -1235,8 +1486,13 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     this.earlierLoading = false;
     this.earlierFailed = false;
     this.screenToFill = false;
+    // A screenful's read back of the timeline before ends with it.
+    this.fillRun += 1;
+    this.fillLive = false;
+    this.fillBytes = 0;
     this.fillCarry = null;
     this.coldSpan = null;
+    this.firstReadEnd = null;
     this.earliestOpening = null;
     this.seamsToAdopt = [];
     this.newerWaiting = false;
@@ -1255,7 +1511,11 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
   }
 
   private get snapshot(): ChatTimeline {
-    return { ...this.builder.timeline, earlier: this.earlierState, newerWaiting: this.newerWaiting };
+    const timeline: ChatTimeline = { ...this.builder.timeline, earlier: this.earlierState, newerWaiting: this.newerWaiting };
+    // The file the rows came from, as far as it was read (a store laid out in pages, or no inode: none).
+    // Claude Code's transcripts only: every other agent's Send settles by the baseline and the clock's slack.
+    if (this.path === null || this.fileInode === null || this.rowEnd === null || this.format !== "claude") return timeline;
+    return { ...timeline, rowFile: { path: this.path, inode: this.fileInode, end: this.rowEnd, starts: this.builder.userStarts(timeline), resets: this.fileResets } };
   }
 
   /** After lines were applied: whether a trim moved the loaded start. */
@@ -1423,6 +1683,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
   private codexReplaced(follower: TranscriptFollower, file: string): void {
     this.codexProof = null;
     follower.reset();
+    this.retireEarlier();
     if (isStartOverListening(this.reader)) this.reader.startingOver(file, true);
   }
 
@@ -1483,8 +1744,6 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     let readRevision: number | null = null;
     // The followed file's inode as the last combined read gave it (null: not known).
     let inode: number | null = null;
-    // A first load's look-back waits for its screenful (one a pause cut short reads on later).
-    let lookBackDue = false;
     while (this.isCurrent(current)) {
       // Not on show, nothing is read.
       await this.waitWhilePaused(current);
@@ -1537,6 +1796,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
             // without it, e.g. before the relay was up) is not taken as the baseline: read from the start.
             if (inode === null || inode !== combined.ino) {
               follower.reset();
+              this.retireEarlier();
               if (isStartOverListening(reader)) reader.startingOver(file, true);
             } else if (combined.size >= follower.offset) polled = { offset: follower.offset, data: combined.data, omitted: combined.omitted ?? [] };
             inode = combined.ino;
@@ -1563,6 +1823,8 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
         const tailed = tailRead !== null && request !== null && startsOver(request) && (tailRead.offset ?? 0) === request.offset ? tailRead : null;
         if (request !== null) {
           if (startsOver(request)) {
+            // A reload (the file replaced or cut): what is read earlier of the old file ends before any wait here.
+            this.retireEarlier();
             // A format whose folder and version are in its header (Pi/omp, Copilot, Droid, Kimi) reads the file's
             // head first, one bounded read, before a line of this load is parsed or shown: a version it doesn't know
             // is unrecognisedFormat, and every parser of the file carries the header, so the load's first lines
@@ -1643,14 +1905,18 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
             if (!startsOver(request) && inode !== null && inode !== identified.ino) {
               // Replaced since the size: from its start, next pass.
               follower.reset();
+              this.retireEarlier();
               inode = null;
               if (isStartOverListening(reader)) reader.startingOver(file, true);
               continue;
             }
             inode = identified.ino;
-            // Shorter than the size this read was planned from (truncated in place) or than its offset: the
-            // bytes are dropped and the next pass plans again from the reply's size.
+            // Shorter than the size this read was planned from or than its offset: the bytes are dropped and the
+            // next pass plans again from the reply's size. Below the followed cursor (cut there): what is read earlier
+            // of the old bytes ends now, before that pass's waits (a reply already on its way lands nothing). Still
+            // past the cursor: the history read stands, and the read back goes on.
             if (identified.size < size || identified.size < request.offset) {
+              if (identified.size < request.offset) this.retireEarlier();
               readingTo = identified.size;
               continue;
             }
@@ -1775,6 +2041,8 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           // read again).
           if (startsOver(request)) {
             this.coldSpan = { from: Math.min(request.offset, this.historyStart ?? request.offset), to: request.offset + bytes.length };
+            // Rows from lines after this load's first read came by the follow: they never count for the launch cache.
+            this.firstReadEnd = request.offset + bytes.length;
             const windowStart = follower.windowStart;
             if (
               this.cold !== null &&
@@ -1804,6 +2072,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           this.screenToFill = this.needsFill(this.cold) && (this.historyStart ?? 0) > 0 && !this.builder.isAtHistoryCap;
           if (!this.screenToFill) this.fillCarry = null;
         }
+        this.rowEnd = follower.offset;
         const snapshot = this.snapshot;
         // Read to the end the size gave, nothing waiting.
         const reachedEnd = !behind && !this.newerWaiting && !unread;
@@ -1815,28 +2084,14 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           this.caught = reachedEnd;
           this.publish({ status: "live" }, snapshot);
         }
-        // A cold first load reads earlier only as far as a screenful of turns plus one;
-        // one a pause cut short reads on after the resume.
-        if (this.screenToFill && this.cold !== null) {
-          await this.fillScreen(this.cold, current);
-          if (!this.isCurrent(current)) return;
-        }
-        // What the screenful did not name, read on for (the chips only): once
-        // the load is done, beside the follow (never holding it up), from where the
-        // screenful ended, once it has (never the bytes it is still to read).
-        if (startedOver) lookBackDue = true;
-        if (lookBackDue && !this.screenToFill) {
-          lookBackDue = false;
-          this.lookBackFrom = this.historyStart;
-        }
-        if (!this.firstLoadDone && this.state.status === "live") {
-          this.firstLoadDone = true;
-          this.finishLoadWaiters(true);
-        }
-        if (this.lookBackFrom !== null && this.firstLoadDone) {
-          const from = this.lookBackFrom;
-          this.lookBackFrom = null;
-          this.scheduleLookBack(file, from, lookBackBytes, this.lookBackBudgetMs, current);
+        // A cold first load reads earlier only as far as a screenful of turns plus one (or its bound), beside the
+        // follow: what is new is read and shown meanwhile. One a pause cut short reads on after the resume.
+        if (startedOver) this.lookBackDue = true;
+        // After a reset that came during this pass the reload comes next, and only it settles the first load.
+        if (this.rereadFile !== file) {
+          if (this.screenToFill && this.cold !== null) {
+            if (!this.fillLive) this.startFill(this.cold, file, current);
+          } else this.loadSettled(file, current);
         }
         // A Claude session's running subagents' steps (never a failure of the chat's),
         // once the load is done, beside the follow; a pass Chat was hidden during ends first.
@@ -1871,9 +2126,9 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
    * `resume`: a cold screenful's read back: it takes on the reader the one before it left
    * (when what is held still starts where that one ended), so the tail of the line it ended inside is not read
    * again, and leaves its own for the next. `parseItems`: a read back that parses only as many of its newest
-   * lines as hold that many items.
+   * lines as hold that many items. `larger`: that read back's larger frames while a saved chat is on show.
    */
-  private async loadEarlierIn(stepBytes: number, chunkBytes: number, resume = false, parseItems: number | null = null): Promise<void> {
+  private async loadEarlierIn(stepBytes: number, chunkBytes: number, resume = false, parseItems: number | null = null, larger?: LargerFrames): Promise<void> {
     if (this.state.status !== "live" || this.earlierLoading || this.builder.isAtHistoryCap) return;
     const file = this.path;
     const format = this.format;
@@ -1921,13 +2176,15 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
         if (read === null) break;
         let got: LeftOutRead | null;
         try {
-          // Relay rule 1: with runs left out while the relay is up; another file: a failed read.
-          got = await this.readLeavingOut(file, read.offset, read.maxBytes, this.fileInode);
+          // Relay rule 1: with runs left out while the relay is up; another file: a failed read. A screenful's
+          // read back is one nobody waits on (the follow shows what is new meanwhile).
+          got = await this.readLeavingOut(file, read.offset, read.maxBytes, this.fileInode, resume, resume ? larger : undefined);
         } catch {
           return this.earlierEnded(load, current, revision, true);
         }
         if (!this.isEarlierLoadCurrent(current, revision)) return this.earlierEnded(load, current, revision);
         if (got === null) return this.earlierEnded(load, current, revision, true);
+        if (resume) this.fillBytes += keptLength(got.data.length, got.omitted);
         if (resume && this.coldSpan !== null) this.coldSpan.from = Math.min(this.coldSpan.from, read.offset);
         const chunk = earlierReader.consume(read.offset, got.data, got.omitted);
         // Fewer bytes than asked: the file changed under the read.
@@ -1946,7 +2203,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
         // Relay rules 3, 5, 6: the lines about to be parsed, what they need put back put back (once).
         const due = lines.slice(parsedFrom).filter((line) => line.blobs !== undefined && !ready.has(line));
         if (due.length > 0) {
-          const made = await this.readyLines(file, due, this.fileInode);
+          const made = await this.readyLines(file, due, this.fileInode, resume && larger !== undefined);
           if (!this.isEarlierLoadCurrent(current, revision)) return this.earlierEnded(load, current, revision);
           // A line not read again whole is a failed read: nothing of this load is kept (what is
           // held still starts where it did, so the next load reads it again).
@@ -1967,6 +2224,8 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
       // but never before a whole line was read past.
       if (older.heldItemCount > 0 || earlierReader.reachedStart) break;
       if (steps >= earlierStepsWhileEmpty && earlierReader.end < start) break;
+      // A screenful's read back is one step once a whole line is read past: the screenful reads on (within its bound).
+      if (resume && earlierReader.end < start) break;
       // A screenful's read back stops at a pause between its reads (nothing is read while
       // paused, and its steps are one read each); its reader is carried, the resume reads on.
       if (resume && this.paused) break;
@@ -2086,7 +2345,13 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     this.timeline = timeline;
     this.publishedCaught = caughtUp;
     if (unchanged && state.status !== "loading") return;
-    const update = { state, timeline, caughtUp };
+    const loadRows = state.status === "live" ? this.loadRowsOf(timeline) : null;
+    // The window hands the saved chat over on the first update its rule does not hold it for (the service's
+    // `received`: neither the first loading one, empty, nor a live one holdsCache holds); the larger frames end then.
+    if (this.savedOnShow && !(state.status === "loading" && timeline.turns.length === 0) && !(state.status === "live" && holdsCache(this.fillCache, timeline, loadRows))) {
+      this.savedOnShow = false;
+    }
+    const update: ChatFeedUpdate = loadRows === null ? { state, timeline, caughtUp } : { state, timeline, caughtUp, loadRows };
     for (const listener of this.listeners) listener(update);
   }
 }

@@ -133,8 +133,8 @@ describe("a pick while the pane works or shows a dialog", () => {
     expect(sends).toHaveLength(0);
     picks.sync(key, context("idle"));
     expect(sends.map((sent) => sent.text).sort()).toEqual(["/effort max", "/model fable"]);
-    // A pick goes only while the agent is at its prompt at its turn.
-    for (const sent of sends) expect(sent.binding).toEqual({ ...binding, atPromptOnly: true });
+    // A pick goes only while the agent is at its prompt at its turn; one that was held has main read its screen first.
+    for (const sent of sends) expect(sent.binding).toEqual({ ...binding, atPromptOnly: true, readsScreen: true });
     picks.sync(key, context("idle"));
     expect(sends).toHaveLength(2);
   });
@@ -167,7 +167,7 @@ describe("a pick while the pane works or shows a dialog", () => {
     const unnamed = { ...binding, session: null };
     picks.pick(context("working", { binding: unnamed }), { kind: "effort", value: "low", label: "Low" });
     picks.sync(key, context("idle"));
-    expect(sends.map((sent) => sent.binding)).toEqual([{ ...unnamed, atPromptOnly: true }]);
+    expect(sends.map((sent) => sent.binding)).toEqual([{ ...unnamed, atPromptOnly: true, readsScreen: true }]);
   });
 });
 

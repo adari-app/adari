@@ -14,12 +14,19 @@ import { ssh2UploadSftp } from "./uploads/sftp";
 const noSuchFile = 2;
 const typeMask = 0o170000;
 
-function infoOf(stats: Pick<Stats, "mode" | "size">): StartFileInfo {
+/**
+ * A stat's answer. The time is SFTP's whole seconds; This Mac's local calls (herdr/local.ts) also give it to the
+ * millisecond and the inode, which the shared sidebar file's poll compares (sidebar-shared.ts in main).
+ */
+function infoOf(stats: Pick<Stats, "mode" | "size"> & { readonly mtime?: number; readonly mtimeMs?: number; readonly ino?: number }): StartFileInfo {
   const type = stats.mode & typeMask;
+  const modifiedMs = typeof stats.mtimeMs === "number" && Number.isFinite(stats.mtimeMs) ? stats.mtimeMs : typeof stats.mtime === "number" && Number.isFinite(stats.mtime) ? stats.mtime * 1_000 : undefined;
   return {
     kind: type === 0o100000 ? "file" : type === 0o040000 ? "directory" : type === 0o120000 ? "symlink" : "other",
     mode: stats.mode & 0o7777,
     size: Number.isFinite(stats.size) ? stats.size : 0,
+    ...(modifiedMs === undefined ? {} : { modifiedMs }),
+    ...(typeof stats.ino === "number" && Number.isFinite(stats.ino) ? { ino: stats.ino } : {}),
   };
 }
 

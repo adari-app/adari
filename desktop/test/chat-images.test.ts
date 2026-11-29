@@ -23,7 +23,7 @@ vi.mock("react", async (importOriginal) => {
   return { ...actual, ...hooks, default: { ...actual, ...hooks } };
 });
 
-const { PendingBubble, Thumb, PictureViewer, pictureViewer } = await import("../src/renderer/chat/ChatView");
+const { PendingBubble, Thumb, PictureViewer, pictureViewer, UserBubble } = await import("../src/renderer/chat/ChatView");
 const { localPictures } = await import("../src/renderer/components/composer-drafts");
 
 const folder = "/Users/fixture/.herdr-companion-attachments-0123456789abcdef0123456789abcdef";
@@ -62,8 +62,8 @@ describe("the user's pending bubble", () => {
     const message = { id: "p1", key: "h/w1:p1", text: joinedMessage("look at this", [shot, log]), match: "", attachments: { paths: [], count: 0 }, sentAtMs: Date.now(), state: "sent", scope: null };
     const bubble = new HookHost(PendingBubble as (props: object) => unknown, { message, working: false, now: Date.now(), onMenu: () => undefined });
     bubble.render();
-    const text = elements(bubble.tree).find((e) => e.props["className"] === "bubble");
-    expect(text?.props["children"]).toBe("look at this");
+    const text = elements(bubble.tree).find((e) => e.type === UserBubble);
+    expect(text?.props["text"]).toBe("look at this");
     const thumbs = elements(bubble.tree).filter((e) => e.type === Thumb);
     expect(thumbs.map((t) => (t.props["attachment"] as { path: string }).path)).toEqual([shot]);
     const files = elements(bubble.tree).filter((e) => e.props["className"] === "file-chip");

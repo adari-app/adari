@@ -39,8 +39,9 @@ import type { CursorFooterEvent, CursorPickResult, GrokPickResult, HerdrDesktopB
 import { approvalMode, bypassStartNote, isOfferedMode, unknownModeLabel, type ModeAgent, type ModeIcon } from "../../shared/approval-modes";
 import type { ContextLimits } from "../../shared/context-meter";
 import type { CompactOutcome } from "../../shared/drafts";
+import type { PanePrompt } from "../../shared/prompt/view";
 import { agentStatusFromWire, type AgentStatus } from "../../shared/sidebar-model";
-import { isCompactCommand, isPaneChangedNote, notAtPromptText, runBindingOf, type SendBinding } from "../../shared/send-binding";
+import { isCompactCommand, isPaneChangedNote, notAtPromptText, runBindingOf, screenNotReadyText, type SendBinding } from "../../shared/send-binding";
 import {
   cursorEffortChip,
   cursorEfforts,
@@ -53,6 +54,7 @@ import {
   grokWindowWord,
   modelFamily,
   pickCommand,
+  readMark,
   type AgentSettings,
   type ChipAgent,
   type ChipKind,
@@ -288,11 +290,31 @@ interface Pick extends PickWait {
   /** The order picks were made in (the newest one names the model and effort). */
   readonly seq: number;
   sentAt: number;
-  /** Compact: the transcript's newest compaction when it went (a newer one confirms it). */
-  baseline: number;
+  /**
+   * Compact: the newest transcript line the chips had read when its command went (readMark; -1: none named a value).
+   * Only a compaction (or Claude's word that one failed) past it ends the wait. Null while it is held, and after it
+   * went while the chat had not been read: the first read of its session sets it, and nothing in that read ends it.
+   */
+  mark: number | null;
   /** Codex: its newest turn_context read when the line went (PaneSettings.modeAt; -1: none). */
   turnAt?: number;
   readonly onSent: (() => void) | null;
+  /** The pane's status when it last went (sync and pick pass it). */
+  wentAt?: AgentStatus;
+}
+
+/**
+ * A pane's screen guard, for the run it was set on: a held pick went with main's read of the screen right before its
+ * text. While it stands every pick for the pane and run (one that replaces a held one, follows it, or is made while
+ * that read is out) goes only through the same read; it ends when a read lets a line go, or the run changes.
+ */
+interface ScreenGuard {
+  readonly binding: SendBinding;
+  /**
+   * A read showed a question or no empty box while Herdr said the agent was at its prompt: the status it went at.
+   * The pane's picks stay held until its status is another, or the question watch sees its question go.
+   */
+  recheck?: AgentStatus;
 }
 
 /**
@@ -316,8 +338,6 @@ const codexNamed = (pick: Pick): boolean => pick.agent === "codex" && pick.reque
 interface PickWait {
   /** A `/compact` line you typed (its words are yours: they come back if it does not go). */
   readonly typed: boolean;
-  /** Claude's Compact: the newest compaction-failed line when it went (a newer one ends it). */
-  failBaseline: number;
   /** Claude's Compact: the last time it was seen working in a period that can still be its own. */
   activeAt: number;
   /** Claude's Compact: the working periods seen since it went, and whether one runs now. */
@@ -376,7 +396,7 @@ const atPrompt = (status: AgentStatus): boolean => status === "idle" || status =
 
 /** A new pick's wait fields (`typed`: a `/compact` line you typed). */
 function waitFields(typed: boolean): PickWait {
-  return { typed, failBaseline: -1, activeAt: 0, periods: 0, working: false, endsAt: null };
+  return { typed, activeAt: 0, periods: 0, working: false, endsAt: null };
 }
 
 /** Claude's Compact (typed or the ring's): its wait is bounded by compactEnd. */
@@ -472,6 +492,12 @@ function refusalNote(message: string): string {
 
 export class AgentPicks {
   private readonly picks = new Map<string, Map<ChipKind, Pick>>();
+  /** Each pane's screen guard (ScreenGuard), for the run it was set on. */
+  private readonly guards = new Map<string, ScreenGuard>();
+  /** Each pane as sync last saw it, for a held pick the question watch wakes. */
+  private readonly contexts = new Map<string, PickContext>();
+  /** The panes main's question watch showed a question on last. */
+  private asking = new Set<string>();
   /** The next pick's place in the order picks were made in. */
   private nextSeq = 0;
   private readonly values = new Map<string, PaneSettings>();
@@ -755,6 +781,24 @@ export class AgentPicks {
     };
   }
 
+  /**
+   * Main's question watch (the readings the needs-you card shows, NeedsCardStore.all): a pane that showed a question and shows none now
+   * wakes its held picks once, when its screen read stopped them, though Herdr's status never changed (the person
+   * answered in the Terminal). They go as at a turn's end, in the same order, each through the same read first.
+   */
+  receivePrompts(prompts: readonly PanePrompt[]): void {
+    const asking = new Set(prompts.filter((prompt) => prompt.reading !== null).map((prompt) => `${prompt.hostId}/${prompt.paneId}`));
+    const gone = Array.from(this.asking).filter((key) => !asking.has(key));
+    this.asking = asking;
+    for (const key of gone) {
+      const guard = this.guards.get(key);
+      const context = this.contexts.get(key);
+      if (guard?.recheck === undefined || context === undefined) continue;
+      delete guard.recheck;
+      this.sync(key, context);
+    }
+  }
+
   /** The Antigravity CLI pane's last row for the pane shown with `binding`, or null (none read, another identity). */
   agyRow(key: string, binding: SendBinding): AgyStatusRow | null {
     const seen = this.agyRows.get(key);
@@ -893,6 +937,10 @@ export class AgentPicks {
       changed = true;
     }
     const picks = this.picks.get(key);
+    // A Compact whose command went before its chat was read: this first read of its session is its mark, so nothing
+    // in it (all written before this read, perhaps before the send) ends the wait.
+    const compact0 = picks?.get("compact");
+    if (compact0 !== undefined && compact0.state !== "held" && compact0.mark === null && inScope(settings, compact0.binding)) compact0.mark = readMark(settings);
     for (const [kind, pick] of Array.from(picks?.entries() ?? [])) {
       if (pick.state !== "sent" || !inScope(settings, pick.binding)) continue;
       if (!this.confirms(pick, settings)) {
@@ -923,7 +971,7 @@ export class AgentPicks {
 
   /** Claude's transcript says a compaction failed since its Compact went. */
   private compactFailed(pick: Pick, settings: AgentSettings): boolean {
-    return pick.agent === "claude" && pick.request.kind === "compact" && (settings.compactFailedAt ?? -1) > pick.failBaseline;
+    return pick.agent === "claude" && pick.request.kind === "compact" && pick.mark !== null && (settings.compactFailedAt ?? -1) > pick.mark;
   }
 
   /** Claude's Compact ended without a compaction: the ring is free, the note says so. */
@@ -973,7 +1021,7 @@ export class AgentPicks {
   }
 
   private confirms(pick: Pick, settings: AgentSettings): boolean {
-    if (pick.request.kind === "compact") return (settings.compactedAt ?? -1) > pick.baseline;
+    if (pick.request.kind === "compact") return pick.mark !== null && (settings.compactedAt ?? -1) > pick.mark;
     // Codex's Effort names its model too: both, as its turn says them.
     if (pick.request.kind === "effort") return settings.effort === pick.request.value && (pick.request.modelPick === undefined || settings.model === pick.request.modelPick.model);
     // A model from the picker: the id or label it expects.
@@ -1057,6 +1105,12 @@ export class AgentPicks {
       this.changed();
       return;
     }
+    // A second Compact from the ring while one runs does nothing (one held on an Antigravity CLI pane too); a
+    // `/compact` you typed keeps its own rules (holdTypedCompact).
+    if (request.kind === "compact" && request.command === undefined) {
+      const state = this.compacting(key, context.binding);
+      if (state === "running" || (context.agent === "agy" && state !== null)) return;
+    }
     const typed = request.kind === "compact" && request.command !== undefined ? request.command.trim() : null;
     // A model, and Codex's Effort (it names the model), only as a model pick main checks; nothing else builds one.
     const namesModel = request.kind === "model" || ((context.agent === "codex" || context.agent === "agy") && request.kind === "effort");
@@ -1069,9 +1123,13 @@ export class AgentPicks {
           ? request.command!
           : namesModel
             ? null
-            : context.agent === "cursor" || context.agent === "grok" || context.agent === "agy"
-              ? null
-              : pickCommand(context.agent, request.kind, request.value, this.settings(key, context.binding));
+            : context.agent === "agy" && request.kind === "compact"
+              ? request.value === "compact"
+                ? "/compact"
+                : null
+              : context.agent === "cursor" || context.agent === "grok" || context.agent === "agy"
+                ? null
+                : pickCommand(context.agent, request.kind, request.value, this.settings(key, context.binding));
     this.notes.delete(key);
     if (command === null) {
       this.say(
@@ -1111,7 +1169,7 @@ export class AgentPicks {
       state: "held",
       seq: this.nextSeq++,
       sentAt: 0,
-      baseline: -1,
+      mark: null,
       onSent,
       ...waitFields(typed !== null),
     };
@@ -1122,7 +1180,11 @@ export class AgentPicks {
     // on its way or sent, it retires for good (one on its way still types; the line typed last is kept apart).
     if (other !== undefined && other.request.modelPick !== undefined) picks.delete(otherKind);
     picks.set(request.kind, pick);
-    if (atPrompt(context.status)) this.go(key, pick);
+    // The pane's screen guard stands (a held pick's read is out, or showed a question at this status): this pick goes
+    // only through the same read, and while a read stopped one it waits with it (the status is no proof of an empty
+    // box).
+    const guard = this.guardOf(key, context.binding);
+    if (guard?.recheck === undefined && atPrompt(context.status)) this.go(key, pick, context.status, guard !== undefined);
     this.changed();
   }
 
@@ -1185,7 +1247,7 @@ export class AgentPicks {
       }
       return;
     }
-    const pick: Pick = { request, agent: "cursor", command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, baseline: -1, onSent, ...waitFields(false) };
+    const pick: Pick = { request, agent: "cursor", command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, mark: null, onSent, ...waitFields(false) };
     picks.set(request.kind, pick);
     if (atPrompt(context.status)) this.go(key, pick);
     this.changed();
@@ -1224,7 +1286,7 @@ export class AgentPicks {
       this.changed();
       return;
     }
-    const pick: Pick = { request, agent: "opencode", command: model, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, baseline: -1, onSent: null, ...waitFields(false) };
+    const pick: Pick = { request, agent: "opencode", command: model, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, mark: null, onSent: null, ...waitFields(false) };
     picks.set("model", pick);
     this.goOpenCode(key, pick);
     this.changed();
@@ -1268,7 +1330,7 @@ export class AgentPicks {
       }
       return;
     }
-    const pick: Pick = { request, agent: "grok", command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, baseline: -1, onSent, ...waitFields(false) };
+    const pick: Pick = { request, agent: "grok", command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, mark: null, onSent, ...waitFields(false) };
     picks.set(request.kind, pick);
     if (atPrompt(context.status)) this.go(key, pick);
     this.changed();
@@ -1317,7 +1379,7 @@ export class AgentPicks {
       this.changed();
       return;
     }
-    const pick: Pick = { request, agent: agent, command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, baseline: -1, onSent: null, ...waitFields(false) };
+    const pick: Pick = { request, agent: agent, command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, mark: null, onSent: null, ...waitFields(false) };
     picks.set("mode", pick);
     if (atPrompt(context.status)) this.go(key, pick);
     this.changed();
@@ -1502,6 +1564,11 @@ export class AgentPicks {
       this.grokSwitches.delete(key);
       this.changed();
     }
+    // The screen guard belongs to its run; a pick held by it goes no sooner than the pane's next change of status.
+    if (context === null) this.contexts.delete(key);
+    else this.contexts.set(key, context);
+    const guard = this.guardOf(key, context?.binding ?? null);
+    if (guard?.recheck !== undefined && context !== null && context.status !== guard.recheck) delete guard.recheck;
     const picks = this.picks.get(key);
     if (picks === undefined) return;
     let changed = false;
@@ -1512,9 +1579,11 @@ export class AgentPicks {
           // A typed line comes back (box or note).
           this.giveBack(key, pick, "Not set: the pane changed before its turn ended.", "refused");
           changed = true;
-        } else if (atPrompt(context.status)) {
-          this.go(key, pick);
-          changed = true;
+        } else {
+          if (atPrompt(context.status) && guard?.recheck === undefined) {
+            this.go(key, pick, context.status, true);
+            changed = true;
+          }
         }
       } else if (pick.state === "sent" && claudeCompact(pick)) {
         // Claude may have queued it behind a long turn (or be compacting): the ring
@@ -1549,18 +1618,36 @@ export class AgentPicks {
     return times.length === 0 ? null : Math.min(...times);
   }
 
-  private go(key: string, pick: Pick): void {
+  /**
+   * `status`: the pane's status as it goes. `held`: it was held (made while the agent worked or asked, or held again):
+   * a Claude Code or Codex pick then has main read the screen right before its text (SendBinding.readsScreen); a pick
+   * made at an idle box goes as before.
+   */
+  /** The pane's screen guard for `binding`'s run; one for another run (or a pane gone: null) goes. */
+  private guardOf(key: string, binding: SendBinding | null): ScreenGuard | undefined {
+    const guard = this.guards.get(key);
+    if (guard === undefined) return undefined;
+    if (binding !== null && sameBinding(guard.binding, binding)) return guard;
+    this.guards.delete(key);
+    return undefined;
+  }
+
+  private go(key: string, pick: Pick, status: AgentStatus = "idle", held = false): void {
     if (pick.request.kind === "mode") return this.goMode(key, pick);
     if (pick.agent === "cursor" && !isModelPickRequest(pick.request)) return this.goCursor(key, pick);
     if (pick.agent === "grok" && !isModelPickRequest(pick.request)) return this.goGrok(key, pick);
     if (pick.agent === "opencode") return this.goOpenCode(key, pick);
     pick.state = "sending";
-    pick.baseline = this.values.get(key)?.compactedAt ?? -1;
-    pick.failBaseline = this.values.get(key)?.compactFailedAt ?? -1;
+    // Compact's mark: the transcript as read now, when its command goes (not at the press, not while it was held).
+    const values = this.values.get(key);
+    pick.mark = pick.request.kind === "compact" && values !== undefined && inScope(values, pick.binding) ? readMark(values) : null;
     // It goes only if the agent is still at its prompt when its turn in the pane's queue comes.
     // Claude's Compact also while it works again by then (it queues it), never into a dialog.
     const queues = pick.request.kind === "compact" && pick.agent === "claude";
-    const binding: SendBinding = { ...pick.binding, atPromptOnly: true, ...(queues ? { queuesWhileWorking: true } : {}) };
+    const readsScreen = held && (pick.agent === "claude" || pick.agent === "codex");
+    pick.wentAt = status;
+    if (readsScreen && this.guardOf(key, pick.binding) === undefined) this.guards.set(key, { binding: pick.binding });
+    const binding: SendBinding = { ...pick.binding, atPromptOnly: true, ...(queues ? { queuesWhileWorking: true } : {}), ...(readsScreen ? { readsScreen: true } : {}) };
     // A model pick goes as itself; main checks it against the machine's list (again for one
     // held for this turn) and makes its line.
     const named = isModelPickRequest(pick.request) ? pick.request.modelPick! : null;
@@ -1575,6 +1662,8 @@ export class AgentPicks {
         pick.state = "sent";
         pick.sentAt = this.deps.now();
         pick.activeAt = pick.sentAt;
+        // Its read let the line go: the pane's screen guard is done (a pick still held goes through the read anyway).
+        if (readsScreen && this.guardOf(key, pick.binding) !== undefined) this.guards.delete(key);
         // Cursor's model line read after its Return: its footer for the chips; another family than the
         // one asked for is said in the line, and nothing is retried.
         if (outcome !== undefined && outcome.type === "cursor" && pick.agent === "cursor") {
@@ -1628,6 +1717,16 @@ export class AgentPicks {
         // Busy again by its turn (a pick before it started work): held for the next turn, once.
         if (message === notAtPromptText) {
           if (this.picks.get(key)?.get(pick.request.kind) === pick) pick.state = "held";
+          this.changed();
+          return;
+        }
+        // Its screen showed a question (or no empty box) though Herdr said it was at its prompt: nothing was typed;
+        // held again until the pane's status changes.
+        if (message === screenNotReadyText) {
+          if (this.picks.get(key)?.get(pick.request.kind) === pick) pick.state = "held";
+          const guard = this.guardOf(key, pick.binding) ?? { binding: pick.binding };
+          guard.recheck = pick.wentAt ?? "idle";
+          this.guards.set(key, guard);
           this.changed();
           return;
         }

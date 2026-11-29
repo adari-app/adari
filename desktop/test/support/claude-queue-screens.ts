@@ -25,7 +25,16 @@ export interface QueueState {
   dialog: boolean;
   /** The box wraps its input rows at this many columns, at a space (absent: no wrap drawn). */
   wrap?: number;
+  /**
+   * Claude Code's own dim suggested prompt, drawn in an empty box with nothing queued (absent: none). A plain read
+   * sees it as text in the box; a styled read shows it dim.
+   */
+  suggestion?: string;
 }
+
+const esc = "\u001b";
+const ruleColour = `${esc}[38;2;136;136;136m`;
+const footerColour = `${esc}[38;2;255;193;7m`;
 
 /** One logical line of the input as the box draws it, wrapped at a space within `wrap` columns (its 2-column mark aside). */
 function wrapped(line: string, wrap: number | undefined): string[] {
@@ -42,8 +51,12 @@ function wrapped(line: string, wrap: number | undefined): string[] {
   return rows;
 }
 
-/** The screen for `state`, as 2.1.322 draws it. */
-export function queueScreen(state: QueueState): string {
+/**
+ * The screen for `state`, as 2.1.322 draws it. `styled`: as Herdr's pane.read returns it with strip_ansi false
+ * (rules and footer coloured, typed text plain, the suggestion dim after `❯` and a no-break space, each row ended by
+ * CR LF, as a 2.1.319 capture shows it).
+ */
+export function queueScreen(state: QueueState, styled = false): string {
   if (state.dialog) {
     return [
       "\u{23FA} Bash(rm -rf build)",
@@ -55,10 +68,15 @@ export function queueScreen(state: QueueState): string {
       "Esc to cancel \u{00B7} Tab to amend",
     ].join("\n");
   }
-  const rows = state.input === "" ? [`\u{276F} ${state.queued.length > 0 ? "Press up to edit queued messages" : ""}`] : state.input
+  const mark = styled ? `\u{276F}\u{00A0}${esc}[0m` : "\u{276F} ";
+  const suggested = state.queued.length === 0 && state.suggestion !== undefined ? state.suggestion : null;
+  const empty = state.queued.length > 0 ? "Press up to edit queued messages" : suggested === null ? "" : styled ? `${esc}[2m${suggested}${esc}[0m` : suggested;
+  const rows = state.input === "" ? [`${mark}${empty}`] : state.input
           .split("\n")
           .flatMap((line) => wrapped(line, state.wrap))
-          .map((line, index) => (index === 0 ? `\u{276F} ${line}` : `  ${line}`));
+          .map((line, index) => (index === 0 ? `${mark}${line}` : `  ${line}`));
+  const rule = (line: string): string => (styled ? `${ruleColour}${line}${esc}[0m` : line);
+  const footer = (line: string): string => (styled ? `${footerColour}${line}${esc}[0m` : line);
   return [
     "\u{23FA} Bash(sleep 30)",
     "  \u{23BF}  Running\u{2026}",
@@ -67,11 +85,11 @@ export function queueScreen(state: QueueState): string {
     ...state.queued.flatMap((text) => text.split("\n").map((line, index) => (index === 0 ? `  \u{23BF} ${line}` : `    ${line}`))),
     ...(state.queued.length > 0 ? ["    ctrl+enter to send now"] : []),
     "",
-    `${dashes(width - [...name].length - 2)} ${name} `,
+    rule(`${dashes(width - [...name].length - 2)} ${name} `),
     ...rows,
-    dashes(width),
-    "  \u{23F5}\u{23F5} auto mode on (shift+tab to cycle)",
-  ].join("\n");
+    rule(dashes(width)),
+    footer("  \u{23F5}\u{23F5} auto mode on (shift+tab to cycle)"),
+  ].join(styled ? "\r\n" : "\n");
 }
 
 /** The fake session's transcript path and id (invented). */
@@ -186,6 +204,12 @@ export class FakeClaudeQueue {
   read(): string {
     this.log.push(["read"]);
     return queueScreen(this.state);
+  }
+
+  /** The same screen with its styles kept (`pane.read` with strip_ansi false). */
+  readStyled(): string {
+    this.log.push(["read styled"]);
+    return queueScreen(this.state, true);
   }
 
   keys(keys: readonly string[]): void {

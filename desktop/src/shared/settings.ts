@@ -27,7 +27,7 @@ export function isSettingsSection(value: unknown): value is SettingsSection {
 }
 
 /** The part of About's privacy line that is true of every build. */
-export const privacyBase = "Adari talks to your Macs over SSH. No relay, no account, no telemetry.";
+export const privacyBase = "Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry.";
 
 /**
  * About's one privacy line, true for the running build.
@@ -40,6 +40,36 @@ export function privacyLine(update: Pick<UpdateView, "off" | "automatic"> | null
   if (update === null || update.off !== null) return privacyBase;
   return update.automatic ? `${privacyBase} It checks GitHub for updates, which you can turn off.` : `${privacyBase} It checks GitHub for updates only when you ask.`;
 }
+
+/**
+ * Settings › Updates' "What leaves your device": everything the Mac app sends anywhere, each line checked against
+ * the code (src/main/updates.ts, src/main/chromium-switches.ts, src/main/feedback.ts, src/main/window.ts and
+ * src/main/protocol.ts). The README's section of the same name says it at more length, and the iPhone and iPad app's
+ * Settings has its own (App/CompanionSettings.swift: CompanionLeavesDeviceText). test/leaves-device.test.ts holds
+ * these words to the reviewed text and the figures to the update timers.
+ */
+export const leavesDevice = {
+  title: "What leaves your device",
+  lead: "Adari has no analytics, tracking, crash reporting, account or server. Chats and terminals come straight from your machines.",
+  rows: [
+    {
+      id: "update-check",
+      title: "Update check",
+      text: "While \"Check for updates automatically\" is on, the signed app checks GitHub for updates 15 seconds after it opens, then every 30 minutes. GitHub sees your IP address and language setting. The check carries no identifier.",
+    },
+    {
+      id: "feedback",
+      title: "Feedback",
+      text: "\"Report a problem\" and \"Send feedback\" open a filled-in GitHub issue in your browser. That text reaches GitHub when the page opens. It is posted and public only if you submit it.",
+    },
+    {
+      id: "links",
+      title: "Links",
+      text: "Links open in your browser. Adari loads no pictures, fonts or scripts from websites.",
+    },
+    { id: "web-engine", title: "Web engine", text: "Its Reporting API and Network Error Logging are off." },
+  ],
+} as const;
 
 /** ⌘, (Ctrl+, on Windows and Linux): Settings, and again back to the pane. */
 export function isSettingsShortcut(event: ShortcutKey, mac: boolean): boolean {

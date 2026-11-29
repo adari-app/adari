@@ -138,6 +138,7 @@ export class PictureWatch {
   site(site: ClaudeBoxSite): ClaudeBoxSite {
     return {
       read: () => this.read(() => site.read()),
+      ...(site.readStyled === undefined ? {} : { readStyled: () => site.readStyled!() }),
       keys: (keys) => {
         if (this.typedAt === null || this.returnStart !== null || keys.length !== 1 || keys[0] !== promptReturnKey) return site.keys(keys);
         this.returnStart = this.clock();

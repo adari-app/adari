@@ -109,7 +109,13 @@ describe("antigravity transcript: each evidenced step kind (SpecStory's spec and
   const { timeline: built, stats } = timeline(fixtureLines);
 
   it("shows the user's request (only the USER_REQUEST text, with its time), the planner's text, and each call once", () => {
-    expect(shown(built).filter((item) => !item.startsWith("tool:"))).toEqual(["user:Tidy the project", "agent:Tidied: one TODO left in a.ts.", "user:Look things up", "agent:All looked up."]);
+    expect(shown(built).filter((item) => !item.startsWith("tool:"))).toEqual([
+      "user:Tidy the project",
+      "agent:Tidied: one TODO left in a.ts.",
+      "user:Look things up",
+      "notice:Conversation compacted",
+      "agent:All looked up.",
+    ]);
     expect(turnUserMessage(built.turns[0]!)?.time).toBe(Date.parse(time(0)) / 1_000);
     expect(built.turns.map((turn) => turn.isFinished)).toEqual([true, true]);
   });
@@ -150,9 +156,9 @@ describe("antigravity transcript: each evidenced step kind (SpecStory's spec and
     expect(replaced.detail.type === "diff" ? [replaced.detail.diff.added, replaced.detail.diff.removed] : null).toEqual([1, 1]);
   });
 
-  it("skips the scaffolding (history, system notices, checkpoints), a step read again, and nothing is unknown", () => {
+  it("skips the scaffolding (history, system notices), a step read again, and nothing is unknown", () => {
     expect(Object.fromEntries(stats.unknownTypes)).toEqual({});
-    for (const type of ["CONVERSATION_HISTORY", "SYSTEM_MESSAGE", "CHECKPOINT", "PLANNER_RESPONSE"]) expect(stats.skippedTypes.has(type), type).toBe(true);
+    for (const type of ["CONVERSATION_HISTORY", "SYSTEM_MESSAGE", "PLANNER_RESPONSE"]) expect(stats.skippedTypes.has(type), type).toBe(true);
     expect(stats.malformed).toBe(0);
   });
 
@@ -314,15 +320,18 @@ describe("antigravity: binding by Herdr's conversation id only", () => {
     expect(chatUnreadLine(true, "agy")).toBeNull();
   });
 
-  it("finds exactly the reported conversation's transcript, never another's (one literal path: no copies to choose from)", () => {
+  it("finds exactly the reported conversation's transcript, never another's (literal paths: no copies to choose from)", () => {
     const home = mkdtempSync(path.join(scratch, "hc-agy-locate-"));
     const mine = transcriptOf(home);
     put(mine, 100);
     put(transcriptOf(home, "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"), 200);
-    put(`${home}/.gemini/antigravity-cli/brain/${conversation}/.system_generated/logs/transcript_full.jsonl`, 300);
     const bound = sessionForPane({ agent: "agy", agentSession: report(conversation), cwd: proj });
     expect(bound?.ref).toEqual(ref);
     expect(parseLocateOutput(run(locateCommand(ref)!, home), ref)).toBe(mine);
+    // The conversation's full transcript beside it is the one followed (chat-antigravity-full.test.ts).
+    const full = `${home}/.gemini/antigravity-cli/brain/${conversation}/.system_generated/logs/transcript_full.jsonl`;
+    put(full, 50);
+    expect(parseLocateOutput(run(locateCommand(ref)!, home), ref)).toBe(full);
     const other = makeSessionRef("antigravity", { kind: "id", id: "11111111-2222-4333-8444-555555555555" })!;
     expect(parseLocateOutput(run(locateCommand(other)!, home), other)).toBeNull();
   });

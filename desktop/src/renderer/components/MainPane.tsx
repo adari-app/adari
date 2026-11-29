@@ -25,14 +25,16 @@ import { ChangesView } from "../changes/ChangesView";
 import { ChatView } from "../chat/ChatView";
 import { RunningStrip } from "../chat/RunningStrip";
 import { chatSends, chatUpdates, pendingMessages, sendWithPending, subscribePending } from "../chat/chat-state";
-import type { PendingMessage } from "../../shared/chat/pending";
+import { withoutTakenBack, type PendingMessage } from "../../shared/chat/pending";
 import { sendCommandRow } from "../chat/command-rows";
 import { isSlashCommand, takesCommands } from "../../shared/slash-command";
 import { RemoteTerminalPort } from "../terminal/remote-port";
+import { sendTimes, TerminalTimes } from "../speed-watches";
 import { TerminalView } from "../terminal/TerminalView";
 import { TerminalDrawer, type DrawerView } from "../terminal/TerminalDrawer";
 import { AgentGlyph, agentName, agentOwnName, agentScreenTitle, ChatEarlyBadge } from "./agent-kind";
-import { attachFiles, attachPasted, dragOverFiles, dropFiles, pasteTakesFiles } from "./attachments";
+import { pasteStyle } from "./paste-style";
+import { attachFiles, attachLongPaste, attachPasted, dragOverFiles, dropFiles, matchStyleKeys, matchStyleLabel, pasteBecomesFile, pasteTakesFiles } from "./attachments";
 import { composerDrafts, draftKey, isSendable, sendDraft, sendsAfterUploadText, subscribeComposerDrafts, type AttachmentChip } from "./composer-drafts";
 import { composerSettings } from "./composer-settings";
 import { returnSends, sendButtonTitle } from "../../shared/settings";
@@ -43,10 +45,11 @@ import { draftPersistence } from "./draft-persistence";
 import { KeptDraftsRow } from "./KeptDrafts";
 import { agentPicks, isCompactLine, pickContext } from "./agent-picks";
 import { fitBox } from "./composer-size";
+import { promptRecall, recallArrow, recallList } from "./prompt-recall";
 import { handoffStore } from "../handoff/handoff-state";
 import { shellPlaceholder, type ResumeOffer } from "../../shared/pane-life";
 import { useResumeOffer } from "./resume";
-import { agentGeneration, agentStops, armedStops, escTurns, justSentMs, keyOrigins, turnEpisodeOf, windowEscStops, type ArmedScope } from "./agent-stop";
+import { agentGeneration, agentStops, armedStops, escTurns, justSentMs, keyOrigins, squareHolds, turnEpisodeOf, windowEscStops, type ArmedScope } from "./agent-stop";
 import { isStopKey, stopBindingOf, stopEpisodeKey, stopPossible } from "../../shared/agent-stop";
 import { escapeOwners, useEscapeOwner } from "./escape-owners";
 import { takeBackAfterStop, WorkEdges } from "../chat/esc-back";
@@ -104,6 +107,9 @@ export function TerminalTab({
 }) {
   const [note, setNote] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // The pane's agent kind, as its Terminal's timing names it (read when the port is made; never a reason to remake it).
+  const kindNow = useRef(row.kind);
+  kindNow.current = row.kind;
   const port = useMemo(
     () =>
       new RemoteTerminalPort(
@@ -112,6 +118,8 @@ export function TerminalTab({
         row.paneID,
         (reason) => setNote(reason ?? "The terminal closed."),
         (message) => setNote(message),
+        // Timed from here, the Terminal on screen, to its first bytes drawn (speed-watches.ts).
+        new TerminalTimes(kindNow.current),
       ),
     // `attempt` is the deliberate reopen.
     [host.id, row.paneID, attempt],
@@ -280,7 +288,9 @@ export function Composer({
   const pickNote = useSyncExternalStore(agentPicks.subscribe, () => agentPicks.note(key));
   // A dropped `/compact` line or a Compact that did not finish stays until dismissed.
   const pickNoteKept = useSyncExternalStore(agentPicks.subscribe, () => agentPicks.noteKept(key));
-  const { text, error, chips, sending, lost, waiting } = draft;
+  const { error, chips, sending, lost, waiting } = draft;
+  // What the box shows: a recalled prompt nobody touched (not the draft, never saved), else the draft's text.
+  const text = draft.recalled ?? draft.text;
   // How Return and ⌘Return act here (Settings › Chat).
   const pressesReturn = useSyncExternalStore(composerSettings.subscribe, composerSettings.sendPressesReturn);
   const macKeys = useSyncExternalStore(composerSettings.subscribe, composerSettings.isMac);
@@ -301,6 +311,8 @@ export function Composer({
   const boxAnswering = boxAnswer({ asking, reading: prompt?.reading ?? null, kind: row.kind, busy: promptCard.busy || promptCard.sent !== null });
   // Bound to the pane as shown when you pressed Send: main sends only while it still is.
   const send = (): void => {
+    // Send makes a recalled prompt shown in the box the person's own, then sends it as any message.
+    if (draft.recalled != null) composerDrafts.edit(key, draft.recalled);
     // The next send clears the note line.
     if (text.trim() !== "" || sendableCount > 0) clearNotes();
     if (boxAnswering !== null) {
@@ -336,9 +348,11 @@ export function Composer({
       composerDrafts,
       (h, p, t) =>
         command(t)
-          ? sendCommandRow((hh, pp, tt) => bridge.sendToPane(hh, pp, tt, commandBinding).then(() => undefined), h, p, t)
+          ? sendCommandRow((hh, pp, tt) => sendTimes.command(binding.kind ?? row.kind, () => bridge.sendToPane(hh, pp, tt, commandBinding)).then(() => undefined), h, p, t)
           : sendWithPending(
-              (hh, pp, tt) => bridge.sendToPane(hh, pp, tt, binding),
+              // The pane's bubbles the transcript has not settled go along only when there are some.
+              (hh, pp, tt, unsettled) =>
+                unsettled.length === 0 ? bridge.sendToPane(hh, pp, tt, binding) : bridge.sendToPane(hh, pp, tt, binding, unsettled),
               h,
               p,
               t,
@@ -349,6 +363,8 @@ export function Composer({
               chatUpdates.transcriptNotFound(h, p),
               // The check after a picture message's Return (main's), asked by its receipt's id.
               bridge.sendCheck === undefined ? {} : { check: (checkId) => bridge.sendCheck!(checkId) },
+              // A `!` line to Claude Code settles into its command row, never Queued.
+              binding.kind ?? row.kind,
             ),
       host.id,
       row.paneID,
@@ -395,7 +411,9 @@ export function Composer({
   const afterEsc = (binding: ReturnType<typeof stopBindingOf>): void => {
     const bridge = window.herdrDesktop;
     if (row.kind !== "claude" || bridge.afterStop === undefined) return;
-    void bridge.afterStop(host.id, row.paneID, binding).then(
+    // The bubbles the transcript has not settled, and a settled last send nothing answered: only these may show as
+    // Claude Code's placeholder for pasted text.
+    void bridge.afterStop(host.id, row.paneID, binding, pendingMessages.afterEscTexts(key)).then(
       (found) => {
         // The reads ended with Claude's working line gone (told at that read too, by onEscScreen).
         if (found.working === false) escTurns.screenIdle(key);
@@ -413,7 +431,8 @@ export function Composer({
       () => undefined,
     );
   };
-  const stop = (): void => {
+  /** `armedBefore`: a click on an armed square; the Escape it sends uses up that arm (the next episode gets none). */
+  const stop = (armedBefore = false): void => {
     const binding = stopBindingOf(host, row.paneID, agentName(row.kind));
     const live = herdrStops || (claudePane && escGoes({ herdrWorking: false, screenWorking: false, lastWorkingMs: workEdges.endedAt(key), nowMs: Date.now() }));
     if (live) {
@@ -437,6 +456,7 @@ export function Composer({
       (result) => {
         if (result.note !== null) agentStops.setNote(key, result.note);
         if (result.sent) {
+          if (armedBefore) armedStops.disarm(key);
           escTurns.pressed(key, turnEpisode);
           afterEsc(binding);
         }
@@ -565,6 +585,26 @@ export function Composer({
     // A Claude pane Herdr shows idle: its screen decides (stop() reads it first).
     if (claudePane) stop();
   };
+  // A click on the Stop square acts as the Esc key, with two differences. The rest of the gesture that
+  // started a take-back (a double click's second click, or any click before it answered and just after)
+  // does nothing. And a square already armed, with nothing of yours queued to take back, stops a turn the
+  // status has not caught up with (Claude's screen decides, as stop() reads it), using up the arm.
+  const squareClick = (): void => {
+    if (squareHolds.blocks(key)) return;
+    if (armed && !canStop && takeBackItems().length === 0) {
+      stop(true);
+      return;
+    }
+    const before = takeBacks.under(key);
+    stopOrArm();
+    const started = takeBacks.under(key);
+    if (started !== null && started !== before) squareHolds.started(key, started);
+  };
+  // Send in the square's place: a click that belongs to that gesture never sends.
+  const sendClick = (): void => {
+    if (squareHolds.blocks(key)) return;
+    send();
+  };
   // The armed stop goes once Herdr shows the same agent working in a new episode (main's fresh check, one Escape).
   useEffect(() => {
     if (armedStops.take(key, armScope, herdrStops)) stopRef.current();
@@ -691,6 +731,56 @@ export function Composer({
     element.focus();
     element.setSelectionRange(start, start);
   }, [key, text]);
+  // The caret at the end of a recalled prompt, once the box shows it (null: none asked).
+  const recallCaret = useRef<number | null>(null);
+  useEffect(() => {
+    const at = recallCaret.current;
+    recallCaret.current = null;
+    if (at !== null) box.current?.setSelectionRange(at, at);
+  }, [key, text]);
+  // The recalled prompt is gone (edited, replaced by text the app landed, a chip, a send): the walk is over.
+  const recalled = draft.recalled ?? null;
+  useEffect(() => {
+    if (recalled === null) promptRecall.end(key);
+  }, [key, recalled]);
+  // A card takes the box: a recalled prompt nobody touched goes with the walk.
+  useEffect(() => {
+    if (boxAnswering !== null || asking) composerDrafts.recall(key, null);
+  }, [key, boxAnswering !== null, asking]);
+  // Another pane, or the box gone: a recalled prompt nobody touched leaves with the walk (it never was a draft).
+  useEffect(
+    () => () => {
+      promptRecall.end(key);
+      composerDrafts.recall(key, null);
+    },
+    [key],
+  );
+  /**
+   * Up and Down for the recall (prompt-recall.ts): true when the key was its own. Up starts one only in an empty box
+   * with no chip, no card answering from the box, no send or take-back under way (a queued take-back went first).
+   */
+  const recallKey = (arrow: "up" | "down"): boolean => {
+    const free = chips.length === 0 && !sending && boxAnswering === null && !asking && takeBacks.under(key) === null;
+    if (!free) return false;
+    let next: string | null = null;
+    if (recalled !== null && promptRecall.walking(key)) {
+      next = arrow === "up" ? promptRecall.older(key) : promptRecall.newer(key);
+    } else if (arrow === "up" && text === "") {
+      // The Chat's timeline as loaded, without the messages Esc cancelled (Chat does not show them).
+      const timeline = chatUpdates.forPane(host.id, row.paneID)?.timeline;
+      next = timeline === undefined ? null : promptRecall.start(key, recallList(withoutTakenBack(timeline, pendingMessages.takenBackFor(key))));
+    }
+    if (next === null) return false;
+    if (next === text) {
+      // Up at the oldest: the same words; the caret to their end now, nothing left asked for later.
+      box.current?.setSelectionRange(next.length, next.length);
+      return true;
+    }
+    // The caret at the end of the recalled text once the box shows it; Down past the newest empties the box.
+    recallCaret.current = next === "" ? null : next.length;
+    composerDrafts.recall(key, next === "" ? null : next);
+    return true;
+  };
   // A focused tile's box: the keys come to it when the tile is focused from the keyboard or a click off the field.
   useEffect(() => {
     if (takesKeys && focusSignal > 0) box.current?.focus();
@@ -769,16 +859,28 @@ export function Composer({
           value={text}
           autoFocus={overlay}
           onChange={(event) => {
+            // Any edit ends a recall: the text is yours now, kept as any draft (composerDrafts.edit).
             composerDrafts.edit(key, event.target.value);
             fit();
           }}
           onPaste={(event) => {
+            // Paste and Match Style marked this box for this paste (paste-style.ts): it stays text, whatever its size.
+            const plain = pasteStyle.take(event.currentTarget);
             // Text pastes as text (multi-line kept); an image or a copied file becomes a chip.
-            if (!pasteTakesFiles(event.clipboardData)) return;
+            if (!pasteTakesFiles(event.clipboardData)) {
+              // A very long one into an agent's box becomes a text file (attachments.ts), unless it is Paste and Match Style.
+              const pasted = event.clipboardData?.getData?.("text/plain") ?? "";
+              if (!pasteBecomesFile(pasted, { agent: row.isAgent, answersCard: boxAnswering !== null, matchStyle: plain })) return;
+              event.preventDefault();
+              void attachLongPaste(key, pasted, matchStyleLabel(macKeys));
+              return;
+            }
             event.preventDefault();
             void attachPasted(key, Array.from(event.clipboardData.files), window.herdrDesktop);
           }}
           onKeyDown={(event) => {
+            // Off the Mac, Paste and Match Style is the editor's own Ctrl+Shift+V: its paste comes inside this keydown.
+            if (!macKeys && matchStyleKeys(event)) pasteStyle.mark(event.currentTarget, 0);
             if (event.key === "Escape" && overlay && onDismiss !== undefined) {
               event.preventDefault();
               onDismiss();
@@ -802,6 +904,12 @@ export function Composer({
               takeBacks.under(key) === null &&
               takeBack(sayNoQueue(takeBackDeps, key))
             ) {
+              event.preventDefault();
+              return;
+            }
+            // Then Up recalls your earlier prompts, and while the recalled text is untouched Up and Down go through them.
+            const arrow = recallArrow({ key: event.key, metaKey: event.metaKey, altKey: event.altKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing });
+            if (arrow !== null && recallKey(arrow)) {
               event.preventDefault();
               return;
             }
@@ -847,11 +955,12 @@ export function Composer({
             }}
           />
           {showStop ? (
-            <button className={stopping ? "send stop busy" : "send stop"} onClick={stop} aria-label="Stop" aria-busy={stopping} title={stopping ? "Stopping…" : "Stop (Esc)"}>
+            // The Esc key's path: a queued send of yours comes back first (a plain Escape would let Claude send it).
+            <button className={stopping ? "send stop busy" : "send stop"} onClick={squareClick} aria-label="Stop" aria-busy={stopping} title={stopping ? "Stopping…" : "Stop (Esc)"}>
               {stopping ? <span className="stop-spin" /> : <span className="stop-sq" />}
             </button>
           ) : (
-            <button className={canSend ? "send on" : "send off"} onClick={send} aria-label="Send" title={sendButtonTitle(pressesReturn, macKeys)}>
+            <button className={canSend ? "send on" : "send off"} onClick={sendClick} aria-label="Send" title={sendButtonTitle(pressesReturn, macKeys)}>
               <SendIcon size={15} />
             </button>
           )}

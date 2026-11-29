@@ -91,6 +91,18 @@ describe("opening Settings", () => {
     expect(appClass(p)).toBe("app");
   });
 
+  it("tells main while it covers the panes, so a saved chat's read back beneath it takes no larger frames", async () => {
+    const covered: boolean[] = [];
+    const p = await page({ bridge: { setChatCovered: (value: boolean) => covered.push(value) } });
+    cleanups.push(p.unmount);
+    p.select("w1:p1");
+    expect(covered.at(-1)).toBe(false);
+    (p.sidebar()["onOpenSettings"] as () => void)();
+    expect(covered.at(-1)).toBe(true);
+    (p.sidebar()["onOpenSettings"] as () => void)();
+    expect(covered.at(-1)).toBe(false);
+  });
+
   it("⌘, opens it (taken before the terminal sees it), and ⌘, again goes back with the focus where it was", async () => {
     const p = await open();
     const terminal = textField();

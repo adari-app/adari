@@ -6,9 +6,10 @@
 // development build, the macOS version and the chip family. Report a Problem
 // also carries the answers not sent because the question changed
 // (prompt/refusals.ts), as counts and fixed words only, when there are any,
-// and the last New agents' and picture
-// messages' timings (speed-record.ts: the kind, the step names, whole
-// milliseconds, a picture's bytes and the outcome word), the newest that fit.
+// and the last timings of New agent, picture messages, connections, Chat
+// opens, message sends and Terminals (speed-record.ts: the kind, the step
+// names, whole milliseconds, a picture's bytes, the outcome word and an open's
+// counts), the newest that fit.
 // Nothing else goes in: no machine, address,
 // user name, path, agent's words, chat or terminal text, no log. The repository is the update feed's (src/main/feedback.ts
 // passes UPDATE_GITHUB_FEED's owner and name); the address is built here and
@@ -40,10 +41,22 @@ export const feedbackFoot = "Opens a new issue on GitHub in your browser. Adari 
 import { refusalLine, refusalSummary, type PromptRefusal } from "./prompt/refusals";
 import { speedLine, speedSections, speedSummary, type SpeedRecord } from "./speed-record";
 
-/** New agent's and picture messages' timings Report a Problem carries (each oldest first). */
+/** The timings Report a Problem carries (each oldest first); a kind left out has none. */
 export interface FeedbackSpeed {
   readonly start: readonly SpeedRecord[];
   readonly picture: readonly SpeedRecord[];
+  readonly connect?: readonly SpeedRecord[];
+  readonly open?: readonly SpeedRecord[];
+  readonly send?: readonly SpeedRecord[];
+  readonly terminal?: readonly SpeedRecord[];
+}
+
+/** The sections in the order the body writes them: the first two as before, then the later four. */
+const speedOrder = ["start", "picture", "connect", "open", "send", "terminal"] as const;
+
+/** The most records any one section has. */
+function speedMost(speed: FeedbackSpeed): number {
+  return Math.max(0, ...speedOrder.map((what) => speed[what]?.length ?? 0));
 }
 
 const noSpeed: FeedbackSpeed = { start: [], picture: [] };
@@ -123,12 +136,12 @@ export function feedbackBody(
   refusals: readonly PromptRefusal[] = [],
   kept = refusals.length,
   speed: FeedbackSpeed = noSpeed,
-  speedKept = Math.max(speed.start.length, speed.picture.length),
+  speedKept = speedMost(speed),
 ): string {
   const asks = sections[kind].map((title) => `### ${title}\n\n\n`).join("");
   const body = `${asks}### Details\n\n${feedbackDetailLines(details, limit).join("\n")}\n`;
   if (kind !== "problem") return body;
-  const timings = speedSection(speedSections.start, speed.start, speedKept) + speedSection(speedSections.picture, speed.picture, speedKept);
+  const timings = speedOrder.map((what) => speedSection(speedSections[what], speed[what] ?? [], speedKept)).join("");
   if (refusals.length === 0) return body + timings;
   const newest = [...refusals].reverse().slice(0, Math.max(0, kept));
   return `${body}\n### ${refusalSection}\n\n${[refusalSummary(refusals), ...newest.map(refusalLine)].join("\n")}\n${timings}`;
@@ -147,7 +160,7 @@ export function feedbackIssueUrl(kind: FeedbackKind, details: FeedbackDetails, r
   const base = feedbackIssueBase(repo);
   // The refusals and the timings: as many of the newest of each as fit, the oldest left out first, each section at
   // most `kept` (the count lines always say how many).
-  for (let kept = Math.max(refusals.length, speed.start.length, speed.picture.length); kept > 0; kept -= 1) {
+  for (let kept = Math.max(refusals.length, speedMost(speed)); kept > 0; kept -= 1) {
     const url = `${base}?body=${encodeURIComponent(feedbackBody(kind, details, detailValueLength, refusals, Math.min(kept, refusals.length), speed, kept))}`;
     if (url.length < maxFeedbackUrlLength) return url;
   }

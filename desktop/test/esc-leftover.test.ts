@@ -1,7 +1,8 @@
 // Through the main process: a message Esc brought back to Chat, part of it left in Claude Code's box
 // (a row the clearing keys did not reach). The next Send clears that start of it first and is refused with a plain
-// line while it will not clear, so it never joins the next prompt; text that is not part of it lets the Send go as
-// before. Every case has blank lines in the message. Fakes only: the IPC with a fake machine, no socket.
+// line while it will not clear, so it never joins the next prompt; text that is not part of it, typed in the
+// Terminal, refuses the Send with its own line and is left as it is. Every case has blank lines in the message.
+// Fakes only: the IPC with a fake machine, no socket.
 
 const registered = vi.hoisted(() => ({
   handles: new Map<string, (...args: unknown[]) => unknown>(),
@@ -46,7 +47,7 @@ function mac(claude: FakeClaudeQueue, stubborn: string | null = null) {
   const prompts: string[] = [];
   const keys: string[][] = [];
   const backend = {
-    promptIO: () => ({ paneRead: async () => claude.read(), paneSendKeys: async () => undefined }),
+    promptIO: () => ({ paneRead: async () => claude.read(), paneReadStyled: async () => claude.readStyled(), paneSendKeys: async () => undefined }),
     prompt: async (_pane: string, text: string) => {
       prompts.push(text);
       const joined = claude.state.input + text;
@@ -129,7 +130,7 @@ describe("a Send after an Esc's leftover (main)", () => {
     expect(claude.sent).toEqual([text, "the next message"]);
   });
 
-  it("other text in the box (not a start of it) lets the Send go as before, with no key and no note", async () => {
+  it("other text in the box (not a start of it, typed in the Terminal) refuses the Send with its line; nothing typed, nothing cleared", async () => {
     const claude = new FakeClaudeQueue({ working: false });
     const m = mac(claude, "first line");
     const text = "first line\n\nsecond line";
@@ -138,8 +139,12 @@ describe("a Send after an Esc's leftover (main)", () => {
     await m.afterStop();
     // The user cleared it in the terminal and typed their own words.
     claude.state.input = "my own words";
-    expect(await m.send(" and more")).toBe("sent");
-    expect(claude.sent.at(-1)).toBe("my own words and more");
+    const keysBefore = m.keys.length;
+    expect(await m.send(" and more")).toBe(claudeBoxTexts.otherText);
+    expect(m.prompts).toEqual([text]);
+    expect(m.keys.length).toBe(keysBefore);
+    expect(claude.state.input).toBe("my own words");
+    expect(claude.sent).toEqual([text]);
   });
 });
 
@@ -198,7 +203,7 @@ describe("a leftover belongs to its run (fix 4)", () => {
     expect(state.keys.length).toBeGreaterThan(0);
   });
 
-  it("through the IPC: Esc leaves a row, a new session starts, the person's own words that start the same way are never cleared nor refused", async () => {
+  it("through the IPC: Esc leaves a row, a new session starts, the words that start the same way are never cleared nor refused as a leftover, and refuse as other text", async () => {
     const claude = new FakeClaudeQueue({ working: false });
     const m = mac(claude, "first line");
     const text = "first line\n\nsecond line";
@@ -210,9 +215,10 @@ describe("a leftover belongs to its run (fix 4)", () => {
     expect(await m.send("the next message")).toBe(claudeBoxTexts.leftNotSent);
     m.newSession("s2");
     const before = m.keys.length;
-    expect(await m.send(" and more")).toBe("sent");
+    expect(await m.send(" and more")).toBe(claudeBoxTexts.otherText);
     expect(m.keys.slice(before)).toEqual([]);
-    expect(claude.sent.at(-1)).toBe("first line and more");
+    expect(claude.state.input).toBe("first line");
+    expect(claude.sent).toEqual([text]);
   });
 });
 

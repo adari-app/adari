@@ -36,6 +36,12 @@
 .turn:first-child > .msg-u:first-child { margin-top: 4px; }
 .msg-u + .msg-u { margin-top: -12px; }
 .bubble { max-width: 80%; background: var(--bg-bubble); border-radius: 16px; padding: 12px; font-size: var(--fs-chat); line-height: var(--lh-chat); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
+/* Your message past 8 rows: folded to its first 8 (the height inline, bubble-fold.ts), the last row fading; its
+   text all there, clipped, so a selection through it copies all of it. Show all / Show less under it. */
+.bubble-t.folded { overflow: hidden; mask-image: linear-gradient(to bottom, #000 calc(100% - 1lh), transparent); }
+.bubble-more { display: block; margin-top: 6px; padding: 0; border: 0; background: none; font: inherit; font-size: var(--fs-c); color: var(--ink-2); cursor: pointer; user-select: none; }
+.bubble-more:hover { color: var(--ink); }
+.bubble-more:focus-visible { color: var(--ink); outline: 2px solid var(--accent-line); outline-offset: 2px; border-radius: 4px; }
 .msg-u.pending .bubble { opacity: 0.62; }
 .msg-u .pst { font-size: var(--fs-c); color: var(--ink-4); margin-top: 6px; padding-right: 6px; }
 /* A Queued bubble's Take back, after its label. */

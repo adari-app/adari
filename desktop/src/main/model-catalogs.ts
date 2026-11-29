@@ -34,6 +34,12 @@
 //   machine and agent. A failing read keeps the list it had and says why in
 //   one line; Claude Code with no list at all shows its four aliases,
 //   Antigravity CLI its built-in list (a CLI with no `agy models`: its line).
+// - Antigravity CLI's list is kept 7 days, and a read of it that ran and
+//   failed is never begun again on its own: the disk keeps that it failed (a
+//   time and one fixed word), so a relaunch begins none either; only the
+//   picker's Refresh reads it then (shared/model-catalog.ts catalogPolicy, the
+//   one place the agents differ). A read that never ran (no connection) is
+//   not kept and is tried again a minute later, as for the others.
 
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -47,15 +53,18 @@ import {
   antigravityNoList,
   borrowedLine,
   builtInCatalog,
+  agyKeptLine,
   catalogErrorLine,
-  catalogFreshMs,
   catalogModelFields,
+  catalogPolicy,
   claudeFallback,
   claudeFallbackLine,
   cleanLabel,
   firstPlainLine,
   isCatalogAgent,
+  isCatalogFailureKind,
   isCatalogModel,
+  isFreshRead,
   keychainAgents,
   keychainLockedReason,
   listCommand,
@@ -66,6 +75,7 @@ import {
   saysAgySignIn,
   saysKeychainLocked,
   type CatalogAgent,
+  type CatalogFailureKind,
   type CatalogModel,
   type CatalogView,
   type ListCommand,
@@ -87,8 +97,22 @@ export interface CatalogRunner {
   run(agent: CatalogAgent, command: ListCommand, signal: AbortSignal): Promise<ListRun>;
 }
 
+/**
+ * A read whose list command ran on the machine and gave no list, and the kind of failure it was (the one word the
+ * disk keeps for Antigravity CLI): the answer did not read as a list (too large, cut off, more than one), it did not
+ * answer in time, the program was not found, or it ended with an error. Any other throw is a read that never ran.
+ */
+export class ListRanFailure extends Error {
+  constructor(
+    message: string,
+    readonly kind: CatalogFailureKind,
+  ) {
+    super(message);
+  }
+}
+
 const megabytes = maxCatalogBytes / 1_048_576;
-const tooLarge = (): Error => new Error(`its list is larger than ${megabytes} MB`);
+const tooLarge = (): Error => new ListRanFailure(`its list is larger than ${megabytes} MB`, "unreadable");
 
 type Spawn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
@@ -284,12 +308,12 @@ export function readRemoteList(text: string, token: string): ListRun {
   });
   if (begins.length === 0 && exits.length === 0) {
     if (missing === 1) return { kind: "missing" };
-    if (missing === 0) throw new Error("its answer was cut off");
+    if (missing === 0) throw new ListRanFailure("its answer was cut off", "unreadable");
   }
   const [begin] = begins;
   const [exit] = exits;
   if (begins.length !== 1 || exits.length !== 1 || missing !== 0 || begin === undefined || exit === undefined || exit <= begin) {
-    throw new Error("its answer did not hold exactly one list");
+    throw new ListRanFailure("its answer did not hold exactly one list", "unreadable");
   }
   const code = Number.parseInt(lines[exit]!.slice(exitPrefix.length).trim(), 10);
   const errors: string[] = [];
@@ -403,9 +427,25 @@ export interface StoredCatalog {
   readonly models: readonly CatalogModel[];
 }
 
+/** A read that ran and failed, as the disk keeps it (Antigravity CLI only): when, and its kind's fixed word. */
+export interface StoredFailure {
+  readonly host: string;
+  readonly agent: CatalogAgent;
+  readonly at: number;
+  readonly kind: CatalogFailureKind;
+}
+
+/** Everything the cache file holds. */
+export interface CatalogCache {
+  readonly catalogs: readonly StoredCatalog[];
+  readonly failures: readonly StoredFailure[];
+}
+
 export interface CatalogStore {
   load(): Promise<readonly StoredCatalog[]>;
-  save(catalogs: readonly StoredCatalog[]): Promise<void>;
+  /** The lists and the failed reads kept, in one read (absent in older fakes: the lists alone). */
+  loadAll?(): Promise<CatalogCache>;
+  save(catalogs: readonly StoredCatalog[], failures?: readonly StoredFailure[]): Promise<void>;
 }
 
 /** At most this many lists are kept on disk (the newest). */
@@ -415,14 +455,22 @@ const maxCacheFileBytes = 16 * 1_048_576;
 
 /** The stored lists of a cache file's text: each checked, only each model's own fields kept; anything else dropped. */
 export function parseCatalogCache(text: string): StoredCatalog[] {
+  return [...parseCatalogCacheAll(text).catalogs];
+}
+
+/**
+ * The cache file's lists and failed reads. `failures` (absent in a file of an older build, which skips it): each a
+ * machine, Antigravity CLI, a time and one of the fixed kinds; anything else in it is dropped.
+ */
+export function parseCatalogCacheAll(text: string): CatalogCache {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return [];
+    return { catalogs: [], failures: [] };
   }
   const record = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
-  if (record?.["version"] !== 1 || !Array.isArray(record["catalogs"])) return [];
+  if (record?.["version"] !== 1 || !Array.isArray(record["catalogs"])) return { catalogs: [], failures: [] };
   const out: StoredCatalog[] = [];
   for (const raw of record["catalogs"].slice(0, maxStoredCatalogs)) {
     const entry = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : null;
@@ -434,15 +482,29 @@ export function parseCatalogCache(text: string): StoredCatalog[] {
     if (entry["agent"] === "opencode" && !models.some((model) => model.variants !== undefined)) continue;
     out.push({ host: entry["host"], agent: entry["agent"], readAt: entry["readAt"], models });
   }
-  return out;
+  const failures: StoredFailure[] = [];
+  const rawFailures = Array.isArray(record["failures"]) ? (record["failures"] as unknown[]) : [];
+  for (const raw of rawFailures.slice(0, maxStoredCatalogs)) {
+    const entry = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : null;
+    if (entry === null || typeof entry["host"] !== "string" || entry["host"].length > 256 || !isCatalogAgent(entry["agent"])) continue;
+    if (catalogPolicy(entry["agent"]).retriesFailure) continue;
+    if (typeof entry["at"] !== "number" || !Number.isFinite(entry["at"]) || !isCatalogFailureKind(entry["kind"])) continue;
+    failures.push({ host: entry["host"], agent: entry["agent"], at: entry["at"], kind: entry["kind"] });
+  }
+  return { catalogs: out, failures };
 }
 
-/** The cache file's text for `catalogs` (the newest maxStoredCatalogs, each model's own fields only). */
-export function catalogCacheText(catalogs: readonly StoredCatalog[]): string {
+/**
+ * The cache file's text for `catalogs` (the newest maxStoredCatalogs, each model's own fields only) and the failed
+ * reads kept (the newest maxStoredCatalogs; no `failures` key when there is none, the file as an older build wrote it).
+ */
+export function catalogCacheText(catalogs: readonly StoredCatalog[], failures: readonly StoredFailure[] = []): string {
   const newest = [...catalogs].sort((a, b) => b.readAt - a.readAt).slice(0, maxStoredCatalogs);
+  const failed = [...failures].sort((a, b) => b.at - a.at).slice(0, maxStoredCatalogs);
   return JSON.stringify({
     version: 1,
     catalogs: newest.map((entry) => ({ host: entry.host, agent: entry.agent, readAt: entry.readAt, models: entry.models.map(catalogModelFields) })),
+    ...(failed.length === 0 ? {} : { failures: failed.map((entry) => ({ host: entry.host, agent: entry.agent, at: entry.at, kind: entry.kind })) }),
   });
 }
 
@@ -453,17 +515,21 @@ export class FileCatalogStore implements CatalogStore {
   constructor(private readonly file: string) {}
 
   async load(): Promise<readonly StoredCatalog[]> {
+    return (await this.loadAll()).catalogs;
+  }
+
+  async loadAll(): Promise<CatalogCache> {
     try {
       const stat = await fs.stat(this.file);
-      if (!stat.isFile() || stat.size > maxCacheFileBytes) return [];
-      return parseCatalogCache(await fs.readFile(this.file, "utf8"));
+      if (!stat.isFile() || stat.size > maxCacheFileBytes) return { catalogs: [], failures: [] };
+      return parseCatalogCacheAll(await fs.readFile(this.file, "utf8"));
     } catch {
-      return [];
+      return { catalogs: [], failures: [] };
     }
   }
 
-  save(catalogs: readonly StoredCatalog[]): Promise<void> {
-    const text = catalogCacheText(catalogs);
+  save(catalogs: readonly StoredCatalog[], failures: readonly StoredFailure[] = []): Promise<void> {
+    const text = catalogCacheText(catalogs, failures);
     const next = this.writing.then(async () => {
       const temporary = `${this.file}.${process.pid}.tmp`;
       await fs.mkdir(path.dirname(this.file), { recursive: true });
@@ -505,13 +571,25 @@ interface Entry {
   readonly error: string | null;
   /** When a read was last begun (a failing one is not begun again within retryMs). */
   readonly triedAt: number | null;
+  /**
+   * The last read ran and failed, for an agent whose failure is not tried again on its own (catalogPolicy): when, and
+   * its kind; kept on disk until a read gives a list. Absent: it did not.
+   */
+  readonly failed?: { readonly at: number; readonly kind: CatalogFailureKind };
+  /** Antigravity CLI said it has no list command: not asked again in this launch (never kept on disk). */
+  readonly noList?: boolean;
 }
 
 /** Antigravity CLI's answer that it has no `agy models` (1.5.13): no list, its picker's line (not its built-in list). */
 class AgyNoListCommand extends Error {}
 
-/** A failed read is tried again after this long (a fresh one after catalogFreshMs). */
+/** A failed read is tried again after this long (a fresh one after catalogFreshMs), for an agent whose policy retries. */
 export const catalogRetryMs = 60_000;
+
+/** The kind of failure a read that threw was, when its command ran on the machine; null: it never ran (not kept). */
+function ranFailureKind(error: unknown): CatalogFailureKind | null {
+  return error instanceof ListRanFailure ? error.kind : null;
+}
 
 const keyOf = (hostId: string, agent: CatalogAgent): string => `${hostId}\u{0}${agent}`;
 
@@ -539,7 +617,7 @@ export class ModelCatalogs {
     await Promise.all(
       this.readFor(hostId, agent).map(async (host) => {
         const entry = this.entries.get(keyOf(host, agent));
-        if (entry === undefined || entry.models.length === 0) await this.refresh(host, agent);
+        if (entry === undefined || (entry.models.length === 0 && !this.held(entry, agent))) await this.refresh(host, agent);
         else if (this.stale(host, agent)) void this.refresh(host, agent);
       }),
     );
@@ -586,13 +664,29 @@ export class ModelCatalogs {
     return read;
   }
 
+  /**
+   * Refresh in the picker: the list read now whatever its age and whatever failed before (a read under way is the one
+   * read); the view as it is then.
+   */
+  async readAgain(hostId: string, agent: CatalogAgent): Promise<CatalogView> {
+    await this.loaded();
+    void this.refresh(hostId, agent).catch(() => undefined);
+    return this.viewOf(hostId, agent);
+  }
+
+  /** The entry's read is not begun again on its own: it ran and failed, or said it has no list (catalogPolicy). */
+  private held(entry: Entry, agent: CatalogAgent): boolean {
+    return !catalogPolicy(agent).retriesFailure && (entry.failed !== undefined || entry.noList === true);
+  }
+
   private stale(hostId: string, agent: CatalogAgent): boolean {
     const key = keyOf(hostId, agent);
     if (this.running.has(key)) return false;
     const entry = this.entries.get(key);
     if (entry === undefined) return true;
+    if (this.held(entry, agent)) return false;
     const now = this.deps.now();
-    if (entry.readAt !== null && now - entry.readAt < catalogFreshMs) return false;
+    if (entry.readAt !== null && isFreshRead(agent, entry.readAt, now)) return false;
     return entry.triedAt === null || now - entry.triedAt >= catalogRetryMs;
   }
 
@@ -647,12 +741,24 @@ export class ModelCatalogs {
       this.loading =
         store === null
           ? Promise.resolve()
-          : store
-              .load()
-              .then((catalogs) => {
+          : (store.loadAll?.() ?? store.load().then((catalogs) => ({ catalogs, failures: [] })))
+              .then(({ catalogs, failures }) => {
+                const fresh = new Set<string>();
                 for (const stored of catalogs) {
                   const key = keyOf(stored.host, stored.agent);
-                  if (!this.entries.has(key)) this.entries.set(key, { models: stored.models, readAt: stored.readAt, error: null, triedAt: null });
+                  if (!this.entries.has(key)) {
+                    this.entries.set(key, { models: stored.models, readAt: stored.readAt, error: null, triedAt: null });
+                    fresh.add(key);
+                  }
+                }
+                // A failed read kept from before: its kept list as it was, or its built-in list under its kind's fixed
+                // line; nothing read again on its own.
+                for (const stored of failures) {
+                  const key = keyOf(stored.host, stored.agent);
+                  const held = this.entries.get(key);
+                  const failed = { at: stored.at, kind: stored.kind };
+                  if (held === undefined) this.entries.set(key, { models: agyBuiltIn, readAt: null, error: agyKeptLine(stored.kind), triedAt: null, failed });
+                  else if (fresh.has(key)) this.entries.set(key, { ...held, failed });
                 }
               })
               .catch(() => undefined);
@@ -664,7 +770,7 @@ export class ModelCatalogs {
     const key = keyOf(hostId, agent);
     const before = this.entries.get(key);
     const triedAt = this.deps.now();
-    this.entries.set(key, { models: before?.models ?? [], readAt: before?.readAt ?? null, error: before?.error ?? null, triedAt });
+    this.entries.set(key, { ...before, models: before?.models ?? [], readAt: before?.readAt ?? null, error: before?.error ?? null, triedAt });
     this.deps.changed(hostId, { ...this.viewOf(hostId, agent), loading: true });
     try {
       const machine = this.deps.machine(hostId, agent);
@@ -675,31 +781,39 @@ export class ModelCatalogs {
       const run = await withDeadline(
         this.deps.deadlineMs ?? command.timeoutMs,
         (signal) => machine.runner.run(agent, command, signal),
-        () => new Error(`it did not answer within ${Math.round(command.timeoutMs / 1_000)} s`),
+        () => new ListRanFailure(`it did not answer within ${Math.round(command.timeoutMs / 1_000)} s`, "timeout"),
       );
-      if (run.kind === "missing") throw new Error(`${path.basename(command.program)} was not found on ${machine.runner.where}`);
+      if (run.kind === "missing") throw new ListRanFailure(`${path.basename(command.program)} was not found on ${machine.runner.where}`, "not-found");
       // Antigravity CLI's rows count only from a run that ended with success (an older CLI's error may still print
       // rows); the other agents' policy is unchanged.
       if (agent === "agy" && run.code !== 0) {
         const reason = failedReason(agent, run);
         // 1.5.13 has no `agy models`: its answer says the command is unknown (its words on stderr or stdout).
         if (agyLacksListCommand(`${run.said ?? ""}\n${run.output}`)) throw new AgyNoListCommand(reason);
-        throw new Error(reason);
+        throw new ListRanFailure(reason, reason === agySshSignInReason ? "sign-in" : "error");
       }
       const parsed = parseCatalog(agent, run.output);
-      if (!parsed.ok) throw new Error(run.code !== null && run.code !== 0 ? failedReason(agent, run) : parsed.reason);
+      if (!parsed.ok) throw run.code !== null && run.code !== 0 ? new ListRanFailure(failedReason(agent, run), "error") : new ListRanFailure(parsed.reason, "unreadable");
       this.entries.set(key, { models: parsed.models.map(catalogModelFields), readAt: this.deps.now(), error: null, triedAt });
       await this.save();
     } catch (error) {
       const reason = reasonOf(error);
       const held = this.entries.get(key);
+      // A read that ran and failed is kept (time and kind) for an agent whose failure is not tried again on its own; one
+      // that never ran keeps what was kept; an answer of no list command is not a failure (it clears one).
+      const noList = error instanceof AgyNoListCommand;
+      const kind = catalogPolicy(agent).retriesFailure || noList ? null : ranFailureKind(error);
+      const failed = kind !== null ? { at: this.deps.now(), kind } : noList ? undefined : held?.failed;
+      const saidNoList = noList || (kind === null && held?.noList === true);
+      const marks = { ...(failed === undefined ? {} : { failed }), ...(saidNoList ? { noList: true } : {}) };
       const read = held !== undefined && held.readAt !== null && held.models.length > 0;
-      if (read) this.entries.set(key, { ...held, error: catalogErrorLine(agent, reason), triedAt });
+      if (read) this.entries.set(key, { models: held.models, readAt: held.readAt, error: catalogErrorLine(agent, reason), triedAt, ...marks });
       else if (agent === "claude") this.entries.set(key, { models: claudeFallback, readAt: null, error: claudeFallbackLine(reason), triedAt });
       // Antigravity CLI never read here: its built-in list under one line (readAt null: never stored, a read replaces
       // it); a CLI with no `agy models` (1.5.13): no list, its picker's line.
-      else if (agent === "agy") this.entries.set(key, error instanceof AgyNoListCommand ? { models: [], readAt: null, error: null, triedAt } : { models: agyBuiltIn, readAt: null, error: agyFallbackLine(reason), triedAt });
+      else if (agent === "agy") this.entries.set(key, noList ? { models: [], readAt: null, error: null, triedAt, ...marks } : { models: agyBuiltIn, readAt: null, error: agyFallbackLine(reason), triedAt, ...marks });
       else this.entries.set(key, { models: [], readAt: null, error: catalogErrorLine(agent, reason), triedAt });
+      if (kind !== null || (noList && held?.failed !== undefined)) await this.save();
     }
   }
 
@@ -707,11 +821,14 @@ export class ModelCatalogs {
     const store = this.deps.store;
     if (store === null) return;
     const catalogs: StoredCatalog[] = [];
+    const failures: StoredFailure[] = [];
     for (const [key, entry] of this.entries) {
-      if (entry.readAt === null || entry.models.length === 0) continue;
       const [host, agent] = key.split("\u{0}") as [string, string];
-      if (isCatalogAgent(agent)) catalogs.push({ host, agent, readAt: entry.readAt, models: entry.models });
+      if (!isCatalogAgent(agent)) continue;
+      if (entry.failed !== undefined) failures.push({ host, agent, at: entry.failed.at, kind: entry.failed.kind });
+      if (entry.readAt === null || entry.models.length === 0) continue;
+      catalogs.push({ host, agent, readAt: entry.readAt, models: entry.models });
     }
-    await store.save(catalogs).catch(() => undefined);
+    await store.save(catalogs, failures).catch(() => undefined);
   }
 }

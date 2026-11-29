@@ -16,6 +16,7 @@ import { decodeSessionTopology, type AgentInfo, type TopologyPaneInfo } from "..
 import { isCompactCommand, isSendBinding, notAtPromptText, type SendBinding } from "../src/shared/send-binding";
 import { AgentSettingsReader } from "../src/shared/agent-settings";
 import type { DraftInput } from "../src/shared/drafts";
+import { pickScreenOf } from "./support/pick-screens";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -76,6 +77,8 @@ function pane(kind = "claude") {
     agent: () =>
       ({ paneID: "p1", agent: state.kind, agentStatus: state.status, inputPending: state.menu, agentSession: { value: "session-1" } }) as unknown as AgentInfo,
     run: () => ({ connection: 2, arrival: 1 }),
+    // A held pick's read right before its text: the screen as the pane's state draws it.
+    pickScreen: async () => pickScreenOf(state.kind, state.status, state.menu),
     writer: {
       prompt: async (_p: string, text: string) => void log.push(["prompt", text]),
       sendInput: async (_p: string, text: string) => void log.push(["input", text]),

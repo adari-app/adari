@@ -42,6 +42,8 @@
 //   stored. 1.5.13 had no such command: a run that says its command is unknown
 //   (agyLacksListCommand) leaves no list, and the picker says antigravityNoList
 //   as it always did (builtInCatalog's `none`, model-choices.ts agyFamilies).
+//   Its list is kept 7 days and a failed read of it is not tried again on its
+//   own (catalogPolicy): only the picker's Refresh reads it then.
 //
 // Nothing here runs anything: main's catalog service (src/main/model-catalogs.ts)
 // runs listCommand's argv (with its stdin line, for Claude Code) and gives the
@@ -224,6 +226,26 @@ export function agyFallbackLine(reason: string): string {
   return reason === agySshSignInReason ? agySshSignInLine : `${catalogErrorLine("agy", reason)} ${agyBuiltInNote}`;
 }
 
+/** The line over Antigravity CLI's built-in list after a relaunch, when its last read failed in any way but the sign-in (its words are not kept). */
+export const agyKeptFailureLine = `Could not read Antigravity CLI's models. ${agyBuiltInNote}`;
+
+/**
+ * The kinds of a failed read the disk keeps (Antigravity CLI only): it asked to be signed in, it did not answer in
+ * time, it was not found, its answer did not read as a list, or it ended with an error. One fixed word each; never
+ * the program's own words.
+ */
+export const catalogFailureKinds = ["sign-in", "timeout", "not-found", "unreadable", "error"] as const;
+export type CatalogFailureKind = (typeof catalogFailureKinds)[number];
+
+export function isCatalogFailureKind(value: unknown): value is CatalogFailureKind {
+  return typeof value === "string" && (catalogFailureKinds as readonly string[]).includes(value);
+}
+
+/** The line over Antigravity CLI's built-in list for a failed read kept from before a relaunch. */
+export function agyKeptLine(kind: CatalogFailureKind): string {
+  return kind === "sign-in" ? agySshSignInLine : agyKeptFailureLine;
+}
+
 /** The line over a list whose last read failed. */
 export function catalogErrorLine(agent: CatalogAgent, reason: string): string {
   return `Could not read ${catalogAgentNames[agent]}'s models: ${reason.replace(/\.$/, "")}.`;
@@ -245,6 +267,34 @@ export const catalogTimeoutMs = 20_000;
 export const claudeTimeoutMs = 15_000;
 /** A list older than this is read again (in the background, the cached one shown meanwhile). */
 export const catalogFreshMs = 10 * 60_000;
+/** Antigravity CLI's list is kept this long from its read (over SSH its list command always fails: it is run seldom). */
+export const agyFreshMs = 7 * 24 * 60 * 60_000;
+
+/**
+ * How each agent's list is read again, the one place the agents differ: how long a read list is fresh, and whether a
+ * failed read is begun again on its own (a minute later; catalogRetryMs) or only when the person asks (Refresh). An
+ * agent whose failure is not tried again keeps it on disk, and a read time in the future (the clock set back) is old.
+ */
+export interface CatalogPolicy {
+  readonly freshMs: number;
+  readonly retriesFailure: boolean;
+}
+
+export function catalogPolicy(agent: CatalogAgent): CatalogPolicy {
+  return agent === "agy" ? { freshMs: agyFreshMs, retriesFailure: false } : { freshMs: catalogFreshMs, retriesFailure: true };
+}
+
+/** A list of `agent` read at `readAt` is still fresh at `now`. */
+export function isFreshRead(agent: CatalogAgent, readAt: number, now: number): boolean {
+  const policy = catalogPolicy(agent);
+  const age = now - readAt;
+  return age < policy.freshMs && (policy.retriesFailure || age >= 0);
+}
+
+/** The picker offers Refresh (a read now, whatever the list's age or a failure before) for this agent. */
+export function catalogRefreshable(agent: CatalogAgent): boolean {
+  return !catalogPolicy(agent).retriesFailure;
+}
 const maxLabelLength = 80;
 const maxNoteLength = 160;
 const maxLevels = 12;

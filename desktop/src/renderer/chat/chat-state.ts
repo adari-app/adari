@@ -3,8 +3,9 @@
 // renderer-wide so a bubble survives switching panes and tabs.
 
 import type { ChatUpdateEvent, HerdrDesktopBridge, SendCheck, SendReceipt } from "../../shared/ipc-contract";
-import { sendProofBoundMs } from "../../shared/claude-screen";
-import { PendingBackstop, PendingMessages, type PaneScope } from "../../shared/chat/pending";
+import { sendProofBoundMs, unsettledTexts } from "../../shared/claude-screen";
+import { PendingBackstop, PendingMessages, sentAttachments, type PaneScope } from "../../shared/chat/pending";
+import { sendTimes } from "../speed-watches";
 import type { UnprovedSend } from "../../shared/drafts";
 import { draftKey } from "../components/composer-drafts";
 import { agentPicks, turnAnchor } from "../components/agent-picks";
@@ -17,6 +18,15 @@ export const pendingBackstop = new PendingBackstop(pendingMessages);
 // A send that failed started no turn, so a stop armed for it goes.
 pendingMessages.onFailed((id) => armedStops.cancelSend(id));
 export const subscribePending = (onChange: () => void): (() => void) => pendingMessages.subscribe(onChange);
+// A timed send ends as its bubble settles or goes (speed-watches.ts): looked at only while one is timed.
+pendingMessages.subscribe(() => {
+  if (sendTimes.busy) sendTimes.changed((id) => pendingMessages.item(id), (id) => pendingMessages.wasSettled(id), (id) => pendingMessages.wasTakenBack(id));
+});
+
+/** Whether a message carries pictures or files (a picture message keeps its own timing). */
+function carriesAttachments(text: string): boolean {
+  return sentAttachments(text).count > 0;
+}
 
 /**
  * The page's side of main's kept copies of picture messages past their Return (drafts.json `unproved`): each bubble
@@ -135,7 +145,7 @@ class ChatUpdates {
       if (!this.takes(event)) return;
       this.current = event;
       this.panes.set(draftKey(event.hostId, event.paneId), event);
-      pendingMessages.observe(draftKey(event.hostId, event.paneId), event.timeline, event.state.status === "live");
+      pendingMessages.observe(draftKey(event.hostId, event.paneId), event.timeline, event.state.status === "live", newestAtHand(event));
       // The Model and Effort chips' values, and the turn a confirmed pick's quiet line goes in.
       agentPicks.receive(draftKey(event.hostId, event.paneId), event.settings ?? null, turnAnchor(event.timeline.turns));
       // The Grok session Chat follows, for the Resume chip once the agent leaves.
@@ -146,6 +156,16 @@ class ChatUpdates {
 }
 
 export const chatUpdates = new ChatUpdates();
+
+/**
+ * The update's timeline has the transcript's newest rows at hand: live, read to the transcript's end (`caughtUp`), not
+ * the launch cache still on show before its hand-over (`catchingUp`), and no newer rows waiting outside the window
+ * (`newerWaiting`, after Load earlier). Only such a timeline tells that nothing answered a send (pending.ts
+ * `unansweredSend`).
+ */
+export function newestAtHand(event: Pick<ChatUpdateEvent, "state" | "timeline" | "caughtUp" | "catchingUp">): boolean {
+  return event.state.status === "live" && event.caughtUp === true && event.catchingUp !== true && !event.timeline.newerWaiting;
+}
 
 /**
  * Your sends from this Mac's box, counted per pane:
@@ -201,7 +221,8 @@ function realWait(ms: number): Promise<void> {
  * only while the bubble is still there. Nothing is put back on the app's own word once the keys went.
  */
 export function sendWithPending(
-  send: (hostId: string, paneId: string, text: string) => Promise<SendReceipt | void>,
+  /** `unsettled`: the texts of the pane's other bubbles the transcript has not settled, as they were before this one. */
+  send: (hostId: string, paneId: string, text: string, unsettled: readonly string[]) => Promise<SendReceipt | void>,
   hostId: string,
   paneId: string,
   text: string,
@@ -211,11 +232,20 @@ export function sendWithPending(
   /** The pane's own Chat said its transcript was not found as it went (chatUpdates.transcriptNotFound). */
   noTranscript = false,
   follow: SendFollow = {},
+  /** The pane's agent kind: a `!` line to Claude Code is a shell line (pending.ts `shellCommand`). */
+  kind: string | null = null,
 ): Promise<void> {
-  const id = isAgent ? pendingMessages.add(draftKey(hostId, paneId), text, now(), scope, noTranscript) : null;
-  return send(hostId, paneId, text).then(
+  // The bubbles the transcript has not settled, before this one's: only theirs may show as Claude Code's placeholder.
+  // A shell line never waits in Claude Code's box, so never one of them.
+  const unsettled = isAgent ? unsettledTexts(pendingMessages.forPane(draftKey(hostId, paneId)).filter((item) => item.shell === undefined)) : [];
+  // A text message's timing (speed-watches.ts), begun before its bubble; one with pictures or files is not timed here.
+  const timing = isAgent && !carriesAttachments(text) ? sendTimes.start(kind) : null;
+  const id = isAgent ? pendingMessages.add(draftKey(hostId, paneId), text, now(), scope, noTranscript, kind) : null;
+  if (id !== null) sendTimes.track(timing, id, draftKey(hostId, paneId), pendingMessages.item(id)?.shell !== undefined);
+  return send(hostId, paneId, text, unsettled).then(
     (receipt) => {
       if (id === null) return;
+      sendTimes.wrote(id);
       const checkId = receipt?.check ?? null;
       if (checkId === null || follow.check === undefined) {
         pendingMessages.delivered(id);
@@ -225,7 +255,10 @@ export function sendWithPending(
       void followCheck(id, follow.check(checkId), follow.wait ?? realWait);
     },
     (failure: unknown) => {
-      if (id !== null) pendingMessages.failed(id);
+      if (id !== null) {
+        sendTimes.failed(id);
+        pendingMessages.failed(id);
+      }
       throw failure;
     },
   );

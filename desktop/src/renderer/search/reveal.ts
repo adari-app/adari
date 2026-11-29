@@ -2,11 +2,13 @@
 // result asks for the message; that pane's Chat takes the request, loads
 // earlier messages until the row is there (or the start, or the chat's
 // 2,000-message cap, is reached), scrolls it to the middle and marks it for a
-// moment. A row Chat cannot reach gets a quiet note instead.
+// moment (a message of yours folded past 8 rows opens first). A row Chat
+// cannot reach gets a quiet note instead.
 
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 
 import type { ChatTimeline } from "../../shared/chat/model";
+import { bubbleFolds } from "../chat/bubble-fold";
 
 export interface RevealRequest {
   readonly hostId: string;
@@ -134,6 +136,8 @@ export function useReveal(options: RevealOptions): { readonly note: string | nul
         revealRequests.take(request.serial);
         stopFollowing();
         const id = request.messageId;
+        // A message of yours folded past its 8 rows opens, so the hit in it shows (bubble-fold.ts).
+        bubbleFolds.setOpen(bubbleFolds.chatKey(hostId, paneId), id, true);
         // After the rows are laid out: the row in the middle, marked a moment.
         requestAnimationFrame(() => {
           const anchor = scroller.current?.querySelector(`[data-chat-ids~="${CSS.escape(id)}"]`) ?? null;

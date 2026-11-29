@@ -55,6 +55,40 @@ export interface ContextLimits {
   readonly claude?: CompactSettings;
   /** Codex's model_auto_compact_token_limit, null when it is not set. */
   readonly codexLimit?: number | null;
+  /** Antigravity CLI's AGY_CLI_AUTO_COMPACT_OVERRIDE from the shell, null when it is not set. */
+  readonly agyLimit?: number | null;
+}
+
+/** The environment variable that sets Antigravity CLI's auto-compact point. */
+export const agyCompactOverrideVar = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
+/** A raw value longer than this (between markers or from the environment) is treated as not set. */
+export const maxAgyOverrideLength = 32;
+/** Upper bound on parsed override tokens so huge numbers never overflow or trap across JS and Swift. */
+export const maxAgyOverrideTokens = 1_000_000_000;
+/** A kept override older than this is read again when the ring's card is opened (10 minutes). */
+export const agyOverrideFreshMs = 10 * 60_000;
+
+const agyOverridePattern = /^([0-9]+)(?:\.([0-9]+))?([kKmM])?$/;
+
+/**
+ * Parses Antigravity CLI's AGY_CLI_AUTO_COMPACT_OVERRIDE value into tokens:
+ * digits, optionally one decimal part, optionally one of k, K, m, M (`400K`, `400000`, `0.4M`, `350.5k`),
+ * nothing else on the line after trimming horizontal blanks. Zero, negatives, longer than 32 chars, or
+ * anything else returns null (treated as not set).
+ */
+export function parseAgyCompactOverride(raw: string | null | undefined): number | null {
+  if (typeof raw !== "string" || raw.length > maxAgyOverrideLength) return null;
+  const trimmed = raw.replace(/^[ \t]+|[ \t]+$/g, "");
+  const match = agyOverridePattern.exec(trimmed);
+  if (match === null) return null;
+  const whole = match[1]!;
+  const frac = match[2];
+  const unit = match[3];
+  const multiplier = unit === "k" || unit === "K" ? 1_000 : unit === "m" || unit === "M" ? 1_000_000 : 1;
+  const value = Number(frac === undefined ? whole : `${whole}.${frac}`) * multiplier;
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const tokens = Math.round(value);
+  return Number.isSafeInteger(tokens) && tokens > 0 && tokens <= maxAgyOverrideTokens ? tokens : null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -232,6 +266,26 @@ export function claudeModelWindow(model: string | null): number | null {
   return native1m.test(id) ? 1_000_000 : 200_000;
 }
 
+/**
+ * Antigravity CLI's model context window, in tokens: the four model families whose 1M window was read live on
+ * Antigravity CLI 1.5.18. Any other model returns null (window not known: the ring shows used tokens with no percent).
+ */
+const agyModelWindows: readonly (readonly [prefix: string, window: number])[] = [
+  ["gemini-4-hydrogen-", 1_000_000],
+  ["gemini-4-neon-", 1_000_000],
+  ["gemini-4-argon-", 1_000_000],
+  ["gemini-3.8-flash-", 1_000_000],
+];
+
+export function agyModelWindow(model: string | null): number | null {
+  if (model === null) return null;
+  const id = model.trim().toLowerCase();
+  for (const [prefix, window] of agyModelWindows) {
+    if (id.startsWith(prefix) && id.length > prefix.length) return window;
+  }
+  return null;
+}
+
 /** "Context low (8% remaining)" on the pane's screen: 8; null when it does not show. */
 export function screenContextRemaining(text: string): number | null {
   const match = /Context low \((\d{1,3})% remaining\)/.exec(text);
@@ -257,8 +311,8 @@ export function ringLevel(percent: number | null): RingLevel {
 }
 
 export interface ContextInput {
-  /** Or Cursor, whose window and share come from its footer. */
-  readonly agent: ChipAgent | "cursor" | "grok";
+  /** Or Cursor, whose window and share come from its footer, Grok, or Antigravity CLI. */
+  readonly agent: ChipAgent | "cursor" | "grok" | "agy";
   readonly used: number | null;
   /** Codex's model_context_window. */
   readonly window: number | null;
@@ -366,6 +420,20 @@ export function contextView(input: ContextInput): ContextView {
     if (input.window !== null) {
       limit = input.window;
       source = `Cursor's footer (${formatTokens(limit)} window)`;
+    }
+  } else if (input.agent === "agy") {
+    // Antigravity CLI: the shell's AGY_CLI_AUTO_COMPACT_OVERRIDE first (treated as not set if above a known window),
+    // else the model's window (no auto-compact point known, so no tick).
+    const modelWindow = agyModelWindow(input.model);
+    const rawOwn = input.limits?.agyLimit ?? null;
+    const own = rawOwn !== null && Number.isFinite(rawOwn) && rawOwn > 0 && (modelWindow === null || rawOwn <= modelWindow) ? rawOwn : null;
+    if (own !== null) {
+      limit = own;
+      source = `compacts at ${formatTokens(own)}, ${agyCompactOverrideVar} in the shell`;
+      compactAt = own;
+    } else if (modelWindow !== null) {
+      limit = modelWindow;
+      source = `the model's ${formatTokens(limit)} window`;
     }
   } else {
     const own = input.limits?.codexLimit ?? null;

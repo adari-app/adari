@@ -15,9 +15,9 @@
 //   Unsigned packages, development runs, tests, the demo, the
 //   captures and any launch with a demo, capture or probe flag never load
 //   electron-updater and never touch the network.
-// - When: about 15 s after the app opens, then every 4 minutes (T3's
-//   DesktopUpdates.ts:58-59, 887-905), while "Check for updates automatically"
-//   is on; off, no automatic check at all (Check for Updates… still works).
+// - When: about 15 s after the app opens (T3's DesktopUpdates.ts:58, 887-905),
+//   then every 30 minutes, while "Check for updates automatically" is on;
+//   off, no automatic check at all (Check for Updates… still works).
 // - Nothing downloads or installs until the user clicks: autoDownload and
 //   autoInstallOnAppQuit off (T3's DesktopUpdates.ts:1161-1162), Download and
 //   Restart are the user's clicks, and Restart asks first (confirmInstall).
@@ -62,9 +62,10 @@ export const UPDATE_RELEASES_URL = `https://github.com/${UPDATE_GITHUB_FEED.owne
 
 export type UpdateFeed = typeof UPDATE_GITHUB_FEED | { readonly provider: "generic"; readonly url: string };
 
-/** T3's AUTO_UPDATE_STARTUP_DELAY and AUTO_UPDATE_POLL_INTERVAL (DesktopUpdates.ts:58-59). */
+/** The first check: T3's AUTO_UPDATE_STARTUP_DELAY (DesktopUpdates.ts:58). */
 export const firstCheckDelayMs = 15_000;
-export const checkIntervalMs = 4 * 60_000;
+/** Then one check every 30 minutes (T3 polls every 4; Adari asks GitHub less often). */
+export const checkIntervalMs = 30 * 60_000;
 /**
  * After Restart, the app quits into the new version once Squirrel.Mac has it ready. Still here after this long, Adari
  * says it is still preparing the update; only an error from the updater ends the attempt.
@@ -393,7 +394,7 @@ export class UpdateController {
     return () => this.listeners.delete(listener);
   }
 
-  /** The automatic checks: the first after 15 s, then every 4 minutes (each skipped while the setting is off). */
+  /** The automatic checks: the first after 15 s, then every 30 minutes (each skipped while the setting is off). */
   start(): void {
     if (!this.enabled() || this.handles.length > 0) return;
     // The app's own signature, checked now (no network) so Settings and About say the truth from the start.
