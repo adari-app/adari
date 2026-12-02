@@ -30,23 +30,22 @@
         80
       ],
       "why": "the edge cut falls on the blank after `|`, one cell short of the rule, and agy's own padding (not seen live) may put its edge there: a cut or a blank; the pane's width is the rule's, so it does not tell the padding either"
-    }
-  },
-  "noCard": {
+    },
     "agy-create": {
       "widths": [
         30
       ],
-      "why": "the file's row (its path and `+1`, 40 cells) wraps, and agy's reader takes a file row only whole"
+      "why": "the file's row (its path and `+1`, 40 cells) wraps, so at 30 columns it falls back to the generic question reader (keeping line indentation as plain fixed-width rows) while wider drawings read as the known create card"
     },
     "agy-edit": {
       "widths": [
         30,
         40
       ],
-      "why": "the file's row (its path and `+1 -1`, 45 cells) wraps, and agy's reader takes a file row only whole"
+      "why": "the file's row (its path and `+1 -1`, 45 cells) wraps, so at 30 and 40 columns it falls back to the generic question reader (keeping line indentation / leaving the wrapped subject row undecided) while wider drawings read as the known edit card"
     }
   },
+  "noCard": {},
   "screens": [
     {
       "question": "claude-bash",
@@ -3038,8 +3037,58 @@
       "width": 30,
       "columns": 30,
       "text": "● Edited 1 file (ask.txt) (ctrl+o to expand)\n\nCreate file\n──────────────────────────────\n\n/tmp/demo/sample-folder/work/a\nsk.txt  +1\n  1  +  hello from the sample\nfolder\n\nAllow creation of this file?\n> 1. Yes, allow creation\n  2. No, deny creation\n\n  ↑/↓ Navigate · f full diff\nesc to cancel  Gemini 4 Hydrogen · low",
-      "reading": null,
-      "readingWithColumns": null
+      "reading": {
+        "kind": "agyAsk",
+        "fingerprint": {
+          "rules": 2,
+          "paneID": "w1:p1",
+          "question": "Allow creation of this file?",
+          "body": [
+            "Create file",
+            "",
+            "/tmp/demo/sample-folder/work/a",
+            "sk.txt  +1",
+            "  1  +  hello from the sample",
+            "folder",
+            ""
+          ],
+          "options": [
+            "  1. Yes, allow creation",
+            "  2. No, deny creation"
+          ],
+          "words": {
+            "question": "Allow creation of this file?",
+            "body": "Create file\n\n/tmp/demo/sample-folder/work/a\nsk.txt  +1\n  1  +  hello from the sample\nfolder\n",
+            "options": "  1. Yes, allow creation\n  2. No, deny creation"
+          }
+        }
+      },
+      "readingWithColumns": {
+        "kind": "agyAsk",
+        "fingerprint": {
+          "rules": 2,
+          "paneID": "w1:p1",
+          "question": "Allow creation of this file?",
+          "body": [
+            "Create file",
+            "",
+            "/tmp/demo/sample-folder/work/a",
+            "sk.txt  +1",
+            "  1  +  hello from the sample",
+            "folder",
+            ""
+          ],
+          "options": [
+            "  1. Yes, allow creation",
+            "  2. No, deny creation"
+          ],
+          "words": {
+            "question": "Allow creation of this file?",
+            "body": "Create file\n\n/tmp/demo/sample-folder/work/a\nsk.txt  +1\n  1  +  hello from the sample\nfolder\n",
+            "options": "  1. Yes, allow creation\n  2. No, deny creation"
+          }
+        }
+      }
     },
     {
       "question": "agy-create",
@@ -3432,8 +3481,62 @@
       "width": 30,
       "columns": 30,
       "text": "● Edited 1 file (notes.txt) (ctrl+o to expand)\n\nPending edit\n──────────────────────────────\n\n/tmp/demo/sample-folder/work/n\notes.txt  +1 -1\n  1  -  alpha\n  1  +  ALPHA\n\n  shift+tab to auto-approve fi\nle edits\nAccept this file edit?\n> 1. Yes, accept this change\n  2. No, reject this change\n\n  ↑/↓ Navigate · f full diff\nesc to cancel  Gemini 4 Hydrogen · low",
-      "reading": null,
-      "readingWithColumns": null
+      "reading": {
+        "kind": "agyAsk",
+        "fingerprint": {
+          "rules": 2,
+          "paneID": "w1:p1",
+          "question": "Accept this file edit?",
+          "body": [
+            "Pending edit",
+            "",
+            "/tmp/demo/sample-folder/work/n",
+            "otes.txt  +1 -1",
+            "  1  -  alpha",
+            "  1  +  ALPHA",
+            "",
+            "  shift+tab to auto-approve fi",
+            "le edits"
+          ],
+          "options": [
+            "  1. Yes, accept this change",
+            "  2. No, reject this change"
+          ],
+          "words": {
+            "question": "Accept this file edit?",
+            "body": "Pending edit\n\n/tmp/demo/sample-folder/work/n\notes.txt  +1 -1\n  1  -  alpha\n  1  +  ALPHA\n\n  shift+tab to auto-approve fi\nle edits",
+            "options": "  1. Yes, accept this change\n  2. No, reject this change"
+          }
+        }
+      },
+      "readingWithColumns": {
+        "kind": "agyAsk",
+        "fingerprint": {
+          "rules": 2,
+          "paneID": "w1:p1",
+          "question": "Accept this file edit?",
+          "body": [
+            "Pending edit",
+            "",
+            "/tmp/demo/sample-folder/work/n",
+            "otes.txt  +1 -1",
+            "  1  -  alpha",
+            "  1  +  ALPHA",
+            "",
+            "  shift+tab to auto-approve fi",
+            "le edits"
+          ],
+          "options": [
+            "  1. Yes, accept this change",
+            "  2. No, reject this change"
+          ],
+          "words": {
+            "question": "Accept this file edit?",
+            "body": "Pending edit\n\n/tmp/demo/sample-folder/work/n\notes.txt  +1 -1\n  1  -  alpha\n  1  +  ALPHA\n\n  shift+tab to auto-approve fi\nle edits",
+            "options": "  1. Yes, accept this change\n  2. No, reject this change"
+          }
+        }
+      }
     },
     {
       "question": "agy-edit",
@@ -3441,8 +3544,60 @@
       "width": 40,
       "columns": 40,
       "text": "● Edited 1 file (notes.txt) (ctrl+o to expand)\n\nPending edit\n────────────────────────────────────────\n\n/tmp/demo/sample-folder/work/notes.txt\n+1 -1\n  1  -  alpha\n  1  +  ALPHA\n\n  shift+tab to auto-approve file edits\nAccept this file edit?\n> 1. Yes, accept this change\n  2. No, reject this change\n\n  ↑/↓ Navigate · f full diff\nesc to cancel    Gemini 4 Hydrogen · low",
-      "reading": null,
-      "readingWithColumns": null
+      "reading": {
+        "kind": "agyAsk",
+        "fingerprint": {
+          "rules": 2,
+          "paneID": "w1:p1",
+          "question": "Accept this file edit?",
+          "body": [
+            "Pending edit",
+            "",
+            "/tmp/demo/sample-folder/work/notes.txt",
+            "+1 -1",
+            "  1  -  alpha",
+            "  1  +  ALPHA",
+            "",
+            "  shift+tab to auto-approve file edits"
+          ],
+          "options": [
+            "  1. Yes, accept this change",
+            "  2. No, reject this change"
+          ],
+          "words": {
+            "question": "Accept this file edit?",
+            "body": "Pending edit\n\n/tmp/demo/sample-folder/work/notes.txt\n+1 -1\n  1  -  alpha\n  1  +  ALPHA\n\n  shift+tab to auto-approve file edits",
+            "options": "  1. Yes, accept this change\n  2. No, reject this change"
+          }
+        }
+      },
+      "readingWithColumns": {
+        "kind": "agyAsk",
+        "fingerprint": {
+          "rules": 2,
+          "paneID": "w1:p1",
+          "question": "Accept this file edit?",
+          "body": [
+            "Pending edit",
+            "",
+            "/tmp/demo/sample-folder/work/notes.txt",
+            "+1 -1",
+            "  1  -  alpha",
+            "  1  +  ALPHA",
+            "",
+            "  shift+tab to auto-approve file edits"
+          ],
+          "options": [
+            "  1. Yes, accept this change",
+            "  2. No, reject this change"
+          ],
+          "words": {
+            "question": "Accept this file edit?",
+            "body": "Pending edit\n\n/tmp/demo/sample-folder/work/notes.txt\n+1 -1\n  1  -  alpha\n  1  +  ALPHA\n\n  shift+tab to auto-approve file edits",
+            "options": "  1. Yes, accept this change\n  2. No, reject this change"
+          }
+        }
+      }
     },
     {
       "question": "agy-edit",
@@ -9694,6 +9849,87 @@
     },
     {
       "question": "agy-create",
+      "card": 30,
+      "fresh": 30,
+      "sends": true,
+      "part": null,
+      "sendsWithColumns": true,
+      "partWithColumns": null
+    },
+    {
+      "question": "agy-create",
+      "card": 30,
+      "fresh": 40,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 30,
+      "fresh": 50,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 30,
+      "fresh": 60,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 30,
+      "fresh": 80,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 30,
+      "fresh": 100,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 30,
+      "fresh": 140,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 30,
+      "fresh": 200,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 40,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
       "card": 40,
       "fresh": 40,
       "sends": true,
@@ -9758,6 +9994,15 @@
     {
       "question": "agy-create",
       "card": 50,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 50,
       "fresh": 40,
       "sends": true,
       "part": null,
@@ -9821,6 +10066,15 @@
     {
       "question": "agy-create",
       "card": 60,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 60,
       "fresh": 40,
       "sends": true,
       "part": null,
@@ -9884,6 +10138,15 @@
     {
       "question": "agy-create",
       "card": 80,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 80,
       "fresh": 40,
       "sends": true,
       "part": null,
@@ -9947,6 +10210,15 @@
     {
       "question": "agy-create",
       "card": 100,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 100,
       "fresh": 40,
       "sends": true,
       "part": null,
@@ -10006,6 +10278,15 @@
       "part": null,
       "sendsWithColumns": true,
       "partWithColumns": null
+    },
+    {
+      "question": "agy-create",
+      "card": 140,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
     },
     {
       "question": "agy-create",
@@ -10073,6 +10354,15 @@
     {
       "question": "agy-create",
       "card": 200,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-create",
+      "card": 200,
       "fresh": 40,
       "sends": true,
       "part": null,
@@ -10135,6 +10425,168 @@
     },
     {
       "question": "agy-edit",
+      "card": 30,
+      "fresh": 30,
+      "sends": true,
+      "part": null,
+      "sendsWithColumns": true,
+      "partWithColumns": null
+    },
+    {
+      "question": "agy-edit",
+      "card": 30,
+      "fresh": 40,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 30,
+      "fresh": 50,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 30,
+      "fresh": 60,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 30,
+      "fresh": 80,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 30,
+      "fresh": 100,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 30,
+      "fresh": 140,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 30,
+      "fresh": 200,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 40,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 40,
+      "fresh": 40,
+      "sends": true,
+      "part": null,
+      "sendsWithColumns": true,
+      "partWithColumns": null
+    },
+    {
+      "question": "agy-edit",
+      "card": 40,
+      "fresh": 50,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 40,
+      "fresh": 60,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 40,
+      "fresh": 80,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 40,
+      "fresh": 100,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 40,
+      "fresh": 140,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 40,
+      "fresh": 200,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 50,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 50,
+      "fresh": 40,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
       "card": 50,
       "fresh": 50,
       "sends": true,
@@ -10190,6 +10642,24 @@
     {
       "question": "agy-edit",
       "card": 60,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 60,
+      "fresh": 40,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 60,
       "fresh": 50,
       "sends": true,
       "part": null,
@@ -10244,6 +10714,24 @@
     {
       "question": "agy-edit",
       "card": 80,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 80,
+      "fresh": 40,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 80,
       "fresh": 50,
       "sends": true,
       "part": null,
@@ -10298,6 +10786,24 @@
     {
       "question": "agy-edit",
       "card": 100,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 100,
+      "fresh": 40,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 100,
       "fresh": 50,
       "sends": true,
       "part": null,
@@ -10352,6 +10858,24 @@
     {
       "question": "agy-edit",
       "card": 140,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 140,
+      "fresh": 40,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 140,
       "fresh": 50,
       "sends": true,
       "part": null,
@@ -10402,6 +10926,24 @@
       "part": null,
       "sendsWithColumns": true,
       "partWithColumns": null
+    },
+    {
+      "question": "agy-edit",
+      "card": 200,
+      "fresh": 30,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
+    },
+    {
+      "question": "agy-edit",
+      "card": 200,
+      "fresh": 40,
+      "sends": false,
+      "part": "body",
+      "sendsWithColumns": false,
+      "partWithColumns": "body"
     },
     {
       "question": "agy-edit",

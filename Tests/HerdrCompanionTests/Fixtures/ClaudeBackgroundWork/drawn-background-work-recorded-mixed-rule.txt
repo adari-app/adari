@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+● Started the nightly import in the background.
+
+✻ Cogitated for 15s · done 12:52 PM · 1 shell still
+  running
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔─────────────────────────────
+  Background work is running
+  The following will stop when you exit:
+
+  shell · Run the nightly import on the build machine
+
+  ❯ 1. Exit and stop tasks
+    2. Move to background and exit
+    3. Stay
+
+  Enter to confirm · Esc to cancel
+

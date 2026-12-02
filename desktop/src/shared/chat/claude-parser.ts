@@ -7,8 +7,9 @@
 // at its place; once only when a `user` line carries the same input), pasted
 // text as the text inside its `<pasted_content>` tags, `assistant` lines (text
 // and tool_use blocks), tool results paired to their call by id, `custom-title`
-// and `ai-title`, `!` shell commands as Bash rows, compaction and interrupts as
-// quiet notices, and the progress updates the terminal prints between tool calls
+// and `ai-title`, `!` shell commands as Bash rows, what a slash command printed
+// (a `system` `local_command` line, or the same tags on an older user line) as
+// the same row titled with its command, compaction and interrupts as quiet notices, and the progress updates the terminal prints between tool calls
 // (thinking text on a line marked `"thinkingDisplay": "updates"`). Skipped:
 // other thinking, subagent (`isSidechain`) and `isMeta` lines, bookkeeping
 // types, and user strings that are not typing. A user line
@@ -19,6 +20,7 @@ import {
   attachment,
   backgroundTask,
   bashDetail,
+  commandRowToolName,
   searchDetail,
   toolCall,
   toolOutput,
@@ -35,7 +37,7 @@ import {
   type TranscriptEvent,
 } from "./model";
 import { blobParts, type ChatLineBlobs } from "./blobs";
-import { asArray, asObject, asString, ChatAttachmentText, ChatDiffMaker, ChatJSON, isObject, parseChatDate, trimSpaces, type JSONObject } from "./tools";
+import { asArray, asObject, asString, ChatAttachmentText, ChatDiffMaker, ChatJSON, ChatOutputText, isObject, parseChatDate, trimSpaces, type JSONObject } from "./tools";
 
 // MARK: - line results
 
@@ -147,6 +149,9 @@ export const bookkeeping = new Set([
   "summary", "agent-name", "cost-state",
 ]);
 
+/** The line types of the conversation itself: one read between a command's line and its output parts them. */
+const conversationTypes = new Set(["user", "assistant", "system", "attachment"]);
+
 const taskNotificationOpen = "<task-notification>";
 
 /** User strings that are not something the user typed. */
@@ -223,6 +228,10 @@ const nonEmptyStrings = (values: readonly unknown[]): Set<string> =>
 export class ClaudeTranscriptParser {
   /** The `!` command waiting for its `<bash-stdout>` line. */
   private pendingShellID: string | null = null;
+  /** The slash command a `<command-name>` line named, for the output line after it (localCommandRow). */
+  private namedCommand: string | null = null;
+  /** The one named before the line being read (`namedCommand` is cleared as each conversation line is read). */
+  private commandBefore: string | null = null;
   /** The newest envelopes read (from, kind, text), so one written both ways shows once. */
   private recentEnvelopes: string[] = [];
   /** The newest messages shown, typed or queued, so that one input written both ways shows once. */
@@ -262,6 +271,8 @@ export class ClaudeTranscriptParser {
   clone(): ClaudeTranscriptParser {
     const copy = new ClaudeTranscriptParser();
     copy.pendingShellID = this.pendingShellID;
+    copy.namedCommand = this.namedCommand;
+    copy.commandBefore = this.commandBefore;
     copy.recentEnvelopes = [...this.recentEnvelopes];
     copy.recentMessages = [...this.recentMessages];
     copy.serial = this.serial;
@@ -281,6 +292,9 @@ export class ClaudeTranscriptParser {
     const type = asString(object.type);
     if (type === null) return LineResult.unknown("(no type)");
     const changed = this.sessionChange(object);
+    // A command's output belongs to the command named just before it: a conversation line in between ends that.
+    this.commandBefore = this.namedCommand;
+    if (conversationTypes.has(type)) this.namedCommand = null;
     const result = this.parseObject(object, type);
     if (changed === null) return result;
     // Another session's line: what ran in the one before is over, before this line's events.
@@ -342,6 +356,7 @@ export class ClaudeTranscriptParser {
         return notified === null ? LineResult.skipped(type) : LineResult.events([notified]);
       }
       case "system": {
+        if (asString(object.subtype) === "local_command") return this.localCommand(object);
         // The turn's own measure, read as its
         // "Worked for"; a subagent's is not the turn's.
         if (asString(object.subtype) !== "turn_duration") return LineResult.skipped(type);
@@ -623,9 +638,60 @@ export class ClaudeTranscriptParser {
     forgetSeamOpening(this.opening, offset);
   }
 
+  /**
+   * A `system` line of subtype `local_command` (Claude Code 2.1.33x): its
+   * `<command-name>` line names the command; its output line (one
+   * `<local-command-stdout>` or `<local-command-stderr>` block) is a row,
+   * titled by its `commandRun` or else the command named just before. Any
+   * other content, or a subagent's line, shows nothing.
+   */
+  private localCommand(object: JSONObject): TranscriptLineResult {
+    const skipped = LineResult.skipped("system/local_command");
+    const content = asString(object.content);
+    if (ChatJSON.bool(object.isSidechain) || content === null) return skipped;
+    const named = commandNamed(content);
+    if (named !== null) {
+      this.namedCommand = named;
+      return skipped;
+    }
+    const run = asObject(object.commandRun);
+    const command = run === null ? null : commandTitle(asString(run.command) ?? "", asString(run.args) ?? "");
+    const row = this.localCommandRow(content, command, asString(object.uuid) ?? this.nextID("command"), parseChatDate(object.timestamp));
+    return row === null ? skipped : LineResult.events([row]);
+  }
+
+  /**
+   * What a slash command printed, as the row a `!` command's output shows in
+   * (`userShell`, its tool name `commandRowToolName`): titled `title`, else by
+   * the command named just before; null when `text` is no such output, or
+   * nothing is left of it once its colours are out.
+   */
+  private localCommandRow(text: string, title: string | null, id: string, time: number | null): TranscriptEvent | null {
+    const output = localCommandOutput(text);
+    if (output === null) return null;
+    this.namedCommand = null;
+    const call = toolCall(id, "bash", commandRowToolName, title ?? this.commandBefore ?? "", {
+      detail: { type: "text", text: output.text },
+      state: output.isError ? "failed" : "ok",
+      resultSummary: output.isError ? "failed" : null,
+      time,
+      finishedAt: time,
+      isUserShell: true,
+    });
+    return { type: "userShell", call };
+  }
+
   /** A text block that is not typing: null when it is a message, else what it stands for. */
   private special(text: string, typed: boolean, uuid: string, time: number | null): TranscriptEvent[] | null {
     const lead = dropLeadingSpace(text);
+    // Older Claude Code wrote a slash command's lines as user lines: the same row as the system line's. Your own
+    // typing of the tags is never a command's output.
+    const named = commandNamed(text);
+    if (named !== null) this.namedCommand = named;
+    if (!typed && named === null) {
+      const row = this.localCommandRow(text, null, uuid, time);
+      if (row !== null) return [row];
+    }
     if (isWrapper(text, typed)) return [];
     if (lead.startsWith(compactedPrefix)) return [{ type: "notice", notice: { id: uuid, kind: "compacted", time }, endsTurn: false }];
     if (lead.startsWith(interruptedPrefix)) return [{ type: "notice", notice: { id: uuid, kind: "interrupted", time }, endsTurn: true }];
@@ -1039,20 +1105,8 @@ export function pastedID(attributes: string): string | null {
  * and closed, with only whitespace between. Anything else is null: typed text.
  */
 export function shellBlock(text: string): { input: string | null; output: ChatToolOutput | null } | null {
-  let rest = text.trim();
-  const parts = new Map<string, string>();
-  let first: string | null = null;
-  while (rest.length > 0) {
-    const name = ["bash-input", "bash-stdout", "bash-stderr"].find((candidate) => rest.startsWith(`<${candidate}>`));
-    if (name === undefined || parts.has(name) || (name === "bash-input" && parts.size > 0)) return null;
-    const body = rest.slice(name.length + 2);
-    const close = body.indexOf(`</${name}>`);
-    if (close < 0) return null;
-    parts.set(name, body.slice(0, close));
-    first = first ?? name;
-    rest = dropLeadingSpace(body.slice(close + name.length + 3));
-  }
-  if (first === null) return null;
+  const parts = taggedBlock(text, ["bash-input", "bash-stdout", "bash-stderr"], "bash-input");
+  if (parts === null) return null;
   const stdout = parts.get("bash-stdout");
   const stderr = parts.get("bash-stderr");
   let output: ChatToolOutput | null = null;
@@ -1060,6 +1114,70 @@ export function shellBlock(text: string): { input: string | null; output: ChatTo
     output = toolOutput([stdout ?? "", stderr ?? ""].filter((part) => part.length > 0).join("\n"));
   }
   return { input: parts.get("bash-input") ?? null, output };
+}
+
+/**
+ * A text that is only elements named `names` (`<name>…</name>`), each once and
+ * closed, with only whitespace between and around: each one's inside by its
+ * name; `leading` only first. Null for anything else (a tag in prose, text
+ * around them, an unclosed or repeated tag, nothing).
+ */
+function taggedBlock(text: string, names: readonly string[], leading: string | null = null): Map<string, string> | null {
+  let rest = text.trim();
+  const parts = new Map<string, string>();
+  while (rest.length > 0) {
+    const name = names.find((candidate) => rest.startsWith(`<${candidate}>`));
+    if (name === undefined || parts.has(name) || (name === leading && parts.size > 0)) return null;
+    const body = rest.slice(name.length + 2);
+    const close = body.indexOf(`</${name}>`);
+    if (close < 0) return null;
+    parts.set(name, body.slice(0, close));
+    rest = dropLeadingSpace(body.slice(close + name.length + 3));
+  }
+  return parts.size === 0 ? null : parts;
+}
+
+// MARK: - slash commands
+
+/** `/name args` from a command and its arguments ("context", "" → "/context"); null for no name. */
+export function commandTitle(name: string, args: string): string | null {
+  const command = name.trim();
+  if (command === "") return null;
+  const rest = args.trim();
+  return (command.startsWith("/") ? command : "/" + command) + (rest === "" ? "" : " " + rest);
+}
+
+/**
+ * The command a slash command's own line names (`<command-name>/model</command-name>`, its
+ * `<command-message>` and `<command-args>`), as `commandTitle`; null for any other text.
+ */
+export function commandNamed(text: string): string | null {
+  const parts = taggedBlock(text, ["command-name", "command-message", "command-args"], "command-name");
+  const name = parts?.get("command-name");
+  return name === undefined ? null : commandTitle(name, parts?.get("command-args") ?? "");
+}
+
+/**
+ * What a slash command printed: a text that is its `<local-command-stdout>` or
+ * `<local-command-stderr>` block (or both), the two joined as a `!` command's
+ * are, colour escapes out and blank lines before and after dropped, every
+ * other character as it was (the table's columns line up at fixed width).
+ * `isError` when it wrote to stderr. Null for any other text, or an output
+ * that is empty or blank once the escapes are out.
+ */
+export function localCommandOutput(text: string): { text: string; isError: boolean } | null {
+  const parts = taggedBlock(text, ["local-command-stdout", "local-command-stderr"]);
+  if (parts === null) return null;
+  const clean = (name: string): string => {
+    const lines = ChatOutputText.lines(ChatOutputText.strippingEscapes(parts.get(name) ?? ""));
+    while (lines.length > 0 && trimSpaces(lines[0]!).length === 0) lines.shift();
+    return lines.join("\n");
+  };
+  const stdout = clean("local-command-stdout");
+  const stderr = clean("local-command-stderr");
+  const joined = [stdout, stderr].filter((part) => part.length > 0).join("\n");
+  if (joined.length === 0) return null;
+  return { text: joined, isError: stderr.length > 0 };
 }
 
 /** Claude Code starts a failed Bash result with "Exit code N". */

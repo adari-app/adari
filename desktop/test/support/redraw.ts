@@ -223,6 +223,86 @@ export function drawClaudeBash(width: number, words: ClaudeBashWords = claudeBas
   ].join("\n");
 }
 
+/** Claude Code's countdown notice in auto mode, at `time` (a test may pass any text there). */
+export const countdownNotice = (time: string): string => `⚠ Claude Code will automatically block this request in ${time}, to avoid holding up an unattended session`;
+
+export interface ClaudeCountdownWords {
+  readonly description: string;
+  /** The command (its own line breaks kept). */
+  readonly command: string;
+  /** The quoted note over the notice (`│ ` before each row); null without one. */
+  readonly note: string | null;
+  /** The notice's text (`countdownNotice`); null without one. */
+  readonly notice: string | null;
+  /** Rows drawn after the notice in the same segment, as given (a paragraph after it). */
+  readonly after: readonly string[];
+  readonly question: string;
+  readonly options: readonly string[];
+}
+
+/** The recorded countdown question's words (Tests/Fixtures/claude-countdown-screens.json, screen A). */
+export const claudeCountdown: ClaudeCountdownWords = {
+  description: "Count lines of a.txt as zsh array",
+  command: 'args=(${(f)"$(cat a.txt)"}); echo "${#args} args"',
+  note: "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command, and don't go ahead if you can't tell what it does.",
+  notice: countdownNotice("1:53"),
+  after: [],
+  question: "Do you want to proceed?",
+  options: ["Yes", "No"],
+};
+
+/** The rows above the recorded countdown question (its screens' own, invented stand-ins). */
+const countdownHistory = [
+  "❯ Please do this one for me: this one command exactly as",
+  '  written: args=(${(f)"$(cat a.txt)"}); echo "${#args}',
+  '  args"',
+  "",
+  "⏺ Counting lines of a.txt as zsh array",
+  '  ⎿  $ args=(${(f)"$(cat a.txt)"}); echo "${#args} args"',
+  "",
+];
+
+/** The countdown question's rows in five runs: the rows down to the command's dashed rule, the command, the rows down to the notice, the notice, the rest. */
+export interface ClaudeCountdownPieces {
+  readonly prefix: readonly string[];
+  readonly command: readonly string[];
+  readonly middle: readonly string[];
+  readonly notice: readonly string[];
+  readonly suffix: readonly string[];
+}
+
+/**
+ * Claude Code's Bash question in auto mode at `width` (the recorded countdown screens' frame), in its runs of rows:
+ * the description and the command between dashed rules, then the note quoted under `│ ` (Ink's wrap, three cells
+ * in, a cell short of the edge), the notice as the frame's text, two blank rows, the question, the options, the
+ * footer and the session's name rule.
+ */
+export function claudeCountdownPieces(width: number, words: ClaudeCountdownWords = claudeCountdown): ClaudeCountdownPieces {
+  const name = "sample-session-for-a-test";
+  return {
+    prefix: [...countdownHistory, "─".repeat(width), " Bash command", ...claudeText(words.description, width), "╌".repeat(width)],
+    command: claudeText(words.command, width),
+    middle: ["╌".repeat(width), ...(words.note === null ? [] : inkWrap(words.note, width - 4).map((row) => trimEnd(` │ ${row}`)))],
+    notice: words.notice === null ? [] : claudeText(words.notice, width),
+    suffix: [
+      ...words.after,
+      "",
+      "",
+      ...claudeText(words.question, width),
+      ...claudeOptions(words.options, width),
+      "",
+      " Esc to cancel · Tab to amend",
+      `${"─".repeat(width - name.length - 3)} ${name} ─`,
+    ],
+  };
+}
+
+/** Claude Code's Bash question in auto mode at `width` (`claudeCountdownPieces`, joined). */
+export function drawClaudeCountdown(width: number, words: ClaudeCountdownWords = claudeCountdown): string {
+  const pieces = claudeCountdownPieces(width, words);
+  return [...pieces.prefix, ...pieces.command, ...pieces.middle, ...pieces.notice, ...pieces.suffix].join("\n");
+}
+
 export interface ClaudeEditWords {
   readonly file: string;
   /** The diff's rows: line number, mark (`-` or `+`), the line. */

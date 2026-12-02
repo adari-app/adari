@@ -9,36 +9,65 @@
 // button is held), 1003 (and all motion). Ghostty's VT core here keeps each
 // mode as set; where a program set more than one, the widest is taken.
 // Then, with Shift up:
-// - the left, middle and right button's press and release go to the program
-//   in the format it asked for (SGR 1006, SGR pixels 1016, urxvt 1015, UTF-8
-//   1005, else X10 as raw bytes; nothing where X10 or UTF-8 cannot say the
-//   cell, the wheel's own limits), the button 0, 1 or 2 plus Shift 4, Alt 8
-//   and Ctrl 16 (none in mode 9), a release in the legacy formats as button 3;
+// - a plain left press is held back until the app knows what it is, so that a
+//   drag always copies to the clipboard of the Mac the app runs on (a program
+//   on another machine copies to that machine's clipboard):
+//   - the pointer leaves the press's cell, or the terminal (also straight out
+//     of an edge cell), before the button comes up: a drag, the app's own
+//     selection from the press's cell (terminal-copy.ts begin),
+//     drawn and copied as it ends as any selection; the program gets nothing
+//     of it;
+//   - the button comes up in that cell: a click, its press and release sent
+//     together then, in the mode and format in force then;
+//   - the second and third press of a double or triple click (the press's
+//     click count) are the app's own word and line, copied (terminal-copy.ts);
+//     the program got the first press and release, as a click, and nothing of
+//     the second or third; the count starts again after a click that only gave
+//     the keyboard (it went nowhere), so the click after it is a first click,
+//     the program's, and a double click after that is counted from it;
+//   - another button pressed while it waits makes it the program's press at
+//     once (a chord is the program's);
+//   - the button found up with no release seen, the window losing focus or
+//     hidden, or the view going away: it is dropped, nothing sent or owed;
+// - an Option-held left press hands the gesture to the program: the press goes
+//   at once, its drag and release follow as below (a program's own scrollbar,
+//   split edge or selection; a program's copy then is its own, osc52.ts); a
+//   Ctrl-held left press (the Mac's secondary click) also goes at once;
+// - the middle and right button's press goes at once, as do those handed over,
+//   in the format the program asked for (SGR 1006, SGR pixels 1016, urxvt
+//   1015, UTF-8 1005, else X10 as raw bytes; nothing where X10 or UTF-8 cannot
+//   say the cell, the wheel's own limits), the button 0, 1 or 2 plus Shift 4,
+//   Alt 8 and Ctrl 16 (none in mode 9), a release in the legacy formats as
+//   button 3;
 // - motion goes once per cell the pointer enters (per pixel in SGR pixels),
 //   plus 32, the first held button in Ghostty's order (left, right, middle) or
 //   3 with none; out of the terminal only while a button is held, and Shift
 //   held during a drag sends none (Ghostty's "Shift overrides mouse
 //   grabbing");
-// - a press whose bytes went always gets its release, wherever the pointer is
-//   when the button comes up (held inside the grid), also when that release
-//   was lost (the next move or press shows the button up) or the view goes
-//   away first (the last point reported); a press the format cannot say
+// - a press whose bytes went at once always gets its release, wherever the
+//   pointer is when the button comes up (held inside the grid), also when that
+//   release was lost (the next move or press shows the button up) or the view
+//   goes away first (the last point reported); a press the format cannot say
 //   (X10 or UTF-8 past its limit) sends nothing and is followed by nothing;
 // - only a release you made (a mouseup seen) of a press whose bytes went
 //   counts as your own action for a program's copy (osc52.ts), never one the
 //   app inferred or sent as the view went away;
-// - the app's own selection never sees those events: they are stopped on the
-//   terminal's frame, in the capture phase, before ghostty-web's listeners on
-//   its host and canvas and on the document (its SelectionManager, its
-//   scrollbar, the copy's double and triple click in terminal-copy.ts); the
-//   canvas keeps the keyboard (ghostty-web's own press does that) and a right
-//   button or Ctrl press reported leaves no context menu after it.
-// What stays the app's, as today: every press with Shift held, and every
+// - the app's own selection never sees the presses that are the program's or
+//   held back: they are stopped on the terminal's frame, in the capture phase,
+//   before ghostty-web's listeners on its host and canvas and on the document
+//   (its SelectionManager, its scrollbar, the copy's double and triple click
+//   in terminal-copy.ts); the canvas keeps the keyboard (ghostty-web's own
+//   press does that) and a right button or Ctrl press reported leaves no
+//   context menu after it.
+// What stays the app's, as before: every press with Shift held, and every
 // press while the program has not asked; a ⌘-click on a link (it opens);
 // a drag that began as the app's selection, to its end. The left press that
 // only gives this terminal the keyboard (another tile, the drawer, the
-// message box or another window had it) goes nowhere, as Ghostty's
-// focus-only click: neither the program nor the selection gets it.
+// message box or another window had it) goes nowhere when it is a click, as
+// Ghostty's focus-only click: neither the program nor the selection gets it;
+// its drag is the app's selection as any other.
+
+import type { SelectionAnchor, ViewCell } from "./terminal-copy";
 
 /** The mouse event mode a program asked for (Ghostty's MouseEvent). */
 export type MouseEventMode = "x10" | "normal" | "button" | "any";
@@ -82,6 +111,8 @@ export interface MouseButtonEventLike extends PointerLike {
   readonly button: number;
   /** The buttons down (MouseEvent.buttons: 1 left, 2 right, 4 middle); missing where not known. */
   readonly buttons?: number;
+  /** The press's click count (MouseEvent.detail: 2 for a double click, 3 for a triple); missing where not known. */
+  readonly detail?: number;
 }
 
 /** Where the pointer is: its cell (1-based, held inside the grid) and its pixel inside the terminal (held inside it). */
@@ -90,6 +121,8 @@ export interface MousePoint {
   readonly row: number;
   readonly x: number;
   readonly y: number;
+  /** The pointer was off the terminal (the cell and pixel above are the nearest inside it). */
+  readonly outside?: boolean;
 }
 
 /**
@@ -104,9 +137,12 @@ export function pointIn(
   cols: number,
   rows: number,
 ): MousePoint {
-  const x = Math.min(Math.max(event.clientX - rect.left, 0), rect.width);
-  const y = Math.min(Math.max(event.clientY - rect.top, 0), rect.height);
+  const rawX = event.clientX - rect.left;
+  const rawY = event.clientY - rect.top;
+  const x = Math.min(Math.max(rawX, 0), rect.width);
+  const y = Math.min(Math.max(rawY, 0), rect.height);
   return {
+    outside: rawX !== x || rawY !== y,
     col: Math.min(cols, Math.max(1, Math.floor(x / Math.max(1, cellWidth)) + 1)),
     row: Math.min(rows, Math.max(1, Math.floor(y / Math.max(1, cellHeight)) + 1)),
     x,
@@ -155,9 +191,17 @@ export class MouseReports {
     return mouseEventMode((mode) => this.surface.getMode(mode));
   }
 
-  /** True when bytes went to the program (none where the mode takes no press or the format cannot say the cell). */
-  press(button: ProgramButton, event: PointerLike): boolean {
-    return this.report("press", button, event);
+  /** The point under the pointer, held inside the grid. */
+  pointAt(event: PointerLike): MousePoint {
+    return this.surface.pointAt(event);
+  }
+
+  /**
+   * True when bytes went to the program (none where the mode takes no press or the format cannot say the cell).
+   * `at`: where the press was, for one held back and sent later (its cell, not where the pointer is now).
+   */
+  press(button: ProgramButton, event: PointerLike, at?: MousePoint): boolean {
+    return this.report("press", button, event, at);
   }
 
   /** True when bytes went to the program. */
@@ -261,6 +305,30 @@ export interface TerminalMouseOptions {
    * (osc52.ts). Never for a release the app only inferred, nor for one sent as the view goes away.
    */
   released(): void;
+  /**
+   * The app's own selection (terminal-copy.ts): `anchor` takes a held-back left press's place as the button goes
+   * down (0-based cells of the view; an absolute row, so output scrolling the screen before the drag does not move
+   * it), and `begin` starts the selection from there to `to` once the drag leaves the cell (ghostty-web's own move
+   * and release carry it from there and its end copies). Absent, a null anchor or `begin` false where there is no
+   * such selection: the press is then the program's after all, sent at once, as with Option.
+   */
+  selection?: {
+    anchor(cell: ViewCell): SelectionAnchor | null;
+    begin(from: SelectionAnchor, to: ViewCell): boolean;
+    /** The click count to take for the press about to reach it, where it is not the press's own (see `countFrom`). */
+    clicks?(count: number): void;
+  };
+}
+
+/** A plain left press held back until it is known to be a click (the program's) or a drag (the app's selection). */
+interface Waiting {
+  readonly press: MouseButtonEventLike;
+  /** Its cell, from the press itself. */
+  readonly point: MousePoint;
+  /** It only gave this terminal the keyboard: as a click it goes nowhere. */
+  readonly focusOnly: boolean;
+  /** Its place as the app's selection takes it, as the button went down (null with none). */
+  readonly anchor: SelectionAnchor | null;
 }
 
 /** The DOM's bit in MouseEvent.buttons for each button. */
@@ -297,6 +365,13 @@ export function installTerminalMouse(options: TerminalMouseOptions): () => void 
   let eatMenu = false;
   /** The last left press was not the app's (its double click is not ghostty-web's either). */
   let leftTaken = false;
+  /** A plain left press held back, until it moves to another cell or its button comes up. */
+  let waiting: Waiting | null = null;
+  /**
+   * The click count of the last click that only gave the keyboard, in the click sequence going on (0 with none): the
+   * browser counts it, this terminal took nothing from it, so the presses after it count from it.
+   */
+  let countFrom = 0;
 
   /** The protocol release; `seen` (a mouseup you made) also makes it your own action for a program's copy. */
   const releaseTo = (button: ProgramButton, event: MouseButtonEventLike, seen: boolean): void => {
@@ -316,7 +391,48 @@ export function installTerminalMouse(options: TerminalMouseOptions): () => void 
     for (const button of held) if ((buttons & buttonBit[button]) === 0) releaseTo(button, event, false);
     for (const button of focusOnly) if ((buttons & buttonBit[button]) === 0) focusOnly.delete(button);
     if (appDrag && (buttons & buttonBit[0]) === 0) appDrag = false;
+    // Up with no release seen (it came up outside the window): neither a click seen nor a drag; nothing was sent.
+    if (waiting !== null && (buttons & buttonBit[0]) === 0) waiting = null;
   };
+
+  /**
+   * The held-back press becomes what it would have been sent as at once: the program's press (held, its drag and
+   * release to follow), or a focus-only press. For a chord, and where the app has no selection to begin.
+   */
+  const commitWaiting = (): void => {
+    const press = waiting;
+    waiting = null;
+    if (press === null) return;
+    if (press.focusOnly) {
+      focusOnly.add(0);
+      countFrom = press.press.detail ?? 1;
+      return;
+    }
+    if (reports.press(0, press.press, press.point)) {
+      held.add(0);
+      lastMods = press.press;
+    }
+  };
+
+  /** The held-back press left its cell: the app's own selection from its cell to `to`, true; or the program's. */
+  const beginSelection = (to: MousePoint): boolean => {
+    const press = waiting;
+    if (press === null) return false;
+    if (press.anchor !== null && options.selection?.begin(press.anchor, cell(to)) === true) {
+      waiting = null;
+      appDrag = true;
+      return true;
+    }
+    commitWaiting();
+    return false;
+  };
+
+  const cell = (point: MousePoint): ViewCell => ({ col: point.col - 1, row: point.row - 1 });
+  /**
+   * Still in the press's cell: the same cell and on the terminal. Leaving the terminal is leaving the cell, also
+   * from an edge cell whose nearest cell stays the same (a drag out of the top then scrolls back, as with no mode).
+   */
+  const inPressCell = (point: MousePoint, press: MousePoint): boolean => point.outside !== true && point.col === press.col && point.row === press.row;
 
   /**
    * Every fresh press, on this terminal, another tile or anywhere else in the window (the document sees it before any
@@ -333,7 +449,11 @@ export function installTerminalMouse(options: TerminalMouseOptions): () => void 
     if (button !== null) {
       if (held.has(button)) releaseTo(button, event, false);
       focusOnly.delete(button);
-      if (button === 0) appDrag = false;
+      if (button === 0) {
+        appDrag = false;
+        // A held-back press whose release was never seen: nothing was sent, nothing is owed.
+        waiting = null;
+      }
     }
     settle(event);
   };
@@ -345,12 +465,22 @@ export function installTerminalMouse(options: TerminalMouseOptions): () => void 
     settle(event);
     const button = programButton(event.button);
     if (button === null || appDrag) return;
+    // Another button while a left press waits: a chord, the program's; the left press goes now.
+    if (waiting !== null) commitWaiting();
     const taken = held.size > 0 || focusOnly.size > 0;
-    if (!taken && (event.shiftKey || reports.mode() === null || options.onLink(event))) {
-      // The app's, exactly as today.
+    const handedOver = event.altKey || event.ctrlKey;
+    // The click count as this terminal took the clicks: a new sequence starts the count again.
+    const detail = event.detail ?? 1;
+    if (button === 0 && detail <= 1) countFrom = 0;
+    const count = detail - countFrom;
+    // The second and third press of a double or triple click: the app's own word and line (terminal-copy.ts).
+    const multiClick = button === 0 && !handedOver && count >= 2;
+    if (!taken && (event.shiftKey || reports.mode() === null || options.onLink(event) || multiClick)) {
+      // The app's: ghostty-web's selection and the copy, with the count as taken.
       if (button === 0) {
         appDrag = true;
         leftTaken = false;
+        if (countFrom > 0) options.selection?.clicks?.(count);
       }
       return;
     }
@@ -358,8 +488,15 @@ export function installTerminalMouse(options: TerminalMouseOptions): () => void 
     event.stopPropagation();
     options.focus();
     if (button === 0) leftTaken = true;
+    if (button === 0 && !taken && !handedOver) {
+      // Held back: a click (the program's, sent at its release) or a drag (the app's selection).
+      const point = reports.pointAt(event);
+      waiting = { press: event, point, focusOnly: !hadKeyboard, anchor: options.selection?.anchor(cell(point)) ?? null };
+      return;
+    }
     if (button === 0 && !taken && !hadKeyboard) {
       focusOnly.add(0);
+      countFrom = detail;
       return;
     }
     if (button === 2 || (button === 0 && event.ctrlKey)) eatMenu = true;
@@ -375,6 +512,11 @@ export function installTerminalMouse(options: TerminalMouseOptions): () => void 
   const onMove = (raw: Event): void => {
     const event = raw as unknown as MouseButtonEventLike & Event;
     settle(event);
+    if (waiting !== null) {
+      // Inside the press's cell it may still be a click; out of it (or off the terminal), a drag: the app's selection.
+      const point = reports.pointAt(event);
+      if (inPressCell(point, waiting.point) || beginSelection(point)) return;
+    }
     if (appDrag) return;
     if (held.size > 0) {
       if (event.shiftKey) return;
@@ -393,6 +535,29 @@ export function installTerminalMouse(options: TerminalMouseOptions): () => void 
     if (button === 0 && appDrag) {
       appDrag = false;
       return;
+    }
+    if (button === 0 && waiting !== null) {
+      const press = waiting;
+      const point = reports.pointAt(event);
+      // Up in another cell with no move seen between: a drag all the same (ghostty-web's own release then copies it).
+      if (!inPressCell(point, press.point) && beginSelection(point)) {
+        appDrag = false;
+        return;
+      }
+      if (waiting === press) {
+        // A click: its press and its release, together, now.
+        waiting = null;
+        if (press.focusOnly) {
+          // It went nowhere: the click after it, in the same sequence, is a first click.
+          countFrom = press.press.detail ?? 1;
+          return;
+        }
+        if (reports.press(0, press.press, press.point)) {
+          reports.release(0, event);
+          options.released();
+        }
+        return;
+      }
     }
     if (focusOnly.delete(button)) return;
     if (held.has(button)) releaseTo(button, event, true);
@@ -415,6 +580,8 @@ export function installTerminalMouse(options: TerminalMouseOptions): () => void 
    * is now off), never as your action. Ownership is cleared also when sending throws; its later mouseup does nothing.
    */
   const finishHeld = (): void => {
+    // A press held back sent nothing: nothing is owed.
+    waiting = null;
     try {
       for (const button of held) if (lastMods !== null) reports.finish(button, lastMods);
     } finally {

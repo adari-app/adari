@@ -1,0 +1,17 @@
+{
+  "about": "Which characters open the menu above the message box, per agent kind, and the list each one shows. Both apps' tables must equal this file. The built-in lists are agy-builtin-1.5.18.txt, claude-builtin-2.1.332.txt and codex-builtin-0.172.0.txt, as each CLI printed its menu; the names under leftOut are not listed (they still go when typed in full). inWords: the characters that open it at the start of a word in the middle of a message, skills only.",
+  "agents": {
+    "agy": [{ "character": "/", "source": "agy" }],
+    "claude": [{ "character": "/", "source": "claude" }],
+    "codex": [
+      { "character": "/", "source": "codex-commands" },
+      { "character": "$", "source": "codex-skills" }
+    ],
+    "grok": [{ "character": "/", "source": "grok-commands" }]
+  },
+  "inWords": {
+    "claude": [{ "character": "/", "source": "claude-skills" }],
+    "codex": [{ "character": "$", "source": "codex-skills" }]
+  },
+  "leftOut": ["exit", "quit", "logout", "login"]
+}

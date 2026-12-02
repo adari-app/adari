@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+❯ Run the import and tell me when it is done.
+
+● Started the nightly import in the background. It usually takes
+  about twenty minutes; I will report the totals when it ends.
+
+● Here is the question Claude Code shows on exit:
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Background work is running
+The following will stop when you exit:
+
+shell · Run the nightly import on the build machine, …
+
+❯ 1. Exit and stop tasks
+  2. Move to background and exit
+  3. Stay
+
+Enter to confirm · Esc to cancel
+

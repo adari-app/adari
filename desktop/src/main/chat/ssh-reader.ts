@@ -38,6 +38,8 @@ import type { ReadOnlyCommandRunner } from "../../shared/changes/reader";
 import type { PinningHostKeyPolicy } from "../herdr/host-key-pinning";
 import { connectSsh, type SshHostConfig } from "../herdr/ssh";
 import { RelayRefusedError, RelayReplyError, relayReadChunkBytes, type RelayClient, type RelayRead } from "../herdr/relay";
+import { RequestTimedOutError } from "../herdr/errors";
+import { slashReplyHoldMs } from "./slash-sends";
 
 /** The locate command prints one path: more than this is not a path. */
 export const maxLocateOutputBytes = 64 * 1_024;
@@ -69,6 +71,16 @@ export interface SshTranscriptReaderOptions {
    * Absent or null: SFTP.
    */
   readonly relay?: () => Promise<RelayClient | null>;
+}
+
+/** `wire`'s answer, or RequestTimedOutError once `ms` passed (the request itself goes on). */
+function answerBy<T>(wire: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new RequestTimedOutError(Math.max(1, Math.floor(ms / 1000)))), ms);
+  });
+  wire.catch(() => undefined);
+  return Promise.race([wire, deadline]).finally(() => clearTimeout(timer));
 }
 
 class OperationTimedOut extends Error {
@@ -567,6 +579,50 @@ export class SshTranscriptReader
     );
   }
 
+  /** A regular file's size (one SFTP stat, links followed), or null for a folder or any other kind; rejects when missing. */
+  fileSize(path: string): Promise<number | null> {
+    return this.withLink(
+      "Reading a command's size",
+      (link) =>
+        new Promise<number | null>((resolve, reject) => {
+          link.sftp.stat(path, (error, stats) => {
+            if (error) reject(isNotFound(error) ? new TranscriptNotFoundError(path) : error);
+            else resolve(stats.isFile() ? stats.size : null);
+          });
+        }),
+    );
+  }
+
+  /**
+   * A regular file's first `max` bytes (at most a relay frame's) in one relay `read` while the relay is up: the relay
+   * takes only a regular file whose real path is inside home, opened without waiting (a FIFO never blocks it), and
+   * reads at most `max` bytes (docs/relay.md), the checks of a stat before a read. Null when the file is not there;
+   * undefined while the relay is not up or for a store's view: the caller asks its stat, then reads, as before. A path
+   * the relay refuses (a folder, a device, a path outside home) is asked here over SFTP alone: its stat, then, for a
+   * regular file, its read (never the relay twice).
+   *
+   * `held` hears the relay request itself: this answer gives up at the reader's deadline, but the request stays out
+   * until its reply comes (or the channel ends, or slashReplyHoldMs passes), and a caller counting what is on the wire
+   * counts it until then.
+   */
+  async fileStart(path: string, max: number, held?: (wire: Promise<unknown>) => void): Promise<Uint8Array | null | undefined> {
+    if (isStorePath(path) || this.relay === null || this.closed) return undefined;
+    const relay = await this.relay();
+    if (relay === null) return undefined;
+    const length = Math.max(0, Math.min(Math.floor(max), relayReadChunkBytes));
+    try {
+      if (held === undefined) return (await relay.read(path, 0, length, this.timeoutMs))?.data ?? null;
+      const wire = relay.read(path, 0, length, Math.max(this.timeoutMs, slashReplyHoldMs));
+      held(wire);
+      return (await answerBy(wire, this.timeoutMs))?.data ?? null;
+    } catch (error) {
+      if (!sftpMayAnswer(error)) throw error;
+    }
+    const size = await this.fileSize(path);
+    if (size === null || size <= 0) return null;
+    return this.withLink("Reading a command", (link) => readRange(link.sftp, path, 0, Math.min(size, length)));
+  }
+
   /** The login folder (SFTP's realpath of "."), or null when it does not answer. */
   home(): Promise<string | null> {
     return this.realpath(".");
@@ -581,6 +637,25 @@ export class SshTranscriptReader
           link.sftp.realpath(path, (error, real) => resolve(error || typeof real !== "string" ? null : real));
         }),
     ).catch(() => null);
+  }
+
+  /**
+   * As realpath, null only when the server answers that the path does not resolve (an SFTP status other than "no
+   * connection" and "connection lost"); rejects when the request fails otherwise (a timeout, a dropped link).
+   */
+  realpathChecked(path: string): Promise<string | null> {
+    return this.withLink(
+      "Checking a settings file",
+      (link) =>
+        new Promise<string | null>((resolve, reject) => {
+          link.sftp.realpath(path, (error, real) => {
+            const code = error ? (error as { code?: unknown }).code : undefined;
+            if (!error) resolve(typeof real === "string" ? real : null);
+            else if (typeof code === "number" && code !== 6 && code !== 7) resolve(null);
+            else reject(error);
+          });
+        }),
+    );
   }
 
   read(path: string, offset: number, maxBytes: number, options: TranscriptReadOptions = {}): Promise<Uint8Array> {

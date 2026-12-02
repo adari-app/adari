@@ -12,6 +12,13 @@
 // reads only the end's first window, then earlier only until it holds a
 // screenful of turns plus one or has read back its bound (`ChatColdLoad`), beside
 // the follow, which reads what is new meanwhile; `loaded()` waits for that.
+//
+// On a link that stalls, a read a chat on show made by itself (its first load,
+// its screenful's reads back, the follow) that failed or passed the reader's
+// deadline is tried again by itself, one at a time, after 1 s, 2 s, 4 s, then
+// every 8 s (`readRetryDelay`), until it answers or the chat leaves the window;
+// the third miss in a row is said ("could not be read" with Try again for the
+// screenful, unreadable for the follow) and the tries go on behind it.
 
 import {
   blobLineText,
@@ -349,8 +356,19 @@ const isSessionRef = (session: FeedSession): session is TranscriptSessionRef => 
 export const defaultPollIntervalMs = 1_000;
 /** The format check covers this many lines from the first load. */
 export const formatCheckLines = 200;
-/** While live, this many failed polls in a row make the chat unavailable. */
+/**
+ * This many reads in a row that missed (failed, or past the reader's deadline): a chat no window shows ends as
+ * unreadable (its first read's miss ends it at once); a chat on show says so (unreadable, or its screenful's
+ * "could not be read") and tries on behind it.
+ */
 export const liveFailureLimit = 3;
+/** A read a chat on show made by itself that missed is tried again after these waits in turn, the last from then on. */
+export const readRetryMs: readonly number[] = [1_000, 2_000, 4_000, 8_000];
+
+/** The wait before the next try after `misses` misses in a row: 1 s, 2 s, 4 s, then every 8 s. */
+export function readRetryDelay(misses: number): number {
+  return readRetryMs[Math.min(Math.max(1, Math.floor(misses)), readRetryMs.length) - 1]!;
+}
 /** One load of earlier messages reads this much at a time… */
 export const defaultEarlierStepBytes = 2 * 1_024 * 1_024;
 /** …and reads on (up to this many steps) while it finds nothing to show. */
@@ -531,6 +549,11 @@ export interface ChatFeedOptions {
    * larger frame: while not, ordinary frames, the budget kept for the return (absent: as far as the feed knows, it is).
    */
   readonly onScreen?: () => boolean;
+  /**
+   * Whether a window shows this chat now (absent: never). Only then is a read it made by itself that missed tried
+   * again by itself (`readRetryDelay`); a kept or warming chat's miss ends as before.
+   */
+  readonly open?: () => boolean;
 }
 
 /** The folder rule lives with the locator (one copy); re-exported here as the Swift ChatFeed.swift names it. */
@@ -629,6 +652,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
   /** The read back's larger frames: their size and budget, and the bytes of the budget this start has left. */
   private readonly handOverFrames: HandOverFrames;
   private readonly onScreen: (() => boolean) | undefined;
+  private readonly isOpen: () => boolean;
   private largerLeft = 0;
   /**
    * Where this load's first read ended (null: none yet): rows from lines at or after it came by the follow, and
@@ -672,6 +696,16 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
   private seenTrims = 0;
   private earlierLoading = false;
   private earlierFailed = false;
+  /** The last load of earlier messages failed on a read that missed (not on the file changing under it). */
+  private earlierMissed = false;
+  /** The screenful's reads back that missed in a row (each tried again while the chat is on show). */
+  private fillMisses = 0;
+  /** Try again on the screenful's "could not be read": its next try is the person's, shown as loading. */
+  private earlierAsked = false;
+  /** Ends the screenful's wait before its next try now (Try again); null while it does not wait. */
+  private fillWake: (() => void) | null = null;
+  /** The follow's reads missed three times in a row on show: unreadable is said while it tries on behind it. */
+  private triesBehind = false;
   private earlierLoadSerial = 0;
   /** The opening of what is held, from `historyStart` to the live parser's last line. */
   private earliestOpening: TranscriptSeamOpening | null = null;
@@ -737,6 +771,8 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     this.lookBackBudgetMs = Math.max(0, options.lookBackMs ?? lookBackMs);
     this.handOverFrames = options.handOverFrames ?? standardHandOverFrames;
     this.onScreen = options.onScreen;
+    const open = options.open ?? (() => false);
+    this.isOpen = () => !this.paused && open();
     this.builder = new ChatTimelineBuilder(this.maxItems, this.historyCap);
     this.subagentReader = options.subagentReader ?? reader;
     this.stepsShown = options.stepsShown ?? (() => true);
@@ -1282,7 +1318,21 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
       const target = Math.max(cachedTarget, cold.items);
       const parse = cold.readsOnce && Number.isFinite(target) ? 2 * Math.max(1, target - held) : null;
       await this.loadEarlierIn(bytes, bytes, cold.readsOnce, parse, this.largerFrames(run, current));
-      if (this.earlierFailed || run !== this.fillRun) break;
+      if (run !== this.fillRun) break;
+      if (this.earlierFailed) {
+        // A read that missed, on show: tried again by itself after 1, 2, 4, then every 8 s (the same range: what is
+        // held still starts there); the third miss in a row says so, and the tries go on behind it. Anything else
+        // (the file changed under it, a chat no window shows) ends the screenful as before.
+        if (!this.earlierMissed || this.paused || !this.isOpen() || !this.isCurrent(current)) break;
+        this.fillMisses += 1;
+        this.earlierAsked = false;
+        if (this.state.status === "live") this.publish({ status: "live" }, this.snapshot);
+        if (!(await this.fillRetry(current))) return;
+        last = null;
+        continue;
+      }
+      this.fillMisses = 0;
+      this.earlierAsked = false;
     }
     // Paused, it reads on after the resume; else the screenful is done (or cannot be: the file's start, the
     // cap, its bound, a failed read).
@@ -1290,6 +1340,33 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     this.screenToFill = false;
     this.fillCarry = null;
     if (this.state.status === "live" && !sameTimeline(this.snapshot, this.timeline)) this.publish({ status: "live" }, this.snapshot);
+  }
+
+  /**
+   * The screenful's wait before its next try (`readRetryDelay` of its misses); Try again ends it at once
+   * (`fillWake`). False when the follow ended meanwhile.
+   */
+  private fillRetry(current: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const sleeper = {
+        timer: setTimeout(() => {
+          this.sleepers.delete(sleeper);
+          if (this.fillWake === wake) this.fillWake = null;
+          resolve(this.isCurrent(current));
+        }, readRetryDelay(this.fillMisses)),
+        wake: (goOn: boolean) => {
+          if (this.fillWake === wake) this.fillWake = null;
+          resolve(goOn && this.isCurrent(current));
+        },
+      };
+      const wake = (): void => {
+        clearTimeout(sleeper.timer);
+        this.sleepers.delete(sleeper);
+        sleeper.wake(true);
+      };
+      this.fillWake = wake;
+      this.sleepers.add(sleeper);
+    });
   }
 
   /**
@@ -1376,7 +1453,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
       this.followed !== null &&
       sameFollow(follow, this.followed) &&
       this.work !== null &&
-      (this.state.status === "loading" || this.state.status === "live")
+      (this.state.status === "loading" || this.state.status === "live" || this.triesBehind)
     ) {
       return;
     }
@@ -1435,6 +1512,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
 
   private cancelWork(): void {
     this.generation += 1;
+    this.triesBehind = false;
     if (this.work !== null) this.work.cancelled = true;
     this.work = null;
     this.followed = null;
@@ -1469,6 +1547,8 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     this.fillRun += 1;
     this.fillLive = false;
     this.fillCarry = null;
+    this.fillMisses = 0;
+    this.earlierAsked = false;
     this.retireLookBack();
   }
 
@@ -1485,7 +1565,10 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     this.seenTrims = 0;
     this.earlierLoading = false;
     this.earlierFailed = false;
+    this.earlierMissed = false;
     this.screenToFill = false;
+    this.fillMisses = 0;
+    this.earlierAsked = false;
     // A screenful's read back of the timeline before ends with it.
     this.fillRun += 1;
     this.fillLive = false;
@@ -1504,6 +1587,8 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
   /** What lies before what is on show: lines not read yet, or items read and held but not shown. */
   private get earlierState(): ChatEarlierHistory {
     if (!((this.historyStart ?? 0) > 0 || this.builder.hiddenItemCount > 0)) return "none";
+    // The screenful's reads back missed three times in a row: said, with Try again, while they are tried on behind it.
+    if (this.screenToFill && this.fillMisses >= liveFailureLimit && !this.earlierAsked) return "failed";
     // A cold first load's screenful still due is loading too.
     if (this.earlierLoading || this.screenToFill) return "loading";
     if (this.builder.isAtHistoryCap) return "capped";
@@ -1533,12 +1618,15 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     return generation === this.generation;
   }
 
-  /** Waits the poll interval (the 10 s backstop while a watch is live); false when the follow was cancelled meanwhile. */
-  private sleep(generation: number, takePushed = true): Promise<boolean> {
+  /**
+   * Waits the poll interval (the 10 s backstop while a watch is live), or `ms` (a try after a miss); false when the
+   * follow was cancelled meanwhile.
+   */
+  private sleep(generation: number, takePushed = true, ms?: number): Promise<boolean> {
     const watched = this.path === null ? null : this.watchLive(this.path);
     // A grew that came while the follow read is taken at once.
     if (takePushed && watched !== null && watched.size !== null) return Promise.resolve(this.isCurrent(generation));
-    const interval = watched === null ? this.pollIntervalMs : Math.max(this.pollIntervalMs, watchedBackstopMs);
+    const interval = ms ?? (watched === null ? this.pollIntervalMs : Math.max(this.pollIntervalMs, watchedBackstopMs));
     return new Promise((resolve) => {
       const sleeper = {
         timer: setTimeout(() => {
@@ -2061,10 +2149,16 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           if (this.noteTrims() && this.historyStart !== null) parser.forgetInputs(this.historyStart);
           this.earliestOpening = parser.seamOpening;
         }
-        // A line not read again counts as a failed read (the limit ends the follow as unreadable).
+        // A line not read again counts as a failed read (the limit ends the follow as unreadable; on show it says so
+        // and tries on behind it).
         if (unread) {
           failures += 1;
-          if (failures >= liveFailureLimit) return this.end("unreadable", current);
+          if (failures >= liveFailureLimit) {
+            if (!this.isOpen()) return this.end("unreadable", current);
+            this.missedBehind(current);
+            if (!(await this.sleep(current, false, readRetryDelay(failures)))) return;
+            continue;
+          }
         } else failures = 0;
         // A cold first load that has less than a screenful reads earlier next;
         // till then earlier history is loading.
@@ -2079,8 +2173,9 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
         // What the follow took is let go of; at the end, the file is watched from there.
         this.dropPushedBefore(file, follower.offset);
         if (reachedEnd && !isStoreFormat(format)) this.ensureWatch(file, follower.offset, current);
-        if (!loaded || !sameTimeline(snapshot, this.timeline) || reachedEnd !== this.caught) {
+        if (!loaded || this.triesBehind || !sameTimeline(snapshot, this.timeline) || reachedEnd !== this.caught) {
           loaded = true;
+          this.triesBehind = false;
           this.caught = reachedEnd;
           this.publish({ status: "live" }, snapshot);
         }
@@ -2101,11 +2196,30 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
         if (!this.isCurrent(current)) return;
         if (error instanceof TranscriptNotFoundError) return this.end("notFound", current);
         failures += 1;
-        if (!loaded || failures >= liveFailureLimit) return this.end("unreadable", current);
+        if (!this.isOpen()) {
+          if (!loaded || failures >= liveFailureLimit) return this.end("unreadable", current);
+        } else {
+          // On show, a read that missed (the first load's too) is tried again by itself after 1, 2, 4, then every
+          // 8 s, one at a time; the third miss in a row says so (unreadable), and the tries go on behind it.
+          if (failures >= liveFailureLimit) this.missedBehind(current);
+          if (!(await this.sleep(current, false, readRetryDelay(failures)))) return;
+          continue;
+        }
       }
       if (behind) continue;
-      if (!(await this.sleep(current))) return;
+      // A line not read again whole, on show: read again as a miss is.
+      if (!(await this.sleep(current, true, unread && this.isOpen() ? readRetryDelay(failures) : undefined))) return;
     }
+  }
+
+  /**
+   * The follow's third miss in a row on show: the chat says it could not be read (unreadable, as a chat that ended
+   * so), and its follow tries on behind it; the next read that answers shows the chat again, as it was held.
+   */
+  private missedBehind(current: number): void {
+    if (!this.isCurrent(current) || this.triesBehind) return;
+    this.triesBehind = true;
+    this.publish({ status: "unavailable", reason: "unreadable" }, emptyTimeline);
   }
 
   // MARK: earlier messages
@@ -2117,6 +2231,14 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
    * something before what is loaded, below the cap, and one at a time.
    */
   loadEarlier(): Promise<void> {
+    // Try again on the screenful's "could not be read" while its tries go on behind it: its next try, now, shown as
+    // loading (never a second read of the same range); a miss says so again.
+    if (this.screenToFill && this.fillLive && this.fillMisses >= liveFailureLimit) {
+      this.earlierAsked = true;
+      if (this.state.status === "live") this.publish({ status: "live" }, this.snapshot);
+      this.fillWake?.();
+      return Promise.resolve();
+    }
     return this.loadEarlierIn(this.earlierStepBytes, this.earlierChunkBytes);
   }
 
@@ -2147,6 +2269,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     const load = this.earlierLoadSerial;
     this.earlierLoading = true;
     this.earlierFailed = false;
+    this.earlierMissed = false;
     this.publish({ status: "live" }, this.snapshot);
 
     // A store laid out again meanwhile drops this load (the follow reads it again).
@@ -2180,7 +2303,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           // read back is one nobody waits on (the follow shows what is new meanwhile).
           got = await this.readLeavingOut(file, read.offset, read.maxBytes, this.fileInode, resume, resume ? larger : undefined);
         } catch {
-          return this.earlierEnded(load, current, revision, true);
+          return this.earlierEnded(load, current, revision, true, true);
         }
         if (!this.isEarlierLoadCurrent(current, revision)) return this.earlierEnded(load, current, revision);
         if (got === null) return this.earlierEnded(load, current, revision, true);
@@ -2207,7 +2330,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           if (!this.isEarlierLoadCurrent(current, revision)) return this.earlierEnded(load, current, revision);
           // A line not read again whole is a failed read: nothing of this load is kept (what is
           // held still starts where it did, so the next load reads it again).
-          if (made.some((line) => line.unread === true)) return this.earlierEnded(load, current, revision, true);
+          if (made.some((line) => line.unread === true)) return this.earlierEnded(load, current, revision, true, true);
           for (const [index, line] of due.entries()) ready.set(line, made[index]!);
         }
         older = new ChatTimelineBuilder(this.historyCap, this.historyCap);
@@ -2240,7 +2363,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
       try {
         proven = await this.codexBytesProven(file, null, current);
       } catch {
-        return this.earlierEnded(load, current, revision, true);
+        return this.earlierEnded(load, current, revision, true, true);
       }
       if (!this.isEarlierLoadCurrent(current, revision)) return this.earlierEnded(load, current, revision);
       if (!proven) return this.earlierEnded(load, current, revision, true);
@@ -2309,12 +2432,18 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     return this.isCurrent(current) && revision === this.windowRevision && this.state.status === "live";
   }
 
-  /** A load of earlier messages that did not finish: the timeline stays as it was. */
-  private earlierEnded(load: number, current: number, revision: number, failed = false): void {
+  /**
+   * A load of earlier messages that did not finish: the timeline stays as it was. `missed`: it failed on a read that
+   * failed or passed its deadline (the screenful tries it again; the file changing under it is not one).
+   */
+  private earlierEnded(load: number, current: number, revision: number, failed = false, missed = false): void {
     if (load !== this.earlierLoadSerial) return;
     this.earlierLoading = false;
     if (current !== this.generation || this.state.status !== "live") return;
-    if (revision === this.windowRevision) this.earlierFailed = failed;
+    if (revision === this.windowRevision) {
+      this.earlierFailed = failed;
+      this.earlierMissed = failed && missed;
+    }
     this.publish({ status: "live" }, this.snapshot);
   }
 

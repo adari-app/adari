@@ -24,11 +24,14 @@ import { maxUploadBytes } from "../../shared/attachments";
 import { AgentSettingsReader, grokFilesOf, tapReader, type GrokFiles, type PaneSettings, type SettingsScope } from "../../shared/agent-settings";
 import type { ContextLimits } from "../../shared/context-meter";
 import { ContextSettings } from "./context-settings";
+import { SlashFolderEntries, type SlashFolderReader } from "./slash-entries";
+import { slashOpenerOf, type SlashEntry, type SlashSource } from "../../shared/slash-menu";
 import type { ChatUpdateEvent, ChatViewState } from "../../shared/ipc-contract";
 import { ChatFeed, standardColdLoad, type ChatFeedOptions, type ChatFeedUpdate } from "../../shared/chat/feed";
 import { cachedRows, holdsCache, type CachedRows } from "../../shared/chat/cache-cover";
 import { approximateBytes, ChatShelf, ChatWarmGate, WarmingReader, warmLimit, warmPlan } from "../../shared/chat/shelf";
 import {
+  agentFormat,
   chatSessionKey,
   excludingGrokSessions,
   folderFormats,
@@ -54,6 +57,8 @@ import { isCoreID } from "../../shared/core-ids";
 import { emptyTimeline, withoutFullDiffs, type ChatAttachment, type ChatImageBlob, type ChatTimeline } from "../../shared/chat/model";
 import type { HerdrHostBackend } from "../herdr/backend";
 import { isAgentPane, type AgentInfo, type TopologyPaneInfo } from "../herdr/wire";
+import { agentKind, agentSession } from "../../shared/send-binding";
+import { ClearedChats, clearedMark } from "../../shared/chat/cleared";
 
 /** What the service reads from the machines in the sidebar. */
 export interface ChatHosts {
@@ -197,6 +202,12 @@ const maxFollowedRuns = 16;
 
 /** A warm that found no chat is tried again after this long (on a later snapshot). */
 export const warmRetryMs = 30_000;
+
+/**
+ * How long a question of the menu above the box waits, at most, for its pane's Chat to read the transcript it is still
+ * finding (the rows come from beside that transcript): after that it is answered as before.
+ */
+export const slashTranscriptWaitMs = 20_000;
 /** The warmed chats' timelines, kept beside the panes the user opened (two cold loads' worth, with room). */
 export const warmedByteBudget = 6 * 1_024 * 1_024;
 
@@ -388,9 +399,15 @@ export class ChatService {
   private readonly retryMaxMs: number;
   private readonly now: () => number;
   private readonly contextSettings: ContextSettings;
+  /** The commands and skills folders' entries for the menu above the box (memory only). */
+  private readonly slashFolders: SlashFolderEntries;
+  /** Questions of the menu waiting for their pane's Chat to read its transcript: each looks again on every update. */
+  private readonly transcriptWaits = new Set<() => void>();
 
   /** The launch cache (absent: none). */
   private launchCache: ChatLaunchCache | null = null;
+  /** The panes whose conversation `/clear` cleared from Chat's box, while their snapshot still names it (memory only). */
+  private readonly clearedChats = new ClearedChats();
 
   constructor(
     private readonly hosts: ChatHosts,
@@ -404,6 +421,7 @@ export class ChatService {
     this.retryMaxMs = retry.maxMs ?? 60_000;
     this.now = retry.now ?? Date.now;
     this.contextSettings = new ContextSettings(this.now);
+    this.slashFolders = new SlashFolderEntries(this.now);
   }
 
   /** Shows a pane's cached chat while its machine catches up, and keeps live ones for the next launch. */
@@ -490,6 +508,7 @@ export class ChatService {
       this.windows.delete(key);
       this.release(chat);
     }
+    this.transcriptChanged();
     this.shownChanged();
   }
 
@@ -555,9 +574,52 @@ export class ChatService {
     this.windows.get(chatKey(owner.id, slot))?.feed?.setFollowingNewest(following);
   }
 
+  /**
+   * `/clear` from Chat's box cleared `session` on the pane (its screen after the Return showed the CLI's cleared start
+   * screen: an Antigravity CLI or a Codex pane): while the pane's snapshot still names it, in this run, every window's Chat of the pane shows none of its
+   * turns, only the cleared line (shared/chat/cleared.ts). Its mark is where a Chat of the pane reading it live had
+   * it then; with none read live (nothing to tell its going on by), or the snapshot already naming another session,
+   * nothing starts. A failure telling a window never reaches the caller (the Send's answer handling goes on).
+   */
+  cleared(hostId: string, paneId: string, session: string): void {
+    try {
+      const live = Array.from(this.windows.values()).find(
+        (chat) => chat.hostId === hostId && chat.paneId === paneId && chat.key !== null && chat.state.status === "live" && chat.fromCache !== true,
+      );
+      if (live === undefined) return;
+      const run = this.observeRun(hostId, paneId);
+      if (!this.clearedChats.start(hostId, paneId, session, run, agentSession(this.hosts.agent(hostId, paneId)), clearedMark(live.timeline))) return;
+      this.emitPane(hostId, paneId);
+    } catch {
+      // Contained: the clear is only not shown.
+    }
+  }
+
+  /** Every window's Chat of the pane is sent again (its cleared state began or ended), each on its own. */
+  private emitPane(hostId: string, paneId: string, except: WindowChat | null = null): void {
+    for (const chat of Array.from(this.windows.values())) {
+      if (chat === except || chat.hostId !== hostId || chat.paneId !== paneId || this.pausedOwners.has(chat.owner.id) || chat.key === null) continue;
+      try {
+        this.emit(chat);
+      } catch {
+        // One window's failure never keeps the others from being told.
+      }
+    }
+  }
+
+  /** The cleared panes by this snapshot: ended on another session, another run or the pane gone (the panes it ended). */
+  private observeCleared(): { readonly hostId: string; readonly paneId: string }[] {
+    return this.clearedChats.keys().filter(({ hostId, paneId }) => {
+      const run = this.observeRun(hostId, paneId);
+      const gone = this.hosts.pane(hostId, paneId) === null;
+      return this.clearedChats.observe(hostId, paneId, gone ? null : run, agentSession(this.hosts.agent(hostId, paneId)));
+    });
+  }
+
   /** A new snapshot: each window's session is looked at again, and panes working or just finished are warmed. */
   refresh(): void {
     this.observeKnownRuns();
+    const unclearedPanes = this.observeCleared();
     for (const chat of Array.from(this.windows.values())) {
       if (this.windows.get(chatKey(chat.owner.id, chat.slot)) !== chat) continue;
       if (chat.owner.isDestroyed()) {
@@ -570,6 +632,8 @@ export class ChatService {
       if (chat.agentStatus === "working" && status !== "working") void chat.handle?.refreshGrok();
       chat.agentStatus = status;
     }
+    // A Chat whose pane's cleared state ended shows the pane as usual again (its feed may not have changed).
+    for (const { hostId, paneId } of unclearedPanes) this.emitPane(hostId, paneId);
     this.dropEndedRuns();
     this.prefetch();
     this.shownChanged();
@@ -1179,6 +1243,8 @@ export class ChatService {
       stepsShown: () => !reader.warming,
       // The saved chat's read back takes larger frames only while the window showing it has nothing over its Chat.
       onScreen: () => handle !== null && this.onScreen(handle),
+      // A read it made by itself that missed is tried again only while a window shows it (not kept, not warming).
+      open: () => handle !== null && handle.sink !== null,
     });
     const made: FeedHandle = {
       feed,
@@ -1364,6 +1430,101 @@ export class ChatService {
     return grokFilesOf(handle.settings.settings);
   }
 
+  /**
+   * The rows the menu above the box adds to an agent's built-in ones for `character`, asked when the menu opens
+   * in the window's Chat of that pane: Grok's commands from its newest update line, or the person's and the
+   * project's commands and skills, then Claude Code's switched-on plugins' (SlashFolderEntries: the rows kept
+   * answered at once, read again in the background after five minutes, from nothing on a reconnect, one read at a
+   * time). Null when that Chat follows no session or the agent has no list for the character.
+   * The person's own rows do not wait for the plugins', nor kept rows for their newer read: while those are read the
+   * answer says `more`, and the menu asks again with `more` set, answered when that read ends.
+   */
+  async slashEntries(
+    owner: ChatOwner,
+    hostId: string,
+    paneId: string,
+    character: string,
+    word = false,
+    more = false,
+  ): Promise<readonly SlashEntry[] | { readonly entries: readonly SlashEntry[]; readonly more: true } | null> {
+    // The pane's Chat is still finding its transcript (the first seconds after it opens, longer on a slow link): the
+    // question waits for that read rather than answering nothing for this open of the menu.
+    if (!more) await this.transcriptRead(owner, hostId, paneId, character, word);
+    const matching = Array.from(this.windows.values()).filter((each) => each.owner === owner && each.hostId === hostId && each.paneId === paneId);
+    const chat = matching.find((each) => each.settings !== null) ?? matching[0];
+    if (chat === undefined) return null;
+    const pane = this.hosts.pane(hostId, paneId);
+    const agent = this.hosts.agent(hostId, paneId);
+    const kind = agentKind(agent, pane);
+    const opener = slashOpenerOf(kind, character, word);
+    if (opener === null) return null;
+    const settings = chat.settings;
+    if (opener.source === "agy") {
+      // Antigravity CLI's skills folders sit in home and the pane's folder, so they read even before a transcript exists.
+      // Its kind (`agy`) is not its conversation's format (`antigravity`): the pane's kind is read as a format first.
+      if (settings !== null && settings.format !== agentFormat(kind ?? undefined)) return null;
+      const reader = chat.backend?.transcripts() ?? this.hosts.backend(hostId)?.transcripts() ?? null;
+      if (reader === null) return null;
+      const connection = this.hosts.connection?.(hostId) ?? 0;
+      return this.slashRows(reader as SlashFolderReader, `${hostId}#${connection}`, opener.source, settings?.file ?? "", agent?.cwd ?? pane?.cwd ?? null, more);
+    }
+    // The Chat's session must be the pane's agent now: a session of another agent that ran there answers nothing.
+    if (settings === null || settings.format !== kind) return null;
+    if (opener.source === "grok-commands") return more ? null : settings.slashCommands.entries;
+    if (opener.source === "codex-commands") return more ? null : [];
+    const reader = chat.backend?.transcripts() ?? null;
+    const file = settings.file;
+    if (reader === null || file === null) return null;
+    const connection = this.hosts.connection?.(hostId) ?? 0;
+    return this.slashRows(reader as SlashFolderReader, `${hostId}#${connection}`, opener.source, file, agent?.cwd ?? pane?.cwd ?? null, more);
+  }
+
+  /**
+   * Resolves once the window's Chat of the pane has read its transcript, or is not finding one any more (it reads none,
+   * it went, it is unavailable), or after slashTranscriptWaitMs; at once when the menu's rows for `character` need no
+   * transcript (Antigravity CLI's folders, Codex's commands) or the Chat is not finding one now.
+   */
+  private transcriptRead(owner: ChatOwner, hostId: string, paneId: string, character: string, word: boolean): Promise<void> {
+    const opener = slashOpenerOf(agentKind(this.hosts.agent(hostId, paneId), this.hosts.pane(hostId, paneId)), character, word);
+    if (opener === null || opener.source === "agy" || opener.source === "codex-commands") return Promise.resolve();
+    const finding = (): boolean =>
+      Array.from(this.windows.values()).some(
+        (each) => each.owner === owner && each.hostId === hostId && each.paneId === paneId && each.state.status === "loading" && (each.settings === null || each.settings.file === null),
+      );
+    if (!finding()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        this.transcriptWaits.delete(look);
+        resolve();
+      };
+      const look = (): void => {
+        if (!finding()) done();
+      };
+      const timer = setTimeout(done, slashTranscriptWaitMs);
+      this.transcriptWaits.add(look);
+    });
+  }
+
+  /** Each question waiting for a transcript looks again (a Chat's update, or a window's Chat gone). */
+  private transcriptChanged(): void {
+    for (const look of Array.from(this.transcriptWaits)) look();
+  }
+
+  /** The folders' rows: the first answer (with `more` while the plugins are read), or with `more` the plugin read's. */
+  private async slashRows(
+    reader: SlashFolderReader,
+    machine: string,
+    source: SlashSource,
+    file: string,
+    cwd: string | null,
+    more: boolean,
+  ): Promise<readonly SlashEntry[] | { readonly entries: readonly SlashEntry[]; readonly more: true } | null> {
+    if (more) return this.slashFolders.more(reader, machine, source, file, cwd);
+    const answer = await this.slashFolders.answer(reader, machine, source, file, cwd);
+    return answer.more ? { entries: answer.entries, more: true } : answer.entries;
+  }
+
   /** The chips' values with the terminal and session they were read for (the identity the reader was made for). */
   private settingsOf(chat: WindowChat): PaneSettings | null {
     if (chat.settings === null || chat.feed === null || chat.settingsScope === null) return null;
@@ -1498,21 +1659,49 @@ export class ChatService {
   }
 
   private emit(chat: WindowChat): void {
+    this.transcriptChanged();
     if (chat.owner.isDestroyed()) return;
     chat.settingsDue = false;
     const settings = this.settingsOf(chat);
     const followed = this.followedOf(chat);
-    const event: ChatUpdateEvent = {
-      hostId: chat.hostId,
-      paneId: chat.paneId,
-      state: chat.state,
-      timeline: withoutFullDiffs(chat.timeline),
-      ...(settings === null ? {} : { settings }),
-      ...(followed === null ? {} : { followed }),
-      // Said only once true (the live row starts then).
-      ...(chat.caughtUp ? { caughtUp: true } : {}),
-      ...(chat.fromCache === true ? { catchingUp: true } : {}),
-    };
-    chat.owner.send(this.channel, chat.follow === undefined ? event : { ...event, follow: chat.follow });
+    // The pane's conversation cleared from Chat's box, its session still named: none of its turns, loaded or loading,
+    // from the feed or the launch cache, only the cleared line (the feed reads on as before; nothing is changed). A
+    // live read showing the conversation going on past the clear's mark ends it: shown again, whole, in every window.
+    const status = chat.state.status;
+    const named = agentSession(this.hosts.agent(chat.hostId, chat.paneId));
+    const readLive = status === "live" && chat.fromCache !== true;
+    const wentOn = readLive && this.clearedChats.read(chat.hostId, chat.paneId, named, chat.timeline);
+    const cleared = status === "live" || status === "loading" ? this.clearedChats.shown(chat.hostId, chat.paneId, named) : null;
+    const event: ChatUpdateEvent =
+      cleared !== null
+        ? {
+            hostId: chat.hostId,
+            paneId: chat.paneId,
+            state: { status: "live" },
+            timeline: emptyTimeline,
+            ...(settings === null ? {} : { settings }),
+            ...(followed === null ? {} : { followed }),
+            ...(chat.caughtUp ? { caughtUp: true } : {}),
+            cleared,
+            // Its rows under the line, read live: the messages sent before the clear are still proved by them.
+            ...(readLive ? { feed: withoutFullDiffs(chat.timeline) } : {}),
+          }
+        : {
+            hostId: chat.hostId,
+            paneId: chat.paneId,
+            state: chat.state,
+            timeline: withoutFullDiffs(chat.timeline),
+            ...(settings === null ? {} : { settings }),
+            ...(followed === null ? {} : { followed }),
+            // Said only once true (the live row starts then).
+            ...(chat.caughtUp ? { caughtUp: true } : {}),
+            ...(chat.fromCache === true ? { catchingUp: true } : {}),
+          };
+    try {
+      chat.owner.send(this.channel, chat.follow === undefined ? event : { ...event, follow: chat.follow });
+    } finally {
+      // The conversation went on: every other window's Chat of the pane shows it again too.
+      if (wentOn) this.emitPane(chat.hostId, chat.paneId, chat);
+    }
   }
 }

@@ -13,6 +13,7 @@ import {
   type AppInfo,
   type ChangesDiffRequest,
   type ClipboardFiles,
+  type CommandAnswerEvent,
   type EditHostRequest,
   type EscScreenEvent,
   type RestartNoteEvent,
@@ -27,13 +28,13 @@ import type { ChatImageBlob } from "../shared/chat/model";
 import type { GhosttyActions } from "./ghostty";
 import { agentSession, isSendBinding, notAtPromptText, type SendBinding } from "../shared/send-binding";
 import { isPaneBinding } from "../shared/pane-binding";
-import { cleanupBinding, cursorPickReadLines, inPaneTurn, pickCursorBound, pickGrokBound, SendChecks, sendBound, sendWithReceipt, takeBackTurn, type SendBox, type SendSite, type TypedCommand } from "./herdr/send";
+import { atPrompt, cleanupBinding, cursorKeys, cursorPickReadLines, dismissAgyViewIfOpen, grokTypedLine, inPaneTurn, mismatch, pickCursorBound, pickGrokBound, sameRun, SendChecks, sendBound, sendWithReceipt, takeBackTurn, type AgyEscBudget, type SendBox, type SendSite, type TypedCommand } from "./herdr/send";
 import { openCodeSettleMs, pickOpenCodeBound } from "./herdr/opencode-pick";
 import { pickModeBound } from "./herdr/mode-pick";
 import { isModeAgent, isOfferedMode } from "../shared/approval-modes";
 import { cursorModelLineOf, cursorTypedRead, grokModelLabel, grokTypedRead, grokWindows, isCursorPick, isGrokPick, parseCursorFooter, readCursorScreen, readGrokScreen, type GrokFiles, type TypedScreenRead } from "../shared/agent-settings";
 import type { ModelPickOutcome, SendCheck, SendReceipt } from "../shared/ipc-contract";
-import { unprovedNoRoomText, type UnprovedSend } from "../shared/drafts";
+import { unprovedLimit, unprovedNoRoomText, type UnprovedSend } from "../shared/drafts";
 import type { PaneReadGate } from "../shared/chat/live-reader";
 import { paneReadKey } from "./chat/live-reads";
 import { restartAgent } from "./herdr/restart";
@@ -63,9 +64,12 @@ import type { HerdrHostBackend } from "./herdr/backend";
 import { isRestartBinding } from "../shared/agent-restart";
 import { isStopBinding, stopTexts } from "../shared/agent-stop";
 import { claudeBoxTexts, imagePaths, maxUnsettledTexts, takeBackTexts } from "../shared/claude-screen";
+import { grokTypesLine, isSlashCommand } from "../shared/slash-command";
 import { transcriptQueueRecord, type QueueRecord } from "../shared/claude-queue-record";
-import { sessionRefFromAgentSession } from "../shared/chat/locator";
+import { makeSessionRef, sessionRefFromAgentSession } from "../shared/chat/locator";
+import { lookForKept, type KeptLookQuery } from "../shared/kept-look";
 import { isAnswerRequest } from "../shared/prompt/view";
+import { promptReadLines } from "../shared/prompt/matcher";
 import type { PromptService } from "./prompt/prompts";
 import { freshStartCommandsOf, saveStartCommandOf, startCommandsOf, type StartCommandsSource } from "./start-commands";
 import { runAgentUpdate } from "./herdr/agent-update";
@@ -74,7 +78,7 @@ import { folderPickTexts } from "./folder-pick";
 import { isBrowseDirectory, maxBrowsePathBytes, type FolderListing } from "../shared/folder-browse";
 import { AgentStartFailed, agentPollMs, firstAgentTimeoutMs, liveClock, newAgent, type NewAgentClock, type NewAgentHerdr, type NewAgentRequest, type NewAgentResult } from "./herdr/new-agent";
 import { isStartId, newAgentProgressTexts, type NewAgentProgress } from "../shared/new-agent";
-import { keepLater, quietly, speedKind, speedRecordFrom, StepTimer, type IntegrationWord, type SpeedRecord, type StartOutcome, type StartStepName } from "../shared/speed-record";
+import { keepLater, quietly, speedKind, speedRecordFrom, StepTimer, type CommandAnswerWord, type IntegrationWord, type SpeedRecord, type StartOutcome, type StartStepName } from "../shared/speed-record";
 import { newWorkspace } from "./herdr/new-workspace";
 import { openDrawerShell, type DrawerShellRequest } from "./herdr/drawer-shell";
 import { machineLink } from "./herdr/machine-link";
@@ -96,8 +100,10 @@ import { startScreenRefusal, startScreenTexts } from "../shared/prompt/start-scr
 import { isIntegrationBinding, isShownTarget } from "../shared/integrations";
 import { builtInCatalog, catalogAgentOf, catalogRefreshable, effortPattern, isCatalogAgent, isModelId, type CatalogModel } from "../shared/model-catalog";
 import { agyRowSaid, cursorFamilyOf, grokRowOfScreenName, grokSwitchedNames, isModelPick, modelPickCommand, sameCursorFamily, startFlags, type StartFlag } from "../shared/model-choices";
-import { agyBoxDraft, agyBoxEmpty, agyCompactTypedRead, agyTypedRead, readAgyStatusRow, type AgyStatusRow } from "../shared/agy-input";
+import { agyBoxDraft, agyBoxEmpty, agyCompactTypedRead, agyTypedRead, agyViewOpenText, readAgyStatusRow, readAgyView, type AgyCommandAnswer, type AgyStatusRow } from "../shared/agy-input";
 import type { ModelCatalogs } from "./model-catalogs";
+import { menuSendBegan } from "./chat/slash-sends";
+import { isClearLine } from "../shared/chat/cleared";
 import { isSharedArrangement, isSharedIntent, isSharedPlace, type SidebarSharedService } from "./sidebar-shared";
 
 export interface IpcDependencies {
@@ -119,6 +125,8 @@ export interface IpcDependencies {
     /** Its id; null when it could not be kept (no room). */
     keep(entry: Omit<UnprovedSend, "id" | "outcome" | "sentAt" | "history">, reservation?: string | null): string | null;
     outcome(id: string, outcome: SendCheck): void;
+    /** Unproved message `id` as kept (null: not kept); absent in older tests: no look finds anything. */
+    find?(id: string): UnprovedSend | null;
   };
   /** New agent's clock (a test's; absent: the live one). */
   readonly newAgentClock?: NewAgentClock;
@@ -412,6 +420,13 @@ export async function grokAfterPick(
 export const agyConfirmReads = grokConfirmReads;
 
 /**
+ * After `/clear` from Chat's box to a Claude Code pane while the sidebar's events are live: when the machine's snapshot
+ * is asked again, in ms after the Send returned (Claude Code names its new conversation within about two seconds, with
+ * no event). Each look waits for the one before it.
+ */
+export const claudeClearLookMs = [1_000, 2_000, 4_000] as const;
+
+/**
  * Antigravity CLI's screen after a model pick's Return (`/model <id>`), read until its last row names the picked
  * row (agy 1.5.14 redraws it: "auto · Gemini 3.8 Flash · low"; model-choices.ts agyRowSaid), at most agyConfirmReads
  * reads.
@@ -584,6 +599,7 @@ export function registerIpc(deps: IpcDependencies): void {
   });
   // The checks that follow a Send's Return (a picture message to Claude), until the page asks for each.
   const sendChecks = new SendChecks();
+  let nextCommandAnswerId = 0;
   // The uploads' times until a picture message names them (picture-timing.ts).
   const attachTimes = new AttachTimes();
   // Each New agent under way with a start id: the window that asked for it and what marks its pane as put on screen
@@ -647,6 +663,77 @@ export function registerIpc(deps: IpcDependencies): void {
       wait: realWait,
     };
   };
+  // Closes an open Antigravity CLI view with one Esc before a typed pick or Compact, or returns its refusal note.
+  const dismissAgyView = async (
+    hostId: string,
+    paneId: string,
+    backend: HerdrHostBackend,
+    binding: SendBinding,
+    screen: string,
+    read: () => Promise<string>,
+    inputsBefore: number | undefined,
+    budget: AgyEscBudget,
+  ): Promise<{ readonly ok: true; readonly screen: string } | { readonly ok: false; readonly refusal: string }> => {
+    if (readAgyView(screen) === null) return { ok: true, screen };
+    const pause = deps.pickSettleMs === undefined ? undefined : (): Promise<void> => new Promise((resolve) => setTimeout(resolve, deps.pickSettleMs));
+    const dismissed = await dismissAgyViewIfOpen(
+      screen,
+      () => read().catch(() => null),
+      async () => {
+        composerWrites.wrote(backend, paneId);
+        await backend.agentKeys(paneId, [cursorKeys.escape]);
+      },
+      () => {
+        const checkSite = {
+          writer: backend,
+          fresh: async () => true,
+          pane: () => deps.hosts.pane(hostId, paneId),
+          agent: () => deps.hosts.agent(hostId, paneId),
+          run: () => deps.hosts.run(hostId, paneId),
+        };
+        if (!sameRun(binding, checkSite) || mismatch(binding, checkSite.pane(), checkSite.agent()) !== null) return agyViewOpenText;
+        if (inputsBefore !== undefined && deps.paneInputs?.generation(hostId, paneId) !== inputsBefore) return agyViewOpenText;
+        if (!atPrompt(checkSite.pane(), checkSite.agent())) return notAtPromptText;
+        return null;
+      },
+      pause,
+      budget,
+    );
+    return dismissed.closed ? { ok: true, screen: dismissed.screen! } : { ok: false, refusal: dismissed.refused ?? agyViewOpenText };
+  };
+  // `/clear` from the box accepted by a Claude Code pane while the sidebar's events are live: Claude Code names its new
+  // conversation within about two seconds and Herdr sends no event for it (its status stays idle), so the next snapshot
+  // would be the backstop's (hosts.ts sidebarBackstopMs) and Chat would keep the conversation from before until then.
+  // The machine's snapshot is asked again by the existing refresh about 1, 2 and 4 s after the Send returned
+  // (`claudeClearLookMs`), ending at the first snapshot in which the pane names another conversation than `session`, or
+  // in which the pane or its Claude Code is gone, or once the events are down (their own refresh then runs). The Send's
+  // answer never waits for it; a refresh that fails is let go, as the one after any Send is.
+  const followClaudeClear = (hostId: string, paneId: string, session: string | null): void => {
+    const done = (): boolean => {
+      if (deps.hosts.eventsLive?.(hostId) !== true) return true;
+      const agent = deps.hosts.agent(hostId, paneId);
+      if (deps.hosts.pane(hostId, paneId) === null || agent === null || agent.agent?.toLowerCase() !== "claude") return true;
+      const named = agentSession(agent);
+      return named !== null && named !== session;
+    };
+    const look = (step: number): void => {
+      const at = claudeClearLookMs[step];
+      if (at === undefined) return;
+      setTimeout(
+        () => {
+          if (done()) return;
+          void deps.hosts
+            .refresh(hostId)
+            .catch(() => undefined)
+            .then(() => {
+              if (!done()) look(step + 1);
+            });
+        },
+        at - (claudeClearLookMs[step - 1] ?? 0),
+      );
+    };
+    look(0);
+  };
   // A Send's write, bound to the pane as the user saw it (free text, and a model pick's command main made).
   // `checks`: told once the keys and the Return of a message whose check follows went, then its outcome
   // (send.ts SendSite.typed and checked).
@@ -659,6 +746,7 @@ export function registerIpc(deps: IpcDependencies): void {
     checks?: Pick<SendSite, "typed" | "checked" | "stopped">,
     watch?: PictureWatch,
     unsettled?: readonly string[],
+    agyCommand?: Pick<SendSite, "commandAnswer" | "commandRead" | "agyPause" | "agyNoteScreen" | "agyEscBudget" | "agyCleared">,
   ): Promise<void> => {
     const backend = deps.hosts.backend(hostId);
     if (backend === null) throw new Error("That machine is no longer listed.");
@@ -671,34 +759,42 @@ export function registerIpc(deps: IpcDependencies): void {
     }
     const startScreens = deps.startScreens;
     const prompts = deps.prompts;
-    await sendBound(
-      {
-        writer: backend,
-        // The latest snapshot while the events keep it current and it is under 10 s old; a fresh one otherwise
-        // (relay off, events not acknowledged), before the write and the Return.
-        fresh: () => {
-          const check = (): Promise<boolean> => (deps.hosts.current === undefined ? deps.hosts.fresh(hostId) : deps.hosts.current(hostId));
-          return watch === undefined ? check() : watch.read(check);
+    // The menu above the box asks nothing new on this machine while the Send is out (it never holds the Send).
+    const sendEnded = menuSendBegan(hostId);
+    try {
+      await sendBound(
+        {
+          writer: backend,
+          // The latest snapshot while the events keep it current and it is under 10 s old; a fresh one otherwise
+          // (relay off, events not acknowledged), before the write and the Return.
+          fresh: () => {
+            const check = (): Promise<boolean> => (deps.hosts.current === undefined ? deps.hosts.fresh(hostId) : deps.hosts.current(hostId));
+            return watch === undefined ? check() : watch.read(check);
+          },
+          pane: () => deps.hosts.pane(hostId, paneId),
+          agent: () => deps.hosts.agent(hostId, paneId),
+          run: () => deps.hosts.run(hostId, paneId),
+          // Terminal input since a cleanup's binding calls off its keys.
+          ...(deps.paneInputs === undefined ? {} : { inputGeneration: () => deps.paneInputs!.generation(hostId, paneId) }),
+          ...(startScreens?.sendGuard === undefined ? {} : { startScreen: () => startScreens.sendGuard!(hostId, paneId) }),
+          // An idle or done Antigravity pane's screen, read in this Send's turn through the shared gate (its question
+          // read whole becomes the card).
+          ...(prompts?.sendRead === undefined ? {} : { agyScreen: () => prompts.sendRead!(hostId, paneId) }),
+          // A held pick's Claude Code or Codex pane, read right before its text (no question, its box empty).
+          ...(prompts?.pickRead === undefined ? {} : { pickScreen: (kind: string) => prompts.pickRead!(hostId, paneId, kind) }),
+          ...(deps.pickSettleMs === undefined ? {} : { agyPause: () => new Promise<void>((resolve) => setTimeout(resolve, deps.pickSettleMs)) }),
+          ...agyCommand,
+          ...checks,
+          ...sendBox(hostId, paneId, backend, watch, unsettled),
         },
-        pane: () => deps.hosts.pane(hostId, paneId),
-        agent: () => deps.hosts.agent(hostId, paneId),
-        run: () => deps.hosts.run(hostId, paneId),
-        // Terminal input since a cleanup's binding calls off its keys.
-        ...(deps.paneInputs === undefined ? {} : { inputGeneration: () => deps.paneInputs!.generation(hostId, paneId) }),
-        ...(startScreens?.sendGuard === undefined ? {} : { startScreen: () => startScreens.sendGuard!(hostId, paneId) }),
-        // An idle or done Antigravity pane's screen, read in this Send's turn through the shared gate (its question
-        // read whole becomes the card).
-        ...(prompts?.sendRead === undefined ? {} : { agyScreen: () => prompts.sendRead!(hostId, paneId) }),
-        // A held pick's Claude Code or Codex pane, read right before its text (no question, its box empty).
-        ...(prompts?.pickRead === undefined ? {} : { pickScreen: (kind: string) => prompts.pickRead!(hostId, paneId, kind) }),
-        ...checks,
-        ...sendBox(hostId, paneId, backend, watch, unsettled),
-      },
-      paneId,
-      text,
-      binding,
-      command,
-    );
+        paneId,
+        text,
+        binding,
+        command,
+      );
+    } finally {
+      sendEnded();
+    }
     // A `/model …` line sent to Cursor (one the user typed in the box; no pick makes one)
     // may change its footer with no turn: its footer is read again shortly.
     if (/^\/model [A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(text) && deps.hosts.agent(hostId, paneId)?.agent?.toLowerCase() === "cursor") {
@@ -706,12 +802,16 @@ export function registerIpc(deps: IpcDependencies): void {
     }
     // With the sidebar's events live, the pane's change brings its own snapshot.
     if (deps.hosts.eventsLive?.(hostId) !== true) void deps.hosts.refresh(hostId);
+    // Save `/clear` from the box to Claude Code, which brings none (followClaudeClear).
+    else if (command === undefined && binding.isAgent && binding.kind?.toLowerCase() === "claude" && binding.atPromptOnly !== true && isClearLine(text)) {
+      followClaudeClear(hostId, paneId, binding.session);
+    }
   };
   // A Send answers the page once its keys and Return went: at once for a send with no check after it, and for a
   // picture message to Claude right after Herdr took it, with the id of the check that still runs in the pane's turn
   // (so the composer empties at the Return). A failure before then rejects with its note, as before. A check never
   // fails the Send: an error in it reads as unknown.
-  handle(IPC.paneSend, async (_event, hostId, paneId, text, binding, unsettled): Promise<SendReceipt> => {
+  handle(IPC.paneSend, async (event, hostId, paneId, text, binding, unsettled): Promise<SendReceipt> => {
     if (
       !isId(hostId) ||
       !isId(paneId) ||
@@ -740,6 +840,7 @@ export function registerIpc(deps: IpcDependencies): void {
     // row in its slash list), then one Return.
     let typedCommand: TypedCommand | undefined;
     let sendBinding = binding;
+    const escBudget: AgyEscBudget = { used: false };
     if (binding.isAgent && binding.kind?.toLowerCase() === "agy" && binding.atPromptOnly === true && text === "/compact") {
       const backend = deps.hosts.backend(hostId);
       const calls = backend?.promptIO?.();
@@ -750,13 +851,18 @@ export function registerIpc(deps: IpcDependencies): void {
         const once = (): Promise<string> => calls.paneRead(paneId, cursorPickReadLines);
         return gate === undefined ? once() : gate.reading(key, once);
       };
+      const pause = deps.pickSettleMs === undefined ? undefined : (): Promise<void> => new Promise((resolve) => setTimeout(resolve, deps.pickSettleMs));
       const ready = async (): Promise<string | null> => {
+        const inputsBefore = deps.paneInputs?.generation(hostId, paneId);
         let screen: string;
         try {
           screen = await read();
         } catch {
           return "Not sent: the pane did not answer. Check its terminal.";
         }
+        const cleared = await dismissAgyView(hostId, paneId, backend, binding, screen, read, inputsBefore, escBudget);
+        if (!cleared.ok) return cleared.refusal;
+        screen = cleared.screen;
         if (agyBoxEmpty(screen)) return null;
         const draft = agyBoxDraft(screen);
         if (draft === null) return "Not sent: Antigravity CLI's box is not on its screen now (a dialog or a list). Check its terminal.";
@@ -769,9 +875,74 @@ export function registerIpc(deps: IpcDependencies): void {
           return "differs";
         }
       };
-      const pause = deps.pickSettleMs === undefined ? undefined : (): Promise<void> => new Promise((resolve) => setTimeout(resolve, deps.pickSettleMs));
       typedCommand = { ready, shows, ...(pause === undefined ? {} : { pause }) };
       sendBinding = pickBinding(binding);
+    }
+    // A "/" line typed in the box for Grok goes as its Model pick's command does: typed only into Grok's box read
+    // empty with the pane and Grok at the prompt, read back exactly, then one Return. Anything else (working, asking,
+    // a draft in its box, its box not on the screen, a picture in the text) types nothing and sends it as a message
+    // (send.ts TypedCommand.otherwise). The flag is the page's; main checks the line again.
+    if (binding.typedLine === true) {
+      const { typedLine: _line, ...plain } = binding;
+      sendBinding = plain;
+      const calls = deps.hosts.backend(hostId)?.promptIO?.();
+      if (typedCommand === undefined && binding.isAgent && binding.kind?.toLowerCase() === "grok" && grokTypesLine(text, imagePaths(text).length, true) && calls !== undefined) {
+        const gate = deps.cursorReads?.gate;
+        const key = paneReadKey(hostId, paneId);
+        const read = (): Promise<string> => {
+          const once = (): Promise<string> => calls.paneRead(paneId, cursorPickReadLines);
+          return gate === undefined ? once() : gate.reading(key, once);
+        };
+        const pause = deps.pickSettleMs === undefined ? undefined : (): Promise<void> => new Promise((resolve) => setTimeout(resolve, deps.pickSettleMs));
+        typedCommand = grokTypedLine(read, pause);
+      }
+    }
+    let commandAnswerId: string | undefined;
+    let agyCommand: Pick<SendSite, "commandAnswer" | "commandRead" | "agyPause" | "agyNoteScreen" | "agyEscBudget" | "agyCleared"> = {
+      agyEscBudget: escBudget,
+    };
+    // A command line from the box to an Antigravity CLI or a Codex pane: what it printed on the screen is read
+    // (send.ts) and told to the page with this id, under its command row, in memory only.
+    const answerKind = binding.kind?.toLowerCase();
+    if (typedCommand === undefined && binding.isAgent && (answerKind === "agy" || answerKind === "codex") && binding.atPromptOnly !== true && isSlashCommand(text)) {
+      const backend = deps.hosts.backend(hostId);
+      const calls = backend?.promptIO?.();
+      const gate = deps.cursorReads?.gate;
+      const key = paneReadKey(hostId, paneId);
+      nextCommandAnswerId += 1;
+      const answerId = `cmd-${nextCommandAnswerId}`;
+      commandAnswerId = answerId;
+      // A Codex command's answer that is none carries its word (why), for the send's timing line only.
+      const commandAnswer = (answer: AgyCommandAnswer, word?: CommandAnswerWord): void => {
+        const why = answer.kind === "none" && word !== undefined ? { word } : {};
+        tellPage(event, IPC.paneCommandAnswer, { hostId, paneId, answerId, answer, ...why } satisfies CommandAnswerEvent);
+      };
+      const commandRead =
+        calls === undefined
+          ? {}
+          : {
+              commandRead: (canStart?: () => boolean, lines?: number): Promise<string> => {
+                const once = (): Promise<string> =>
+                  canStart?.() === false ? Promise.reject(new Error("command read expired")) : calls.paneRead(paneId, lines ?? promptReadLines);
+                // Only Antigravity's command screen can lead to a key. Codex capture must not queue a send's guard.
+                return gate === undefined || answerKind === "codex" ? once() : gate.reading(key, once);
+              },
+            };
+      // `/clear` whose screen after the Return showed the CLI's cleared start screen (an Antigravity CLI or a Codex
+      // pane): Chat shows the session the send was bound to as cleared while the snapshot still names it
+      // (chat/service.ts cleared).
+      const cleared = binding.session === null ? {} : { agyCleared: () => deps.chat.cleared(hostId, paneId, binding.session!) };
+      agyCommand =
+        answerKind === "codex"
+          ? { agyEscBudget: escBudget, commandAnswer, ...commandRead, ...cleared }
+          : {
+              agyEscBudget: escBudget,
+              commandAnswer,
+              ...commandRead,
+              ...(deps.pickSettleMs === undefined ? {} : { agyPause: () => new Promise<void>((resolve) => setTimeout(resolve, deps.pickSettleMs)) }),
+              agyNoteScreen: (screen) => deps.cursorReads?.noteScreen(hostId, paneId, screen),
+              ...cleared,
+            };
     }
     try {
       const receipt = await sendWithReceipt(sendChecks, (follow) =>
@@ -793,11 +964,12 @@ export function registerIpc(deps: IpcDependencies): void {
             follow.checked?.(outcome);
             if (kept.id !== null) deps.unproved?.outcome(kept.id, outcome);
           },
-        }, watch, unsettled),
+        }, watch, unsettled, agyCommand),
       );
       // A Send that ended with no check after its write (none of its own) is recorded so.
       if (receipt.check === null) watch?.ended(false);
-      return kept.id === null || receipt.check === null ? receipt : { ...receipt, kept: kept.id };
+      const answered = commandAnswerId === undefined ? receipt : { ...receipt, commandAnswerId };
+      return kept.id === null || answered.check === null ? answered : { ...answered, kept: kept.id };
     } catch (error) {
       watch?.ended(true);
       throw error;
@@ -805,6 +977,33 @@ export function registerIpc(deps: IpcDependencies): void {
       // No Return went (refused or failed before it, or a send with no copy): its room goes back.
       if (kept.reservation !== null) deps.unproved?.release?.(kept.reservation);
     }
+  });
+  // Unproved messages brought back whose own message the transcript Chat reads cannot tell, with a later turn of their
+  // session (or a message of their text) on show: the look for their own records in their session's file
+  // (kept-look.ts: backward from the end, one pass per machine and session, bounded in bytes and time, read only). Main
+  // names the file from each kept copy itself (its machine, its Claude Code session); the page sends only the copies'
+  // ids. Each answer: how many deliveries of its text (0 for one not kept, with no session or no reader).
+  handle(IPC.unprovedLook, async (_event, ids) => {
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > unprovedLimit || !ids.every(isId)) throw new Error("bad request");
+    const counts = ids.map(() => 0);
+    const groups = new Map<string, { readonly hostId: string; readonly session: string; readonly at: number[]; readonly queries: KeptLookQuery[] }>();
+    ids.forEach((id, at) => {
+      const entry = deps.unproved?.find?.(id) ?? null;
+      if (entry === null || entry.session === null) return;
+      const group = `${entry.hostId}\u0000${entry.session}`;
+      const into = groups.get(group) ?? { hostId: entry.hostId, session: entry.session, at: [], queries: [] };
+      into.at.push(at);
+      into.queries.push({ text: entry.text, session: entry.session, sentAt: entry.sentAt, anchor: entry.history?.anchor ?? null });
+      groups.set(group, into);
+    });
+    for (const group of groups.values()) {
+      const reader = deps.hosts.backend(group.hostId)?.transcripts?.() ?? null;
+      const ref = makeSessionRef("claude", { kind: "id", id: group.session });
+      if (reader === null || ref === null) continue;
+      const found = await lookForKept(reader, ref, group.queries);
+      group.at.forEach((at, index) => (counts[at] = found[index] ?? 0));
+    }
+    return counts;
   });
   // The check's outcome, asked once by the page (the receipt's id); null once it is gone.
   handle(IPC.paneSendCheck, async (_event, checkId) => {
@@ -874,12 +1073,19 @@ export function registerIpc(deps: IpcDependencies): void {
     };
     // Grok's "Switched to …" lines on the screen read empty, so a new one after the Return is told apart.
     let switchedBefore: readonly { readonly name: string; readonly effort: string }[] = [];
+    const escBudget: AgyEscBudget = { used: false };
     const ready = async (): Promise<string | null> => {
+      const inputsBefore = deps.paneInputs?.generation(hostId, paneId);
       let screen: string;
       try {
         screen = await read();
       } catch {
         return "Not sent: the pane did not answer. Check its terminal.";
+      }
+      if (pick.agent === "agy") {
+        const cleared = await dismissAgyView(hostId, paneId, backend, binding, screen, read, inputsBefore, escBudget);
+        if (!cleared.ok) return cleared.refusal;
+        screen = cleared.screen;
       }
       const box = boxOf(screen);
       // The box must be empty (the plain box: no list or menu under it) before anything goes.
@@ -906,7 +1112,17 @@ export function registerIpc(deps: IpcDependencies): void {
       }
     };
     const pause = deps.pickSettleMs === undefined ? undefined : (): Promise<void> => new Promise((resolve) => setTimeout(resolve, deps.pickSettleMs));
-    await sendPaneBound(hostId, paneId, built.command, pickBinding(binding), { ready, shows, ...(pause === undefined ? {} : { pause }) });
+    await sendPaneBound(
+      hostId,
+      paneId,
+      built.command,
+      pickBinding(binding),
+      { ready, shows, ...(pause === undefined ? {} : { pause }) },
+      undefined,
+      undefined,
+      undefined,
+      pick.agent === "agy" ? { agyEscBudget: escBudget } : undefined,
+    );
     if (pick.agent === "agy") {
       const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, deps.pickSettleMs ?? openCodeSettleMs));
       let last: string | null = null;
@@ -1765,6 +1981,19 @@ export function registerIpc(deps: IpcDependencies): void {
   handle(IPC.changesOverview, (event, hostId) => {
     if (!isId(hostId)) throw new Error("bad request");
     return deps.changes.overview(event.sender, hostId);
+  });
+  // The menu above the box: only "/" or "$", for this window's Chat of the pane; `word`: a word in a message (skills only);
+  // `more`: the rows once the plugins' read the first answer said was running has ended.
+  handle(IPC.slashEntries, (event, hostId, paneId, character, word, more) => {
+    if (
+      !isId(hostId) ||
+      !isId(paneId) ||
+      (character !== "/" && character !== "$") ||
+      (word !== undefined && typeof word !== "boolean") ||
+      (more !== undefined && typeof more !== "boolean")
+    )
+      throw new Error("bad request");
+    return deps.chat.slashEntries(event.sender, hostId, paneId, character, word === true, more === true);
   });
   handle(IPC.chatImage, (event, path) => {
     if (typeof path !== "string" || path === "" || Buffer.byteLength(path) > maxPathBytes) throw new Error("bad request");

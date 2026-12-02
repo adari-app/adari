@@ -16,6 +16,7 @@
 //   or `codex resume <id>`, never runs it.
 
 import type { AgentInfo, AgentSessionInfo, SessionTopology, TopologyPaneInfo } from "../main/herdr/wire";
+import { antigravityConversationID } from "./chat/agents/gemini-family";
 import { isCursorStorePath } from "./chat/cursor-store";
 import { isGrokSessionID, isValidSessionID } from "./chat/locator";
 import { commandFor, cursorAgentCommand, plainCommandRefusal, startCommandsDisplayPath, type AgentStartCommands } from "./start-commands";
@@ -247,6 +248,8 @@ export function resumeSessionID(session: AgentSessionInfo | null): string | null
         const id = session.value.split("/").at(-2) ?? "";
         return isResumableSessionID(id) ? id : null;
       }
+      const conversation = antigravityConversationID(session.value);
+      if (conversation !== null) return isResumableSessionID(conversation) ? conversation : null;
       const file = session.value.split("/").at(-1) ?? "";
       const dot = file.lastIndexOf(".");
       const stem = dot > 0 ? file.slice(0, dot) : file;
@@ -297,7 +300,7 @@ function refuse(kind: string, why: string): null {
  * it. A configured command refused, or a file not read, shows no chip: never
  * the executable, a command you did not configure. Null while not known.
  */
-export function resumeStartCommand(kind: "claude" | "codex" | "grok" | "cursor", commands: AgentStartCommands | null): string | null {
+export function resumeStartCommand(kind: "claude" | "codex" | "grok" | "cursor" | "agy", commands: AgentStartCommands | null): string | null {
   if (commands === null) return null;
   // Cursor's agent starts as `cursor agent` (the Cursor app's `cursor` takes `agent`;
   // `cursor-agent` is an older alias a Mac with only the app does not have). Editable start kinds' stock commands.
@@ -322,17 +325,22 @@ export function resumeStartCommand(kind: "claude" | "codex" | "grok" | "cursor",
 
 /**
  * What the chip fills: Claude's `<start> --resume <id>`, Codex's `<start> resume <id> --no-daemon`, Grok's
- * `<start> --resume <id>`; null for another kind, no id, or no plain command.
+ * and Cursor's `<start> --resume <id>`, and Antigravity CLI's `<start> --conversation <id>`; null for another
+ * kind, no id, or no plain command.
  */
 export function resumeCommand(memory: PaneAgentMemory, commands: AgentStartCommands | null): string | null {
-  // Cursor's `cursor agent --resume <id>`, the chat Chat followed as Grok's.
-  if (memory.kind !== "claude" && memory.kind !== "codex" && memory.kind !== "grok" && memory.kind !== "cursor") return null;
+  if (memory.kind !== "claude" && memory.kind !== "codex" && memory.kind !== "grok" && memory.kind !== "cursor" && memory.kind !== "agy") return null;
   const id = memoryResumeID(memory);
   if (id === null) return null;
   const start = resumeStartCommand(memory.kind, commands);
   if (start === null) return null;
-  // Codex's with `--no-daemon` once (codex-start.ts codexResumeLine).
-  const line = memory.kind === "codex" ? codexResumeLine(start, id) : `${start} --resume ${id}`;
+  // Codex's with `--no-daemon` once (codex-start.ts codexResumeLine); Antigravity CLI's with `--conversation <id>`.
+  const line =
+    memory.kind === "codex"
+      ? codexResumeLine(start, id)
+      : memory.kind === "agy"
+        ? `${start} --conversation ${id}`
+        : `${start} --resume ${id}`;
   return isPlainLine(line) ? line : null;
 }
 

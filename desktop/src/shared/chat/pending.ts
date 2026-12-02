@@ -61,10 +61,30 @@
 //   item settles by nothing but Put back or Dismiss (or, once its record
 //   proved it, into its session's newest unclaimed message of its text). One
 //   the record proved (`proved`) is never turned Not sent by the screen
-//   backstop. A new session in its pane turns every unproved one "could not
+//   backstop. One brought back (or one sent in this run whose item Chat no
+//   longer reads) shows at the bottom only while it may still be waiting: once
+//   a live timeline of its own session cannot tell its message (its item not
+//   on show, or no item kept) and holds a turn a message of yours began after it
+//   went (or, brought back, a message of its text), it is not shown while main looks for its
+//   own record in the session's file (`looking`, onLook, kept-look.ts, bounded
+//   in bytes and time; one delivery is one bubble's, the oldest first); found
+//   delivered, it goes and its copy is released; not found with a later turn,
+//   one sending or sent turns "could not confirm" at its place in time (Show
+//   the terminal, Put back, Dismiss), and main's word never turns it Sent again
+//   in this run; not found with no later turn, it stays as it was. A new session in its pane turns every unproved one "could not
 //   confirm" at once, still in the box included, its destination kept: the new
 //   session never settles it. A receipt that comes after its bubble settled
 //   releases its copy and ends its check at once.
+// - A message sent while Chat showed the pane's conversation cleared (`/clear` from the box, cleared.ts: the timeline
+//   it followed was the cleared one, its session the one the bubble went to) belongs to the conversation it starts
+//   (`opens`): when the snapshot names another session in the same terminal for the same agent kind (both known), the
+//   bubble takes that session as its own, kept with its baseline (the cleared, empty timeline), and settles in the new
+//   conversation by the ordinary rules; it is never dropped with the quiet line for it. Until then the old
+//   conversation's rows never settle it. Another kind or terminal, or one not known, is as for any message. Whether a
+//   send opens is told by its own pane's latest update, whatever another tile showed since. A message sent before the
+//   clear keeps the rules above, and is still proved by the conversation's rows under the cleared line (`observe`).
+// - A user message taken as a bubble's match is claimed for the pane's session it was read in: a new session in the
+//   pane starts with no claims (Antigravity's step ids start again at 0 in each conversation).
 // - The attachments count too. The same number in all, and every path the
 //   transcript names is one you sent, as many times; its images with no path
 //   (inline, or an [Image #N] marker) stand for the rest only then.
@@ -81,7 +101,7 @@ import { agentKind, agentSession, runsAgent } from "../send-binding";
 import { interruptedThen, unwrapPasted } from "./claude-parser";
 import { backstopMs, sendProofBoundMs, unansweredMessage, unsettledTexts } from "../claude-screen";
 import { ChatAttachmentText } from "./tools";
-import type { ChatItem, ChatTimeline, ChatToolCall, ChatUserMessage } from "./model";
+import { isCommandRow, type ChatItem, type ChatTimeline, type ChatToolCall, type ChatUserMessage } from "./model";
 
 /**
  * While the agent works, a bubble the transcript
@@ -149,6 +169,15 @@ export interface PendingMessage {
   readonly restored?: true;
   /** A shell line (`shellCommand`): its command as compared. It settles into its command row and is never queued. */
   readonly shell?: string;
+  /** Brought back and not shown while main looks for its own record in its session's file (onLook, `looked`). */
+  readonly looking?: true;
+  /**
+   * Sent while Chat showed this session cleared (`/clear` from the box): the message starts the conversation that
+   * replaces it, so the next session the pane's snapshot names in its terminal for its agent kind is its own (reconcile).
+   */
+  readonly opens?: string;
+  /** The agent kind it was sent to (lowercased), with `opens`. */
+  readonly opensKind?: string;
 }
 
 /**
@@ -175,9 +204,9 @@ function commandOf(text: string): string | null {
   return command === "" ? null : command;
 }
 
-/** A command row of yours: a `!` command the transcript shows. */
+/** A command row of yours: a `!` command the transcript shows (a slash command's output row is no `!` command's). */
 function shellRow(item: ChatItem): item is Extract<ChatItem, { type: "toolCall" }> {
-  return item.type === "toolCall" && item.value.isUserShell;
+  return item.type === "toolCall" && item.value.isUserShell && !isCommandRow(item.value);
 }
 
 /** A command row as a message of yours with its text a `!` and the command, for a shell line's match. */
@@ -343,11 +372,13 @@ export function placePending(
   timeline: ChatTimeline,
 ): { readonly placed: ReadonlyMap<number, readonly PendingMessage[]>; readonly waiting: readonly PendingMessage[] } {
   const placed = new Map<number, PendingMessage[]>();
-  for (const message of [...pending].filter((item) => placedStates.has(item.state)).sort((a, b) => a.sentAtMs - b.sentAtMs)) {
+  // One main is looking for (`looking`) shows nowhere until it answers.
+  const shown = pending.filter((item) => item.looking !== true);
+  for (const message of shown.filter((item) => placedStates.has(item.state)).sort((a, b) => a.sentAtMs - b.sentAtMs)) {
     const at = notSentPlace(message.sentAtMs, timeline);
     placed.set(at, [...(placed.get(at) ?? []), message]);
   }
-  return { placed, waiting: pending.filter((item) => !placedStates.has(item.state)) };
+  return { placed, waiting: shown.filter((item) => !placedStates.has(item.state)) };
 }
 
 /** The backstop's bubble. */
@@ -393,6 +424,20 @@ function scopeChanged(sent: PaneScope, now: PaneScope): boolean {
   if (sent.terminalID !== "" && now.terminalID !== "" && sent.terminalID !== now.terminalID) return true;
   return sent.session !== null && now.session !== null && sent.session !== now.session;
 }
+
+/**
+ * A message sent into session `opens` while Chat showed it cleared: `now` names another session in the same terminal,
+ * the pane's agent the same kind (`kind`, `nowKind`; both known): the conversation it started. Another terminal or
+ * kind, or either not known, is not told apart from another program: as for any message.
+ */
+function opensSession(sent: PaneScope, opens: string, now: PaneScope, kind: string | undefined, nowKind: string | undefined): boolean {
+  if (sent.session !== opens || now.session === null || now.session === opens) return false;
+  if (kind === undefined || nowKind === undefined || kind !== nowKind) return false;
+  return sent.terminalID !== "" && sent.terminalID === now.terminalID;
+}
+
+/** No rows: the cleared conversation as Chat showed it, a send's baseline then. */
+const noRows: ChatTimeline = { turns: [], title: null, earlier: "none", newerWaiting: false };
 
 /** The followed timeline is not this pane's any more: a scope change, or a known session no longer named. */
 function followedScopeChanged(shown: PaneScope, now: PaneScope): boolean {
@@ -473,8 +518,11 @@ export const restartHolds = new RestartHolds();
 export function pendingScopes(hosts: readonly ScopeHost[], held: ReadonlyMap<string, PaneScope> = new Map()): {
   scopes: Map<string, PaneScope>;
   covers: (key: string) => boolean;
+  /** Each agent pane's agent kind, lowercased (absent: not known). */
+  kinds: Map<string, string>;
 } {
   const scopes = new Map<string, PaneScope>();
+  const kinds = new Map<string, string>();
   const known = new Set<string>();
   for (const host of hosts) {
     if (host.topology === null) continue;
@@ -489,10 +537,13 @@ export function pendingScopes(hosts: readonly ScopeHost[], held: ReadonlyMap<str
       }
       if (!runsAgent(pane, agent)) continue;
       scopes.set(key, { terminalID: pane.terminalID, session: agentSession(agent) });
+      const kind = agentKind(agent, pane);
+      if (kind !== null) kinds.set(key, kind);
     }
   }
   return {
     scopes,
+    kinds,
     covers: (key) => {
       const slash = key.indexOf("/");
       return slash > 0 && known.has(key.slice(0, slash));
@@ -508,8 +559,12 @@ const settledIdsKept = 64;
 
 export class PendingMessages {
   private items: PendingMessage[] = [];
-  /** Per pane, the user messages already taken as a bubble's match. */
+  /** Per pane, the user messages already taken as a bubble's match, in the session `claimedIn` names. */
   private readonly claimed = new Map<string, Set<string>>();
+  /** Per pane, the session its claims (and its settled log) were read in. */
+  private readonly claimedIn = new Map<string, string>();
+  /** Per pane, the session its own latest live update showed cleared (`observe`'s `cleared`). */
+  private readonly clearedFor = new Map<string, string>();
   /** Per message, what containment has not used of its text yet. */
   /** Per pane, the newest bubbles settled (their message and text), and the messages that came back to the box. */
   private readonly settled = new Map<string, { readonly message: string; readonly match: string; readonly text: string }[]>();
@@ -548,7 +603,14 @@ export class PendingMessages {
    * The pane Chat follows and its newest live timeline. `current`: that timeline has the transcript's newest rows at
    * hand (read to its end, not the launch cache on show, nothing newer waiting outside the window).
    */
-  private following: { readonly key: string; readonly timeline: ChatTimeline; readonly scope: PaneScope | null; readonly current: boolean } | null = null;
+  private following: {
+    readonly key: string;
+    readonly timeline: ChatTimeline;
+    readonly scope: PaneScope | null;
+    readonly current: boolean;
+    /** The session Chat showed cleared for the pane (its timeline the cleared one), or null. */
+    readonly cleared: string | null;
+  } | null = null;
   /** Each agent pane's terminal and session by the latest snapshots (reconcile). */
   private readonly scopes = new Map<string, PaneScope>();
   /** Per pane, bubbles dropped because its session changed (the quiet line). */
@@ -560,6 +622,21 @@ export class PendingMessages {
   private readonly releases = new Set<(item: ReleasedSend) => void>();
   /** Kept copies released here: a later word of main's about one never brings its bubble back. */
   private readonly released = new Set<string>();
+  /**
+   * Bubbles brought back that main was asked to look for, and why: `later` (a turn began after it went: asked once per
+   * run) or `own` (only a message of its text on show: asked again once a later turn shows).
+   */
+  private readonly looked = new Map<string, "own" | "later">();
+  /**
+   * Per pane, its latest live read with the transcript's newest rows at hand (`observe`'s `current`) and the scope it
+   * was shown with; gone once a later read is not such a one, or Chat stops following the pane. A bubble brought back
+   * after it is judged against it (`restore`).
+   */
+  private readonly lastCurrent = new Map<string, { readonly timeline: ChatTimeline; readonly scope: PaneScope | null }>();
+  /** Those main's look did not find: its word (`checked`) never turns them Sent again. */
+  private readonly unfound = new Set<string>();
+  /** Told the bubbles of a pane brought back to look for (their ids and their kept copies'), together (onLook). */
+  private readonly looks = new Set<(items: readonly { readonly id: string; readonly kept: string }[]) => void>();
   private serial = 0;
   private readonly cache = new Map<string, readonly PendingMessage[]>();
 
@@ -591,6 +668,62 @@ export class PendingMessages {
   onHistory(listener: (kept: string, anchor: string | null) => void): () => void {
     this.histories.add(listener);
     return () => this.histories.delete(listener);
+  }
+
+  /**
+   * `listener` is told the bubbles of a pane brought back whose own message the followed timeline cannot tell
+   * (`lookFor`), together: main looks for their records in their session's file and the page answers with
+   * `lookAnswered`. With no listener nothing is asked and the bubbles stay as they are.
+   */
+  onLook(listener: (items: readonly { readonly id: string; readonly kept: string }[]) => void): () => void {
+    this.looks.add(listener);
+    return () => this.looks.delete(listener);
+  }
+
+  /**
+   * Main's look answered (`counts`: for each bubble asked, how many deliveries of its text its session's file holds
+   * after its baseline; only bubbles still looking take it). Each delivery is one bubble's, the oldest first, those the
+   * followed timeline already settled into a message of that text in this run counting first. A bubble with one is
+   * delivered: it goes, its copy released, nothing shown (its message is in its session's history). One with none,
+   * asked because a turn began after it went, sending or sent, says Adari could not confirm it at its place in time
+   * (Show the terminal, Put back, Dismiss), and main's word never turns it Sent again; any other state, or one asked
+   * only for a message of its text with no later turn (it may still be waiting), stays as it was. Never sent again.
+   */
+  lookAnswered(counts: readonly { readonly id: string; readonly count: number }[]): void {
+    const asked = counts.flatMap(({ id, count }) => {
+      const item = this.items.find((candidate) => candidate.id === id && candidate.looking === true);
+      return item === undefined ? [] : [{ item, count }];
+    });
+    if (asked.length === 0) return;
+    const delivered = new Set<string>();
+    const sorted = [...asked].sort((a, b) => a.item.sentAtMs - b.item.sentAtMs);
+    for (const { item, count } of sorted) {
+      // Deliveries already used: this pane's messages of its text the transcript settled a bubble into in this run (the
+      // newest 16), and the older bubbles of its text this answer delivered.
+      const settled = (this.settled.get(item.key) ?? []).filter((entry) => entry.match === item.match).length;
+      const older = sorted.filter((other) => delivered.has(other.item.id) && other.item.match === item.match).length;
+      if (count > settled + older) delivered.add(item.id);
+    }
+    const gone = asked.filter(({ item }) => delivered.has(item.id)).map(({ item }) => item);
+    for (const { id } of gone) {
+      this.baselines.delete(id);
+      this.fileAtSend.delete(id);
+      this.anchored.delete(id);
+      this.settledIds.push(id);
+    }
+    this.settledIds.splice(0, Math.max(0, this.settledIds.length - settledIdsKept));
+    const after = new Map(asked.filter(({ item }) => !delivered.has(item.id)).map(({ item }) => [item.id, item] as const));
+    this.items = this.items.flatMap((item) => {
+      if (delivered.has(item.id)) return [];
+      const was = after.get(item.id);
+      if (was === undefined) return [item];
+      const { looking: _looking, ...rest } = was;
+      if (this.looked.get(item.id) !== "later") return [rest];
+      this.unfound.add(item.id);
+      return [rest.state === "sent" || rest.state === "sending" ? withoutChecking({ ...rest, state: "unconfirmed" as const }) : rest];
+    });
+    this.release(gone);
+    this.changed();
   }
 
   /** Tells main where `item`'s transcript stood, once, when it has both a kept copy and a baseline (not a restored one). */
@@ -660,7 +793,13 @@ export class PendingMessages {
     const id = `pending-${this.serial}`;
     const followed = this.following?.key === key;
     const shell = shellCommand(text, kind);
-    if (followed) {
+    // Sent into the session this pane's own Chat shows cleared (its send's scope that session, its agent kind known):
+    // it starts the conversation that replaces it, its baseline the cleared one (no rows).
+    const cleared = this.clearedFor.get(key) ?? null;
+    const opens = cleared !== null && scope !== null && scope.session === cleared && kind !== null ? cleared : null;
+    if (opens !== null) {
+      this.baselines.set(id, baselineOf(flatten(noRows, shell !== null), shell !== null));
+    } else if (followed) {
       this.baselines.set(id, baselineOf(flatten(this.following!.timeline, shell !== null), shell !== null));
       // Claude Code's Sends only keep the mark; every other agent's settles as before.
       const file = this.following!.timeline.rowFile;
@@ -684,6 +823,7 @@ export class PendingMessages {
       ...(noSession ? { noSession: true as const } : {}),
       ...(unwritten ? { noTranscript: true as const } : {}),
       ...(shell === null ? {} : { shell }),
+      ...(opens === null ? {} : { opens, opensKind: kind!.toLowerCase() }),
     };
     this.items = [...this.items, message];
     this.changed();
@@ -739,6 +879,8 @@ export class PendingMessages {
     if (item === undefined) return;
     if (outcome === "taken") {
       if (item.state !== "sending" && item.state !== "unconfirmed" && item.state !== "inBox") return;
+      // Main's look did not find it: an old proof never puts it back at the bottom as Sent.
+      if (this.unfound.has(id)) return;
       this.items = this.items.map((candidate) =>
         candidate.id === id
           ? withoutChecking({ ...candidate, state: candidate.noSession === true ? "terminalOnly" : "sent", ...(candidate.noSession === true ? {} : { proved: true as const }) })
@@ -842,7 +984,13 @@ export class PendingMessages {
       added = true;
       if (state === "sending") pending.push({ id, boundAt });
     }
-    if (added) this.changed();
+    if (added) {
+      this.changed();
+      // Brought back after its pane's live read was already observed: judged now against that read (the newest rows
+      // at hand, the same session shown), as that read would have judged it; with no later read on a quiet session
+      // nothing else would.
+      for (const key of new Set(entries.map((entry) => `${entry.hostId}/${entry.paneId}`))) this.reobserve(key);
+    }
     return pending;
   }
 
@@ -861,6 +1009,18 @@ export class PendingMessages {
   /** Chat stopped following the pane: what it held is no baseline for later sends. */
   unfollow(key: string): void {
     if (this.following?.key === key) this.following = null;
+    this.clearedFor.delete(key);
+    this.lastCurrent.delete(key);
+  }
+
+  /** `observe`'s settling and look again for `key`, on its latest current read, while the pane still shows that session. */
+  private reobserve(key: string): void {
+    const last = this.lastCurrent.get(key);
+    if (last === undefined) return;
+    const shownScope = this.scopes.get(key) ?? null;
+    if (last.scope === null || shownScope === null || last.scope.session !== shownScope.session || scopeChanged(last.scope, shownScope)) return;
+    this.settleOn(key, last.timeline, shownScope);
+    this.lookFor(key, last.timeline, shownScope);
   }
 
   /**
@@ -868,21 +1028,52 @@ export class PendingMessages {
    * baseline of the sends that had none (never their match), and the others'
    * messages that it now has after their baseline make their bubbles go. One
    * that is not live lets the pane's followed timeline go. `current`: it has the transcript's newest rows at hand
-   * (the page's `newestAtHand`); only such a timeline tells that nothing answered a send (`unansweredSend`).
+   * (the page's `newestAtHand`); only such a timeline tells that nothing answered a send (`unansweredSend`), and only
+   * such a timeline asks main to look (`lookFor`), now or for a bubble brought back after it (`restore`). `cleared`:
+   * the session Chat shows cleared for the pane (the update's `cleared`): `timeline` is then the conversation's rows
+   * under the cleared line (the update's `feed`), which still prove the bubbles sent before the clear, and Chat shows no
+   * rows, the baseline of a send now.
    */
-  observe(key: string, timeline: ChatTimeline, live = true, current = false): void {
+  observe(key: string, timeline: ChatTimeline, live = true, current = false, cleared: string | null = null): void {
     if (!live) {
       // Loading or unavailable: what it showed is no baseline for a send now.
       if (this.following?.key === key) this.following = null;
+      this.lastCurrent.delete(key);
+      this.clearedFor.delete(key);
       return;
     }
+    if (cleared === null) this.clearedFor.delete(key);
+    else this.clearedFor.set(key, cleared);
     const shownScope = this.scopes.get(key) ?? null;
-    this.following = { key, timeline, scope: shownScope, current };
+    this.following = { key, timeline: cleared === null ? timeline : noRows, scope: shownScope, current, cleared };
+    this.settleOn(key, timeline, shownScope);
+    // A saved, partial or superseded read never asks: only one with the transcript's newest rows at hand.
+    if (!current) {
+      this.lastCurrent.delete(key);
+      return;
+    }
+    this.lastCurrent.set(key, { timeline, scope: shownScope });
+    // What it could not settle and may no longer be waiting: main looks.
+    this.lookFor(key, timeline, shownScope);
+  }
+
+  /** `observe`'s settling: the bubbles of `key` this live timeline holds go (shown with `shownScope`). */
+  private settleOn(key: string, timeline: ChatTimeline, shownScope: PaneScope | null): void {
     // A kept message waits only on its own session: a timeline of another (or, for one brought back, of a session not
     // known yet) is no baseline and no match for it. One brought back with its history is matched only by a timeline
     // that still holds its anchor.
     const waiting = this.items.filter((item) => item.key === key && !this.blindTo(item, shownScope, timeline));
     if (waiting.length === 0) return;
+    // Claims are the session's they were read in: another session named in the pane starts with none.
+    const session = shownScope?.session ?? null;
+    if (session !== null) {
+      const was = this.claimedIn.get(key);
+      if (was !== undefined && was !== session) {
+        this.claimed.delete(key);
+        this.settled.delete(key);
+      }
+      this.claimedIn.set(key, session);
+    }
     let claimed = this.claimed.get(key);
     const matched = new Set<string>();
     /** Each matched bubble's message. */
@@ -1011,7 +1202,6 @@ export class PendingMessages {
     for (const id of matched) {
       this.baselines.delete(id);
       this.fileAtSend.delete(id);
-    this.fileAtSend.delete(id);
       this.anchored.delete(id);
       this.settledIds.push(id);
     }
@@ -1042,6 +1232,8 @@ export class PendingMessages {
    * with its history whose anchor this timeline does not hold.
    */
   private blindTo(item: PendingMessage, shown: PaneScope | null, timeline: ChatTimeline): boolean {
+    // Sent while cleared and not yet the new conversation's: the old conversation's rows never settle it.
+    if (item.opens !== undefined) return true;
     if (item.kept === undefined && item.restored !== true) return false;
     if (item.scope !== null && shown !== null && scopeChanged(item.scope, shown)) return true;
     if (item.restored !== true) return false;
@@ -1049,6 +1241,51 @@ export class PendingMessages {
     if (!this.anchored.has(item.id)) return false;
     const anchor = this.baselines.get(item.id)?.anchor ?? null;
     return anchor !== null && !timeline.turns.some((turn) => turn.items.some((one) => one.value.id === anchor));
+  }
+
+  /**
+   * Main is asked to look (onLook) for the bubbles of `key` with kept copies, their own session the one `timeline`
+   * shows, that this timeline cannot settle by their own rule (one brought back with no item kept for it; its item not
+   * on show; or an empty transcript at its send while this timeline starts after the file's start) and that may no
+   * longer be waiting: a message of yours here began a turn after it went (`later`, asked once per run), or, for one
+   * brought back, a message of its text and attachments here is timed no more than the clock's slack before it (`own`,
+   * asked again once a later turn shows). One sent in this run counts only once it has a baseline (Chat followed its
+   * pane while the session grew past what Chat reads); its own message after its item, read now, settles it as before.
+   * Until main answers they are not shown (`looking`). Nothing asked with no listener.
+   */
+  private lookFor(key: string, timeline: ChatTimeline, shown: PaneScope | null): void {
+    if (this.looks.size === 0 || shown === null || shown.session === null) return;
+    const asked = new Map<string, "own" | "later">();
+    for (const item of this.items) {
+      if (item.key !== key || item.kept === undefined || item.noSession === true || item.looking === true) continue;
+      if (this.looked.get(item.id) === "later" || item.scope === null || item.scope.session !== shown.session || scopeChanged(item.scope, shown)) continue;
+      const restored = item.restored === true;
+      // Its baseline's item: one brought back has it only with its history; one sent here once it has a baseline.
+      const baseline = this.baselines.get(item.id);
+      if (!restored && baseline === undefined) continue;
+      const anchor = restored && !this.anchored.has(item.id) ? undefined : (baseline?.anchor ?? null);
+      const tells =
+        anchor === undefined ? false : anchor === null ? timeline.earlier === "none" : timeline.turns.some((turn) => turn.items.some((one) => one.value.id === anchor));
+      if (tells) continue;
+      const sentAt = item.sentAtMs / 1_000;
+      // A turn a message of yours began after it went (not one the window starts inside: its first item is no message).
+      if (timeline.turns.some((turn) => turn.items[0]?.type === "user" && turn.startedAt !== null && turn.startedAt > sentAt)) {
+        asked.set(item.id, "later");
+        continue;
+      }
+      const own =
+        restored &&
+        timeline.turns.some((turn) =>
+          turn.items.some((one) => one.type === "user" && (one.value.time === null || one.value.time >= sentAt - clockSlackSeconds) && sameSend(item, one.value)),
+        );
+      if (own && !this.looked.has(item.id)) asked.set(item.id, "own");
+    }
+    if (asked.size === 0) return;
+    for (const [id, why] of asked) this.looked.set(id, why);
+    this.items = this.items.map((item) => (asked.has(item.id) ? { ...item, looking: true as const } : item));
+    this.changed();
+    const items = this.items.flatMap((item) => (asked.has(item.id) && item.kept !== undefined ? [{ id: item.id, kept: item.kept }] : []));
+    for (const listener of this.looks) listener(items);
   }
 
   /**
@@ -1273,7 +1510,7 @@ export class PendingMessages {
    * followed timeline goes with a new terminal or session too, or a known
    * session no longer named, bubbles or not.
    */
-  reconcile(scopes: ReadonlyMap<string, PaneScope>, covers: (key: string) => boolean): void {
+  reconcile(scopes: ReadonlyMap<string, PaneScope>, covers: (key: string) => boolean, kinds: ReadonlyMap<string, string> = new Map()): void {
     let changed = false;
     const next: PendingMessage[] = [];
     for (const item of this.items) {
@@ -1286,6 +1523,14 @@ export class PendingMessages {
         changed = true;
         this.baselines.delete(item.id);
         this.fileAtSend.delete(item.id);
+        continue;
+      }
+      // Sent while its session was shown cleared: the next session named in its terminal, for its kind, is the one it
+      // started.
+      if (item.opens !== undefined && item.scope !== null && opensSession(item.scope, item.opens, now, item.opensKind, kinds.get(item.key))) {
+        changed = true;
+        const { opens: _opens, opensKind: _kind, ...rest } = item;
+        next.push({ ...rest, scope: { terminalID: item.scope.terminalID, session: now.session } });
         continue;
       }
       if (item.scope !== null && scopeChanged(item.scope, now)) {
@@ -1320,6 +1565,7 @@ export class PendingMessages {
     for (const key of [...this.claimed.keys(), ...this.dropped.keys()]) {
       if (covers(key) && !scopes.has(key)) {
         this.claimed.delete(key);
+        this.claimedIn.delete(key);
         if (this.dropped.delete(key)) changed = true;
       }
     }
@@ -1340,11 +1586,16 @@ export class PendingMessages {
   clear(): void {
     this.items = [];
     this.released.clear();
+    this.looked.clear();
+    this.lastCurrent.clear();
+    this.unfound.clear();
     this.anchored.clear();
     this.historyTold.clear();
     this.settledIds.length = 0;
     this.takenBackIds.length = 0;
     this.claimed.clear();
+    this.claimedIn.clear();
+    this.clearedFor.clear();
     this.settled.clear();
     this.takenBack.clear();
     this.back.clear();

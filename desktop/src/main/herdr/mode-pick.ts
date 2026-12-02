@@ -54,7 +54,7 @@ import {
   type CycleAgent,
   type ModeAgent,
 } from "../../shared/approval-modes";
-import { agyBoxEmpty, readAgyStatusRow } from "../../shared/agy-input";
+import { agyBoxEmpty, agyViewOpenText, readAgyStatusRow, readAgyView } from "../../shared/agy-input";
 import { cursorFooterMode, readCursorScreen, readGrokScreen, type CursorFooter, type CursorScreen } from "../../shared/agent-settings";
 import type { SendBinding } from "../../shared/send-binding";
 import { runChangedText } from "../../shared/send-binding";
@@ -62,6 +62,7 @@ import {
   atPrompt,
   cursorKeys,
   cursorPickReadLines,
+  dismissAgyViewIfOpen,
   inPaneTurn,
   mismatch,
   noReturnWhy,
@@ -135,6 +136,7 @@ interface Ops {
   look(): Promise<string>;
   type(text: string): Promise<void>;
   keys(keys: readonly string[]): Promise<void>;
+  check(): string | null;
   wait(): Promise<void>;
   /**
    * A key that may change the mode (Shift+Tab, Cursor's Enter, Codex's digit or its confirmation), checked first like
@@ -166,6 +168,7 @@ export async function driveModePick(io: ModeIO, agent: ModeAgent, target: string
     },
     type: (text) => checked(() => io.type(text)),
     keys: (keys) => checked(() => io.keys(keys)),
+    check: () => io.check(),
     changing: (keys) =>
       checked(() => {
         // Nothing was written before the check passed (a refusal there keeps the known mode); from here the key is sent.
@@ -246,7 +249,22 @@ function shownMode(agent: ModeAgent, screen: string): string | null {
 // MARK: - Claude Code and Grok: Shift+Tab
 
 async function cycle(agent: CycleAgent, target: string, ops: Ops, route: { start: string | null }): Promise<ModePickResult> {
-  const first = cycleScreen(agent, await ops.look());
+  let raw = await ops.look();
+  if (agent === "agy" && readAgyView(raw) !== null) {
+    const dismissed = await dismissAgyViewIfOpen(
+      raw,
+      () => ops.look().catch(() => null),
+      () => ops.keys([cursorKeys.escape]),
+      () => ops.check(),
+      () => ops.wait(),
+    );
+    if (!dismissed.closed) {
+      if (dismissed.refused !== undefined && dismissed.refused !== agyViewOpenText) throw new ModeStop(dismissed.refused);
+      return refused(agyViewOpenText, null);
+    }
+    raw = dismissed.screen!;
+  }
+  const first = cycleScreen(agent, raw);
   if (first === null) return refused(modePickTexts.noBox(agent), null);
   if (!first.empty) return refused(modePickTexts.draft(agent), first.mode);
   if (first.mode === null) return refused(modePickTexts.noMode(agent), null);

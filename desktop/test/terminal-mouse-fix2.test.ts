@@ -92,6 +92,7 @@ function setup(program: string, cols = 80, rows = 24) {
     },
     onLink: () => false,
     released: () => state.releases++,
+    selection: copier ?? undefined,
   });
   const fire = (type: string, x = 4, y = 8, extra = {}, target: FakeNode = canvas) => {
     const event = mouse(type, { clientX: 10 + x, clientY: 20 + y, ...extra }, canvas);
@@ -125,25 +126,25 @@ const sgr = "\x1b[?1000;1002;1006h";
 describe("fix 1: a fresh press anywhere ends an old held press, with no clipboard window", () => {
   it("another tile's fresh same-button click retires the stale press as inferred; its release is not this tile's", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     vi.advanceTimersByTime(60_000);
     // Elsewhere in the window (another tile): the press, then its release.
     t.fire("mousedown", 44, 8, { buttons: 1 }, t.outside);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;6;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<0;6;1m"]);
     t.fire("mouseup", 44, 8, { buttons: 0 }, t.outside);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;6;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<0;6;1m"]);
     expect(t.state.releases).toBe(0);
     t.dispose();
   });
 
   it("a fresh press on this terminal retires the stale one first, then is reported; its own release is the action", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     vi.advanceTimersByTime(60_000);
     t.fire("mousedown", 20, 8, { buttons: 1 });
     expect(t.state.releases).toBe(0);
     t.fire("mouseup", 20, 8, { buttons: 0 });
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;3;1m", "\x1b[<0;3;1M", "\x1b[<0;3;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<0;3;1m", "\x1b[<0;3;1M", "\x1b[<0;3;1m"]);
     expect(t.state.releases).toBe(1);
     expect(t.selection.hasSelection()).toBe(false);
     expect(t.copy).toEqual([]);
@@ -152,50 +153,50 @@ describe("fix 1: a fresh press anywhere ends an old held press, with no clipboar
 
   it("other held buttons the fresh press shows up are settled the same way, never as an action", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     vi.advanceTimersByTime(60_000);
     // A right press elsewhere with the left button up: the left press ended unseen.
     t.fire("mousedown", 44, 8, { button: 2, buttons: 2 }, t.outside);
     t.fire("mouseup", 44, 8, { button: 2, buttons: 0 }, t.outside);
     t.fire("mouseup", 44, 8, { buttons: 0 }, t.outside);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;6;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<0;6;1m"]);
     expect(t.state.releases).toBe(0);
     t.dispose();
   });
 
   it("with tracking off since, the stale press is dropped with nothing sent and its button is free again", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.write("\x1b[?1000;1002l");
     t.fire("mousedown", 44, 8, { buttons: 1 }, t.outside);
     t.fire("mouseup", 44, 8, { buttons: 0 }, t.outside);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M"]);
     expect(t.state.releases).toBe(0);
     t.dispose();
   });
 
   it("a real drag that goes outside the tile and ends there keeps its seen release and its clipboard window", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.fire("mousemove", 20, 8, { buttons: 1 });
     t.fire("mousemove", 2000, 8, { buttons: 1 }, t.outside);
     vi.advanceTimersByTime(5_000);
     t.fire("mouseup", 2000, 8, { buttons: 0 }, t.outside);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<32;3;1M", "\x1b[<32;80;1M", "\x1b[<0;80;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<32;3;1M", "\x1b[<32;80;1M", "\x1b[<0;80;1m"]);
     expect(t.state.releases).toBe(1);
     t.dispose();
   });
 
   it("a fresh press of a different button during a real drag does not retire the drag", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.fire("mousemove", 2000, 8, { buttons: 1 }, t.outside);
     // The right button goes down and up elsewhere while the left is still held.
     t.fire("mousedown", 2000, 8, { button: 2, buttons: 3 }, t.outside);
     t.fire("mouseup", 2000, 8, { button: 2, buttons: 1 }, t.outside);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<32;80;1M"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<32;80;1M"]);
     t.fire("mouseup", 2000, 8, { buttons: 0 }, t.outside);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<32;80;1M", "\x1b[<0;80;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<32;80;1M", "\x1b[<0;80;1m"]);
     expect(t.state.releases).toBe(1);
     t.dispose();
   });
@@ -215,11 +216,11 @@ describe("fix 1: a fresh press anywhere ends an old held press, with no clipboar
 describe("fix 2: the window hidden or losing focus finishes a held press, the listeners kept", () => {
   it("blur with a press held: one release at the last point reported, with its modifiers, no clipboard window", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.fire("mousemove", 20, 8, { buttons: 1, altKey: true });
     t.blur();
     t.blur();
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<40;3;1M", "\x1b[<8;3;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<40;3;1M", "\x1b[<8;3;1m"]);
     // The button's real release, if it comes back here, is not the program's any more.
     t.fire("mouseup", 30, 8, { buttons: 0 });
     expect(t.sent).toHaveLength(3);
@@ -239,35 +240,35 @@ describe("fix 2: the window hidden or losing focus finishes a held press, the li
 
   it("the page hidden finishes a held press; a visibility change to visible does not", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.visibility(false);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M"]);
     t.visibility(true);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;1;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<8;1;1m"]);
     expect(t.state.releases).toBe(0);
     t.dispose();
   });
 
   it("with tracking off since, nothing is sent", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.write("\x1b[?1000;1002l");
     t.blur();
-    expect(t.sent).toEqual(["\x1b[<0;1;1M"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M"]);
     t.dispose();
   });
 
   it("a click after the window is back reports as before: the listeners are still there", () => {
     const t = setup(sgr);
     const listening = [t.frame.listening("mousedown"), t.doc.listening("mousedown"), t.doc.listening("mouseup"), t.win.listening("blur")];
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.blur();
     t.visibility(true);
     expect([t.frame.listening("mousedown"), t.doc.listening("mousedown"), t.doc.listening("mouseup"), t.win.listening("blur")]).toEqual(listening);
     t.visibility(false);
     t.fire("mousedown", 12, 8, { buttons: 1 });
     t.fire("mouseup", 12, 8, { buttons: 0 });
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;1;1m", "\x1b[<0;2;1M", "\x1b[<0;2;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<8;1;1m", "\x1b[<0;2;1M", "\x1b[<0;2;1m"]);
     expect(t.state.releases).toBe(1);
     expect(t.copy).toEqual([]);
     t.dispose();
@@ -288,7 +289,7 @@ describe("fix 2: the window hidden or losing focus finishes a held press, the li
 describe("fix 3: cleanup always finishes", () => {
   it("CONTRACT: a close-time send failure must still remove the mouse listeners", () => {
     const t = setup("\x1b[?1000;1006h");
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.state.throwInput = true;
     expect(() => t.close()).toThrow("injected transport send failure");
     // Only the pre-existing trace listeners should remain; new capture listeners must be gone.
@@ -299,7 +300,7 @@ describe("fix 3: cleanup always finishes", () => {
 
   it("all eight listeners are gone and nothing is left held: a second close sends nothing", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     // Before: the trace pair and the selection's own, plus the controller's.
     expect([t.frame.listening("mousedown"), t.frame.listening("contextmenu"), t.frame.listening("dblclick")]).toEqual([3, 3, 3]);
     expect([t.doc.listening("mousedown"), t.doc.listening("mouseup"), t.doc.listening("visibilitychange")]).toEqual([4, 4, 1]);
@@ -313,13 +314,13 @@ describe("fix 3: cleanup always finishes", () => {
     t.close();
     t.blur();
     t.fire("mouseup", 4, 8, { buttons: 0 });
-    expect(t.sent).toEqual(["\x1b[<0;1;1M"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M"]);
     expect(t.state.releases).toBe(0);
   });
 
   it("a send that throws on blur still lets the button go; the next press reports", () => {
     const t = setup(sgr);
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.state.throwInput = true;
     expect(() => t.blur()).toThrow("injected transport send failure");
     t.state.throwInput = false;
@@ -327,7 +328,7 @@ describe("fix 3: cleanup always finishes", () => {
     expect(t.state.releases).toBe(0);
     t.fire("mousedown", 12, 8, { buttons: 1 });
     t.fire("mouseup", 12, 8, { buttons: 0 });
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;2;1M", "\x1b[<0;2;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<0;2;1M", "\x1b[<0;2;1m"]);
     t.dispose();
   });
 });

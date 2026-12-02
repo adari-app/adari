@@ -4,12 +4,13 @@
 // sender is this app's own page. Nothing else crosses: no generic invoke,
 // no Node in the renderer (contextIsolation on, sandbox on, nodeIntegration off).
 
-import type { AgyStatusRow } from "./agy-input";
+import type { AgyCommandAnswer, AgyStatusRow } from "./agy-input";
+export type { AgyCommandAnswer } from "./agy-input";
 import type { SessionTopology } from "../main/herdr/wire";
 import type { SendBinding } from "./send-binding";
 import type { RestartBinding } from "./agent-restart";
 import type { StopBinding } from "./agent-stop";
-import type { SpeedRecord } from "./speed-record";
+import type { CommandAnswerWord, SpeedRecord } from "./speed-record";
 import type { QueuedTakeBack } from "./claude-screen";
 import type { PaneBinding, SplitPath, SplitShape, WorkspaceBinding } from "./pane-binding";
 import type { AgentStartCommands } from "./start-commands";
@@ -24,6 +25,9 @@ import type { NewWorkspaceRequest, NewWorkspaceResult } from "./new-workspace";
 import type { DrawerShellRequest, DrawerShellResult } from "../main/herdr/drawer-shell";
 import type { ChatUnavailableReason } from "./chat/feed";
 import type { GeminiFamilyAmbiguousReason } from "./chat/agents/gemini-family";
+
+/** The rows the menu above the box adds (Claude Code's plugins' each naming its plugin). */
+type SlashEntryRows = readonly { readonly name: string; readonly description: string; readonly plugin?: string }[];
 import type { KiroAmbiguousReason } from "./chat/agents/kiro-locate";
 import type { ChatImageBlob, ChatTimeline } from "./chat/model";
 import type { ChatLiveBlock } from "./chat/live-screen";
@@ -84,6 +88,8 @@ export const IPC = {
   paneRestart: "herdr:pane-restart",
   /** Main to the page: a note while a restart still runs (RestartNoteEvent). */
   paneRestartNote: "herdr:pane-restart-note",
+  /** Main to the page: an Antigravity CLI or Codex screen answer read after a slash command's Return (CommandAnswerEvent). */
+  paneCommandAnswer: "herdr:pane-command-answer",
   appCommand: "herdr:app-command",
   appCommandDone: "herdr:app-command-done",
   chatOpen: "herdr:chat-open",
@@ -103,6 +109,7 @@ export const IPC = {
   paneMode: "herdr:pane-mode",
   modePick: "herdr:mode-pick",
   chatImage: "herdr:chat-image",
+  slashEntries: "herdr:slash-entries",
   chatBlobImage: "herdr:chat-blob-image",
   clipboardWrite: "herdr:clipboard-write",
   clipboardFiles: "herdr:clipboard-files",
@@ -168,6 +175,8 @@ export const IPC = {
   unprovedRelease: "herdr:unproved-release",
   /** Where the session's transcript stood when an unproved message went (the page's baseline): kept with it. */
   unprovedHistory: "herdr:unproved-history",
+  /** A look in the session's file for unproved messages' own records (kept-look.ts): how many deliveries each. */
+  unprovedLook: "herdr:unproved-look",
   promptsList: "herdr:prompts-list",
   promptsChanged: "herdr:prompts-changed",
   promptAnswer: "herdr:prompt-answer",
@@ -278,6 +287,25 @@ export interface SendReceipt {
    * this answer; absent: not kept (no check follows, or no store).
    */
   readonly kept?: string;
+  /**
+   * What Antigravity CLI showed on its screen right after a slash command sent from Chat (memory only).
+   */
+  readonly commandAnswer?: AgyCommandAnswer;
+  /**
+   * The id of the background screen read launched after an Antigravity CLI or Codex slash command's Return (memory only;
+   * arrives via `IPC.paneCommandAnswer` once ready, never holding the send open).
+   */
+  readonly commandAnswerId?: string;
+}
+
+/** An Antigravity CLI or Codex screen answer for a slash command read after its Return (main tells the page asynchronously). */
+export interface CommandAnswerEvent {
+  readonly hostId: string;
+  readonly paneId: string;
+  readonly answerId: string;
+  readonly answer: AgyCommandAnswer;
+  /** A Codex command's answer that is none: why (speed-record.ts CommandAnswerWord); absent for any other answer. */
+  readonly word?: CommandAnswerWord;
 }
 
 /** A read after an Esc to `paneId` showed Claude's working line gone (main tells the page at that read). */
@@ -590,6 +618,16 @@ export interface ChatUpdateEvent {
    * ChatFeedUpdate.caughtUp): a live row starts only then. Absent: not known (no feed).
    */
   readonly caughtUp?: boolean;
+  /**
+   * The session `/clear` cleared from Chat's box while the snapshot still names it (shared/chat/cleared.ts): the
+   * timeline holds none of its turns and Chat shows its one quiet line. In memory only; absent otherwise.
+   */
+  readonly cleared?: string;
+  /**
+   * With `cleared`, the conversation's live rows under the cleared line (never shown): they still prove the messages
+   * sent before the clear. Absent while it is not read live.
+   */
+  readonly feed?: ChatTimeline;
 }
 
 /**
@@ -937,6 +975,12 @@ export interface HerdrDesktopBridge {
    */
   unprovedHistory?(id: string, anchor: string | null): Promise<void>;
   /**
+   * The look for unproved messages' own records in their session's file (kept-look.ts, one pass, bounded in bytes and
+   * time): for each id, how many deliveries of its text Claude Code's lines after its baseline hold (0: none, not kept,
+   * or not read). Absent in older fakes: nothing is looked for.
+   */
+  unprovedLook?(ids: readonly string[]): Promise<number[]>;
+  /**
    * Stop: Escape to the pane's agent (`agent.send_keys`),
    * only while a fresh snapshot still shows the agent `binding` saw working
    * (src/main/herdr/stop.ts). Resolves with the note to show under the box, or
@@ -969,6 +1013,8 @@ export interface HerdrDesktopBridge {
    * Absent in older fakes.
    */
   onEscScreen?(listener: (event: EscScreenEvent) => void): () => void;
+  /** Antigravity CLI's screen answer read asynchronously after a slash command's Return. Absent in older fakes. */
+  onCommandAnswer?(listener: (event: CommandAnswerEvent) => void): () => void;
   /** Messages wait in Claude Code's queue by a fresh read (null: not read). Absent in older fakes. */
   paneQueued?(hostId: string, paneId: string): Promise<boolean | null>;
   /**
@@ -1019,6 +1065,19 @@ export interface HerdrDesktopBridge {
   modePick?(hostId: string, paneId: string, agent: ModeAgent, target: string, binding: SendBinding): Promise<ModePickResult>;
   /** A picture a message in the open chat carries, as a data URL, or null. */
   chatImage(path: string): Promise<string | null>;
+  /**
+   * The rows the menu above the box adds for `character` (the "/" or "$" typed first): the person's and the
+   * project's commands and skills (and Claude Code's switched-on plugins', each naming its plugin), or Grok's
+   * commands, asked of this window's Chat of the pane; null: none. While Claude Code's plugins are still read the
+   * answer is `{ entries, more: true }`: asked again with `more` set, it answers once that read ends (null: nothing more).
+   */
+  slashEntries?(
+    hostId: string,
+    paneId: string,
+    character: string,
+    word?: boolean,
+    more?: boolean,
+  ): Promise<SlashEntryRows | { readonly entries: SlashEntryRows; readonly more: true } | null>;
   /**
    * An inline picture a message in the open chat carries, left out of its read, as a data URL, or
    * null. Asked of that chat: its machine and its slot (a tile's; none: the one pane view's).

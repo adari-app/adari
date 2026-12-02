@@ -1,0 +1,47 @@
+/add-dir	Add a directory to the workspace
+/agents	List available custom agents
+/artifact	View and review artifacts
+/btw	Ask a side question without interrupting the current task
+/changelog	Show release notes and changes
+/clear	Clear conversation and start a new one
+/codesearch	Search code in the workspace (usage: /codesearch <query>)
+/config	Open settings panel
+/context	Visualize current context usage
+/copy	Copy the last planner response to the clipboard
+/credits	Show remaining G1 credits and purchase link
+/diff	View uncommitted changes and per-turn diffs
+/effort	Set the reasoning effort
+/exit	Exit the CLI
+/feedback	Submit qualitative feedback to improve the agent
+/fork	Create a branch of the current conversation at this point
+/help	Show available commands and keybindings
+/hooks	Manage hook configurations for tool events
+/keybindings	Set custom keybindings
+/logout	Log out
+/mcp	Manage MCP servers
+/model	Set a model, or run a single prompt on another model
+/open	Open a file or view opened/edited files
+/permissions	Manage tool permissions
+/plugin	Manage, discover, install, uninstall, enable, and disable plugins
+/projects	Create and edit projects
+/record	Dictate a prompt using your microphone
+/remote-control	Turn on remote control for this session (off to disable)
+/rename	Rename the current conversation
+/resume	Browse and resume past conversations
+/rewind	Rewind conversation to a previous message
+/skills	List available skills
+/statusline	Toggle the statusline
+/tasks	View background tasks
+/thinking	Toggle streaming the model's full thinking in the transcript
+/title	Toggle custom terminal window title
+/usage	View model quota usage
+/voice	Dictate a prompt or talk with the agent by voice
+/goal	Run until the specified goal is completely finished.
+/compact	Compact the conversation now (summarize history to free up the context window).
+/schedule	Run an instruction on a recurring schedule or as a one-time timer.
+/browser	Invoke a browser agent for web tasks.
+/plan	Plan carefully before executing a task.
+/grill-me	Interview me to align on a plan.
+/teamwork	Invoke a team of agents to autonomously tackle large projects.
+/learn	Reflect on recent successes or corrections
+/boost	Invoke the Boost multi-agent orchestrator for complex tasks.

@@ -551,6 +551,7 @@ void app.whenReady().then(() => {
       reserve: (entry) => drafts.reserveUnproved(entry),
       release: (reservation) => drafts.releaseReservation(reservation),
       keep: (entry, reservation) => drafts.keepUnproved(entry, reservation ?? null),
+      find: (id) => drafts.unprovedEntry(id),
       outcome: (id, outcome) => {
         if (drafts.unprovedOutcome(id, outcome)) notifyDrafts({ state: drafts.state(), gone: [] });
       },

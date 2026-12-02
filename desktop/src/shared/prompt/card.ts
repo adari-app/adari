@@ -23,6 +23,14 @@
 // the two rows under it as one explanation, and its two choices in Claude's
 // order and words; the one Return picks filled.
 //
+// Claude Code's "Background work is running" question on exit: "Claude asks",
+// its title as the question, "The following will stop when you exit:" under
+// it and the task rows under that (six rows and Show all, as a generic
+// Antigravity CLI question's body), and one button per choice in Claude's
+// order and words. No choice is selected when it opens: its marked choice may
+// stop running work, so Return does nothing until a button is pressed or
+// selected, and the hint that names Return stays hidden until then.
+//
 // Codex's own question in Plan mode: "Codex asks", "Question 1 of 2" when it
 // asks more than one, the question, one option per asked choice with its
 // description (its "(Recommended)" as Codex wrote it), and a line saying where
@@ -37,7 +45,7 @@
 // for an empty box); with a field focused every key is the field's.
 
 import { knownAgentName } from "../agent-names";
-import { agyAskKind, agyFileRows, type CodexQuestionProgress, type PromptMatch, type PromptOption } from "./matcher";
+import { agyAskKind, agyCommandReason, agyFileRows, type CodexQuestionProgress, type PromptMatch, type PromptOption } from "./matcher";
 
 export type CardLineKind = "context" | "added" | "removed";
 
@@ -84,8 +92,29 @@ export interface CardContent {
   readonly progress: string | null;
   /** What the answer does, under the options (Codex's own question and its plan question); null elsewhere. */
   readonly flow: string | null;
-  /** The words under the question (Claude's "Switch model?": the cost row and the sentence, a line each); null elsewhere. */
+  /**
+   * The words under the question (Claude's "Switch model?": the cost row and the sentence, a line each; its background
+   * work question: "The following will stop when you exit:"; agy's reason row); null elsewhere.
+   */
   readonly explanation: string | null;
+  /** The CLI's title in its own words for a generic Antigravity CLI question; null elsewhere. */
+  readonly title: string | null;
+  /** The non-blank body rows for a generic Antigravity CLI question, cut to `keptLines`; empty elsewhere. */
+  readonly bodyRows: readonly string[];
+  /**
+   * All non-blank body rows for a generic Antigravity CLI question (for "Show all"), and the task rows under Claude
+   * Code's background work question; empty elsewhere.
+   */
+  readonly allBodyRows: readonly string[];
+  /** Body rows past `keptLines` for a generic Antigravity CLI question; 0 elsewhere. */
+  readonly bodyMore: number;
+  /** True when "Answer in Terminal" stays on the card beside the buttons (generic Antigravity CLI question). */
+  readonly showTerminal: boolean;
+  /**
+   * Where the body rows show: under the question and its explanation (Claude Code's background work question, its
+   * task rows) when true; under the title (a generic Antigravity CLI question) when false.
+   */
+  readonly bodyUnderQuestion: boolean;
 }
 
 /** The line beside Answer in Terminal under Codex's own question: its "None of the above" is answered there, with notes. */
@@ -138,6 +167,28 @@ export function agentName(kind: string | null | undefined): string {
   return "The agent";
 }
 
+/**
+ * The card's first selection (the option highlighted on open and picked by Return; -1 when nothing is selected).
+ * Single source shared by `cardContent` (display) and `NeedsCard` (keyboard handling).
+ */
+export function firstCardSelection(match: Pick<PromptMatch, "kind" | "question" | "context" | "options">): number {
+  // The feedback survey has no default; Claude Code's background work question opens with none (its marked choice
+  // may stop running work).
+  if (match.kind === "agySurvey" || match.kind === "claudeBackgroundWork") return -1;
+  const marked = match.options.findIndex((option) => option.isReturnDefault);
+  if (match.kind === "agyAsk") {
+    // Generic Antigravity CLI card by shape: only the CLI's marked choice, and never a wider grant.
+    if (agyAskKind(match) === null) {
+      return marked >= 0 && !match.options[marked]!.isSessionWide ? marked : -1;
+    }
+    // Known permission cards (command, create, edit): shift off a wider grant to the first non-wide choice.
+    if (marked >= 0 && match.options[marked]!.isSessionWide) {
+      return match.options.findIndex((option) => !option.isSessionWide);
+    }
+  }
+  return marked < 0 ? 0 : marked;
+}
+
 export function cardContent(match: PromptMatch, agentKind: string | null | undefined): CardContent {
   const agent = agentName(agentKind);
   const body = match.fingerprint.body;
@@ -158,6 +209,10 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
   let progress: string | null = null;
   let flow: string | null = null;
   let explanation: string | null = null;
+  let title: string | null = null;
+  let allBodyRows: readonly string[] = [];
+  let showTerminal = false;
+  let bodyUnderQuestion = false;
   const agyAsk = agyAskKind(match);
   if (match.kind === "agyTrust") {
     // The folder, and "No, exit" said to quit agy (its detail).
@@ -177,6 +232,7 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
       target = null;
       commandRows = match.run.rows;
     }
+    explanation = agyCommandReason(body);
     ownAnswer = agyCommandLine;
   } else if (agyAsk !== null) {
     // The body: the title, the path with its counts, the diff rows (agy's hint over the edit question, its reason
@@ -192,6 +248,18 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
     agyMore = file?.more ?? 0;
     explanation = file?.reason ?? null;
     ownAnswer = agyFileLine;
+  } else if (match.kind === "agyAsk") {
+    // Any other Antigravity CLI question read by shape: its own title, plain fixed-width body rows, question and choices.
+    kind = "asks";
+    header = `${agent} asks`;
+    target = null;
+    const rawTitle = (body[0] ?? "").trim();
+    title = rawTitle === "" ? null : rawTitle;
+    allBodyRows = body
+      .slice(1)
+      .filter((row) => row.trim() !== "")
+      .map((row) => row.replace(/\s+$/u, ""));
+    showTerminal = true;
   } else if (match.kind === "claudeAsk") {
     // Claude's question dialog: the question in its words, its choices with their descriptions.
     kind = "asks";
@@ -203,6 +271,14 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
     header = `${agent} asks`;
     target = null;
     explanation = match.explanation ?? null;
+  } else if (match.kind === "claudeBackgroundWork") {
+    // Claude's background work question on exit: its title, the row under it, the task rows under that, its choices.
+    kind = "asks";
+    header = `${agent} asks`;
+    target = null;
+    explanation = match.explanation ?? null;
+    allBodyRows = match.tasks ?? [];
+    bodyUnderQuestion = true;
   } else if (match.kind === "codexQuestion") {
     // Codex's own question: where it stands, where the answer goes, and None of the above in the Terminal.
     kind = "asks";
@@ -262,11 +338,7 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
     target = editTarget(body, match.question);
   }
   const shown = agyLines ?? (kind === "edit" ? parsed : []);
-  let returnIndex = match.options.findIndex((option) => option.isReturnDefault);
-  // agy's permission cards: a grant that lasts (the command's "always allow", options 2 and 3; a file's "always allow
-  // non-workspace access") is never the card's first selection, wherever the terminal's marker sits; it is picked
-  // only by a click, its digit or moving to it in the card.
-  if (agyAsk !== null && match.options[returnIndex]?.isSessionWide === true) returnIndex = match.options.findIndex((option) => !option.isSessionWide);
+  const returnIndex = firstCardSelection(match);
   return {
     kind,
     header,
@@ -280,12 +352,18 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
     moreLines: Math.max(0, shown.length - keptLines) + agyMore,
     question: match.question,
     options: match.options,
-    returnIndex: match.kind === "agySurvey" ? -1 : returnIndex < 0 ? 0 : returnIndex,
+    returnIndex,
     tellOption: match.options.find((option) => option.opensComposer) ?? null,
     ownAnswer,
     progress,
     flow,
     explanation,
+    title,
+    bodyRows: allBodyRows.slice(0, keptLines),
+    allBodyRows,
+    bodyMore: Math.max(0, allBodyRows.length - keptLines),
+    showTerminal,
+    bodyUnderQuestion,
   };
 }
 
@@ -368,20 +446,32 @@ export interface CardKey {
 
 const none: CardKeyAction = { type: "none" };
 
-/** The card's keys while no text field has focus: ↑ ↓ move, Return picks, 1–9 pick directly. A card with no selection (selection < 0) answers nothing from keys. */
-export function cardKeyAction(event: CardKey, options: readonly PromptOption[], selection: number): CardKeyAction {
-  if (event.textFocused || event.composing === true || options.length === 0 || selection < 0) return none;
+/**
+ * The card's keys while no text field has focus: ↑ ↓ move, Return picks, 1-9 pick directly.
+ * With `allowUnselected: false` (default, e.g. feedback survey), `selection < 0` answers nothing from keys.
+ * With `allowUnselected: true` (generic shape card with no initial selection), Return does nothing while
+ * `selection < 0`, while ↑ ↓ move into the choices and 1-9 pick directly.
+ */
+export function cardKeyAction(event: CardKey, options: readonly PromptOption[], selection: number, allowUnselected = false): CardKeyAction {
+  if (event.textFocused || event.composing === true || options.length === 0) return none;
+  if (selection < 0 && !allowUnselected) return none;
   if (event.shift === true || event.ctrl === true || event.alt === true || event.meta === true) return none;
-  const current = Math.min(Math.max(selection, 0), options.length - 1);
-  switch (event.key) {
-    case "ArrowUp":
-      return { type: "select", index: Math.max(0, current - 1) };
-    case "ArrowDown":
-      return { type: "select", index: Math.min(options.length - 1, current + 1) };
-    case "Enter":
-      return { type: "pick", index: current };
-    default:
-      break;
+  if (selection < 0) {
+    if (event.key === "ArrowDown") return { type: "select", index: 0 };
+    if (event.key === "ArrowUp") return { type: "select", index: options.length - 1 };
+    if (event.key === "Enter") return none;
+  } else {
+    const current = Math.min(selection, options.length - 1);
+    switch (event.key) {
+      case "ArrowUp":
+        return { type: "select", index: Math.max(0, current - 1) };
+      case "ArrowDown":
+        return { type: "select", index: Math.min(options.length - 1, current + 1) };
+      case "Enter":
+        return { type: "pick", index: current };
+      default:
+        break;
+    }
   }
   if (!/^[1-9]$/.test(event.key)) return none;
   const index = options.findIndex((option) => option.key === event.key);

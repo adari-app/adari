@@ -1,0 +1,119 @@
+{
+ "source": "Invented rows shaped as the Antigravity CLI pane's rows after /clear from Chat's box (the evidence file, about 200 cells wide; no real value), and screens that are not that",
+ "screens": [
+  {
+   "name": "evidence-200",
+   "cleared": true,
+   "why": "the evidence file's rows: the banner, one blank row, the empty box between its two rules, the footer",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "evidence-119",
+   "cleared": true,
+   "why": "the same at 119 cells",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                             auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "blank-rows-above",
+   "cleared": true,
+   "why": "blank rows above the banner and two under it",
+   "text": "\n\n      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "mode-hint-in-box",
+   "cleared": true,
+   "why": "the empty box showing its mode hint (agyBoxEmpty's empty box)",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "reply-under-banner",
+   "cleared": false,
+   "why": "the conversation from before still under the banner: a message and its reply",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────\n> say hi in three words\n\n  Hello there, friend!\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "clear-echo-under-banner",
+   "cleared": false,
+   "why": "a row with words between the banner and the box (the command echoed)",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n> /clear\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "notice-under-banner",
+   "cleared": false,
+   "why": "a notice between the banner and the box",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n\n ┃ Introducing Sample Model 10\n ┃ esc to dismiss\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "shell-prompt-above",
+   "cleared": false,
+   "why": "a shell prompt above the banner (a fresh start, not a clear)",
+   "text": "demo % agy\n\n      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "turn-running",
+   "cleared": false,
+   "why": "a turn running: a working row and esc to cancel in the footer",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n⡿  Generating...\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\nesc to cancel                                                                                                                                                                auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "turn-running-no-row",
+   "cleared": false,
+   "why": "esc to cancel in the footer with nothing above the box",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\nesc to cancel                                                                                                                                                                auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "question",
+   "cleared": false,
+   "why": "a question in place of the box",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\nRun this command?\n\n  ls -la\n\n> 1. Yes\n  2. No\n\n  ↑/↓ Navigate · enter Confirm\nesc to cancel                                                                                                                                                                auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "picker",
+   "cleared": false,
+   "why": "the slash list open under the box",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n> /\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n> /clear    Clear the conversation\n  /compact  Compact the conversation\n\n  ↑/↓ Navigate · enter Select · tab Complete\nesc to cancel                                                                                                                                                                auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "view-open",
+   "cleared": false,
+   "why": "a view open under the box",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n└ Context Usage\nSample row\n  ↑/↓ Scroll · esc Close\n                                                                                                                                                                             auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "draft-in-box",
+   "cleared": false,
+   "why": "words typed in the box",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n> hello\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n                                                                                                                                                                             auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "no-banner",
+   "cleared": false,
+   "why": "the box alone, no banner (the banner scrolled away)",
+   "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "banner-cut",
+   "cleared": false,
+   "why": "the banner without its title row",
+   "text": "     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "footer-cut",
+   "cleared": false,
+   "why": "the footer missing under the lower rule",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n"
+  },
+  {
+   "name": "rules-unequal",
+   "cleared": false,
+   "why": "the box's two rules of different widths",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀       someone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                                                              auto · Sample Model 9 · low\n"
+  },
+  {
+   "name": "tab-before-banner-words",
+   "cleared": false,
+   "why": "a banner row whose words follow its logo after spaces and a tab: not the banner's shape",
+   "text": "      ▄▀▀▄        Antigravity CLI 9.9.9\n     ▀▀▀▀▀▀  \tsomeone@example.test (Sample Plan)\n    ▀▀▀▀▀▀▀▀      Sample Model 9 (Low)\n   ▄▀▀    ▀▀▄     /srv/sample-work\n  ▄▀▀      ▀▀▄\n\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                             auto · Sample Model 9 · low\n"
+  }
+ ]
+}

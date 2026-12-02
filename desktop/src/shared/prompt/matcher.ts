@@ -58,6 +58,13 @@
 //   folder trust question draws it too and stays unmatched). Its keys are the
 //   footer's: Return for the marked choice, Esc for "No, go back"; "Yes" while
 //   the mark is on "No" is answered in the Terminal. Then reads (answerer.ts).
+// - On a Claude pane only, Claude Code's question when it is told to exit
+//   while background work runs (`claudeBackgroundWork`): "Background work is
+//   running", "The following will stop when you exit:", the task rows, two to
+//   four numbered choices (one marked `❯`, their words as drawn) and the same
+//   footer, whole at the bottom. Its keys are the footer's: Return for the
+//   marked choice, Esc for an unmarked "Stay"; any other choice is answered in
+//   the Terminal. Then reads (answerer.ts).
 // - Claude Code draws a command (or a diff)
 //   taller than the 40 lines read whole, so its section header ("Bash
 //   command") lands above the read. On a Claude pane a full read that ends in
@@ -94,7 +101,7 @@
 // row a supported agent draws).
 
 import { effortPattern, modelIdPatterns } from "../model-catalog";
-import { cells, edgeFromColumns, fitsColumns, partText, rowWords, sameLetters, sameRows, widest, type WrapFrame, type WrapSection } from "./words";
+import { cells, edgeFromColumns, fitsColumns, isCountdownSection, partText, rowsWithoutCountdown, rowWords, sameLetters, sameRows, widest, type WrapFrame, type WrapSection } from "./words";
 
 export { cells };
 
@@ -116,7 +123,8 @@ export interface PromptOption {
   /**
    * A choice of Codex's update question whose key the app does not know for certain (neither the
    * marked one, Return, nor Skip, Esc): its button shows the Terminal, and nothing is ever sent for it (`keys` empty).
-   * And "Yes, switch to <name>" of Claude Code's "Switch model?" confirmation while the mark is on "No, go back".
+   * And "Yes, switch to <name>" of Claude Code's "Switch model?" confirmation while the mark is on "No, go back"; and
+   * every choice of its "Background work is running" question but the marked one and an unmarked "Stay".
    */
   readonly inTerminal?: boolean;
 }
@@ -126,6 +134,8 @@ export interface PromptOption {
  * `codexForm` is Codex 0.166.0's tool-call question (its digit alone).
  * `claudeAsk` is Claude Code 2.1.325's question dialog, one question, one choice (its digit alone).
  * `claudeSwitchModel` is Claude Code's "Switch model?" confirmation (Return for the marked choice, Esc for "No, go back").
+ * `claudeBackgroundWork` is Claude Code's "Background work is running" question on exit (Return for the marked choice,
+ * Esc for an unmarked "Stay", every other choice in the Terminal).
  * `agyAsk` is Antigravity CLI 1.5.13's permission question (its digit alone); `agyTrust` its folder trust
  * question (Return for the marked choice, the arrow then Return for the other).
  * `codexQuestion` is Codex 0.171.0's own question in Plan mode (its request_user_input tool; its digit alone, then
@@ -141,6 +151,7 @@ export type PromptKind =
   | "codexPlan"
   | "claudeAsk"
   | "claudeSwitchModel"
+  | "claudeBackgroundWork"
   | "agyAsk"
   | "agyTrust"
   | "agySurvey";
@@ -185,6 +196,12 @@ export interface FingerprintWords {
    * compared by these. Absent where the question is told.
    */
   readonly questionRows?: readonly string[];
+  /**
+   * Claude Code's countdown notice (words.ts `isCountdownSection`), where its approval frame's body ends with one: how
+   * many of the body's last rows with more than blanks it takes. The body's text leaves it out, and so does the
+   * comparison of the body's rows; a reading with the notice and one without are another question. Absent without one.
+   */
+  readonly countdown?: number;
 }
 
 export const fingerprintRules = 2;
@@ -207,6 +224,11 @@ export interface PromptMatch {
    * wrapped rows joined); absent elsewhere. The card's words only (the fingerprint keeps the rows and the same words).
    */
   readonly explanation?: string;
+  /**
+   * The task rows under Claude Code's "Background work is running" question, the frame's padding off, as drawn (a
+   * row Claude cut at the pane's edge ends in its "…"), blank rows left out; absent elsewhere. The card's words only.
+   */
+  readonly tasks?: readonly string[];
 }
 
 /** Where Codex's own question stands: question `index` of `total`, `unanswered` of them not answered yet. */
@@ -271,19 +293,25 @@ export function sameFingerprint(a: PromptFingerprint, b: PromptFingerprint): boo
  * the body, the options; null when they are the same question. Each part: when both readings hold its text
  * (`words`), the texts equal UTF-16 unit for unit and the rows' characters other than blanks the same (`sameLetters`);
  * otherwise the same rows (words.ts `sameRows`: each row's end blanks off, rows of nothing but blanks left out; the
- * question, read as its rows joined, without the blanks at its ends).
+ * question, read as its rows joined, without the blanks at its ends). Claude Code's countdown notice (`countdown`) is
+ * in both bodies or in neither, and its rows are left out of both: its time is never compared.
  */
 export function fingerprintDifference(a: PromptFingerprint, b: PromptFingerprint): FingerprintPart | null {
   if (a.paneID !== b.paneID) return "pane";
   if (a.rules !== b.rules) return "question";
-  const same = (part: keyof FingerprintWords, rows: (fingerprint: PromptFingerprint) => readonly string[]): boolean => {
-    const left = a.words?.[part] ?? null;
-    const right = b.words?.[part] ?? null;
-    return left !== null && right !== null ? left === right && sameLetters(rows(a), rows(b)) : sameRows(rows(a), rows(b));
+  const same = (part: "question" | "body" | "options", left: readonly string[], right: readonly string[]): boolean => {
+    const leftText = a.words?.[part] ?? null;
+    const rightText = b.words?.[part] ?? null;
+    return leftText !== null && rightText !== null ? leftText === rightText && sameLetters(left, right) : sameRows(left, right);
   };
-  if (!same("question", (fingerprint) => fingerprint.words?.questionRows ?? [rowWords(fingerprint.question)])) return "question";
-  if (!same("body", (fingerprint) => fingerprint.body)) return "body";
-  if (!same("options", (fingerprint) => fingerprint.options)) return "options";
+  const questionRows = (fingerprint: PromptFingerprint): readonly string[] => fingerprint.words?.questionRows ?? [rowWords(fingerprint.question)];
+  if (!same("question", questionRows(a), questionRows(b))) return "question";
+  // Claude Code's countdown notice: in both readings or in neither, its rows (its time with them) left out of the body's.
+  const bodyA = rowsWithoutCountdown(a.body, a.words?.countdown);
+  const bodyB = rowsWithoutCountdown(b.body, b.words?.countdown);
+  if (bodyA === null || bodyB === null || (a.words?.countdown === undefined) !== (b.words?.countdown === undefined)) return "body";
+  if (!same("body", bodyA, bodyB)) return "body";
+  if (!same("options", a.options, b.options)) return "options";
   return null;
 }
 
@@ -412,6 +440,12 @@ export function matchPrompt(text: string, paneID: string, agentKind: string | nu
   if (kind === undefined || kind === "claude") {
     const ask = claudeAsk(text, paneID) ?? claudeSwitchModel(text, paneID);
     if (ask !== null) return { type: "matched", match: ask };
+  }
+  // Claude Code's "Background work is running" question on exit: on a Claude pane only (its first choice may stop
+  // running work, so a pane whose agent is not known never reads it).
+  if (kind === "claude") {
+    const work = claudeBackgroundWork(text, paneID);
+    if (work !== null) return { type: "matched", match: work };
   }
   const raw = readRows(text);
   const drawn = raw.map(withoutEscapes);
@@ -1023,7 +1057,8 @@ function claudeDiffSections(rows: readonly string[]): WrapSection[] | null {
  * `─` row over the header), its text's edge a cell short of it; its rows wrap as Ink wraps them; its text sections
  * are one cell in. Each part: the
  * question's rows; the header, then the rows between the dashed rules as the description (or, in an Edit or Create
- * frame, the file's name) and the command (or the diff, a section a line); each option. Null without the top rule.
+ * frame, the file's name) and the command (or the diff, a section a line); each option. Claude Code's countdown notice
+ * at the body's end is left out of the body's text and counted (`FingerprintWords.countdown`). Null without the top rule.
  */
 function claudeMenuWords(screen: Screen, top: number, questionStart: number, questionEnd: number, run: readonly RunEntry[]): FingerprintWords | null {
   if (top < 1) return null;
@@ -1036,7 +1071,27 @@ function claudeMenuWords(screen: Screen, top: number, questionStart: number, que
     if (isRule(screen.lines[index]!)) segments.push([]);
     else segments.at(-1)!.push(dropTrailingBlanks(screen.drawn[index]!));
   }
-  const body: WrapSection[] = [{ rows: [dropTrailingBlanks(screen.drawn[top]!)], next: 1, lines: false }];
+  const header = dropTrailingBlanks(screen.drawn[top]!);
+  const question: WrapSection = { rows: screen.drawn.slice(questionStart, questionEnd + 1).map(dropTrailingBlanks), next: 1, lines: false };
+  // Ink draws the text one cell in, and its right edge is one cell short of the rule (narrow39: a 37-cell row wrapped
+  // with its blank kept and a 33-cell row could not take a 6-cell word, so the edge is 38 of 39), or the rule's own
+  // where a text row reaches it; a cell short of that where no row says otherwise. The options reach the rule
+  // (narrow54: an option row of 54 cells under a 54-cell rule).
+  const textFrame = (rows: readonly string[]): WrapFrame => {
+    const reach = widest(rows) >= width ? width : width - 1;
+    return { style: "ink", low: Math.max(reach - 1, widest(rows)), high: reach };
+  };
+  const optionFrame: WrapFrame = { style: "ink", low: width, high: width };
+  // Claude Code's countdown notice, where the frame joins its rows into it (its sign one cell wide and two, the frame
+  // found with each): off the body's last section, its rows counted. Rows that only look like it stay where they are.
+  const notice = claudeCountdownRows(segments);
+  const others = notice === null ? [] : [header, ...segments.slice(0, -1).flat(), ...segments.at(-1)!.slice(0, notice.start), ...question.rows];
+  const countdown = notice !== null && isCountdownSection(notice.section, (rows) => textFrame([...others, ...rows])) ? notice : null;
+  // The frame for the question and the rest of the body: from every row; with the notice, from every row but the
+  // notice's (its widest row moves with the time, 10:00 to 9:59, and so would the edge the rest is joined at).
+  const text = textFrame(countdown === null ? [header, ...segments.flat(), ...question.rows] : others);
+  if (countdown !== null) segments[segments.length - 1] = segments.at(-1)!.slice(0, countdown.start);
+  const body: WrapSection[] = [{ rows: [header], next: 1, lines: false }];
   for (const [at, rows] of segments.entries()) {
     if (diff && at === 1) {
       const lines = claudeDiffSections(rows);
@@ -1048,16 +1103,34 @@ function claudeMenuWords(screen: Screen, top: number, questionStart: number, que
     }
   }
   const options = run.map((entry) => menuOptionSection(screen, entry));
-  const question: WrapSection = { rows: screen.drawn.slice(questionStart, questionEnd + 1).map(dropTrailingBlanks), next: 1, lines: false };
-  // Ink draws the text one cell in, and its right edge is one cell short of the rule (narrow39: a 37-cell row wrapped
-  // with its blank kept and a 33-cell row could not take a 6-cell word, so the edge is 38 of 39), or the rule's own
-  // where a text row reaches it; a cell short of that where no row says otherwise. The options reach the rule
-  // (narrow54: an option row of 54 cells under a 54-cell rule).
-  const textRows = [...body, question].flatMap((section) => section.rows);
-  const reach = widest(textRows) >= width ? width : width - 1;
-  const text: WrapFrame = { style: "ink", low: Math.max(reach - 1, widest(textRows)), high: reach };
-  const optionFrame: WrapFrame = { style: "ink", low: width, high: width };
-  return { ...questionWords([question], text), body: partText(body, text), options: options.some((section) => section === null) ? null : partText(options as WrapSection[], optionFrame) };
+  return {
+    ...questionWords([question], text),
+    body: partText(body, text),
+    options: options.some((section) => section === null) ? null : partText(options as WrapSection[], optionFrame),
+    ...(countdown === null ? {} : { countdown: countdown.section.rows.length }),
+  };
+}
+
+/**
+ * Where Claude Code's countdown notice may be in its frame's body (`segments`: the rows between the header and the
+ * question, split at the dashed rules): the last segment, after the command or the diff (the third or a later one),
+ * its last rows with more than blanks, from the last row that starts one cell in with the sign and a blank, with no
+ * blank row among them, and above them nothing, a blank row or a quote row (one cell in, `│`), which never continues
+ * into a row without its gutter. Whether they are the notice is the frame's to say (words.ts `isCountdownSection`).
+ */
+function claudeCountdownRows(segments: readonly (readonly string[])[]): { readonly start: number; readonly section: WrapSection } | null {
+  if (segments.length < 3) return null;
+  const rows = segments.at(-1)!;
+  // A blank is U+0020 only (words.ts), as the comparison counts the rows after the notice.
+  const blank = (row: string): boolean => rowWords(row) === "";
+  let end = rows.length;
+  while (end > 0 && blank(rows[end - 1]!)) end -= 1;
+  let start = end - 1;
+  while (start >= 0 && !blank(rows[start]!) && !rows[start]!.startsWith(" ⚠ ")) start -= 1;
+  if (start < 0 || blank(rows[start]!)) return null;
+  const above = start === 0 ? "" : rows[start - 1]!;
+  if (!blank(above) && !above.startsWith(" │ ")) return null;
+  return { start, section: { rows: rows.slice(start, end), next: 1, lines: false } };
 }
 
 /**
@@ -2727,6 +2800,231 @@ export function claudeSwitchModelTrace(text: string): boolean {
   return drawnRows(text).some((row) => claudeSwitchModelTraceRow.test(trimWhitespace(row)));
 }
 
+// MARK: - Claude Code's "Background work is running" question on exit
+
+/** Its title, in Claude's words: the card's question. */
+export const claudeBackgroundWorkTitle = "Background work is running";
+/** The row right under the title, in Claude's words: the card's line under the question. */
+export const claudeBackgroundWorkSentence = "The following will stop when you exit:";
+/** The one choice Esc answers while the mark is not on it (the footer's "Esc to cancel": the exit called off). */
+export const claudeBackgroundWorkStay = "Stay";
+/** Its choices: two at least, four at most. */
+export const claudeBackgroundWorkLeastChoices = 2;
+export const claudeBackgroundWorkMostChoices = 4;
+/** The rows its tasks may take, the blank rows between their groups counted. */
+export const claudeBackgroundWorkTaskRows = 24;
+/** A row drawn as a choice, at any padding: what the reader collects over the footer before it knows the frame's padding. */
+const claudeBackgroundWorkChoiceLike = /^ *(?:❯ )?[1-9]\. \S/u;
+/** A choice row, the frame's padding off: the mark's cell (`❯` or blank), a space, its number, `. `, the words. */
+const claudeBackgroundWorkChoice = /^([❯ ]) ([1-9])\. (\S.*)$/u;
+/**
+ * A task row, the frame's padding off: the task's kind in one word (letters first, then letters, digits, `-` or `_`,
+ * 24 code points at most), ` · `, then words, as recorded: `shell · Run the nightly import on the build machine`. One
+ * word and the separator, because the kind is a name Claude Code gives (shell, agent), never a sentence: a reply's
+ * text, a list's heading, a choice, a rule, a footer or another question's rows do not have this shape.
+ */
+const claudeBackgroundWorkTask = /^\p{L}[\p{L}\p{N}_-]{0,23} · \S/u;
+/**
+ * The footers this file reads a question card by, compared whole as their readers compare them (`collapse`,
+ * `normalisedLower`): none of them may lie inside the frame.
+ */
+const claudeBackgroundWorkFooters: ReadonlySet<string> = new Set([
+  ...promptFooters,
+  claudeSwitchModelFooter,
+  claudeAskFooter,
+  codexFormFooter,
+  codexUpdateFooter,
+  codexPlanFooter,
+]);
+/** A row drawn as a numbered choice at any padding, by any reader's mark or none: the mark, a number, `.` or `)`, words. */
+const claudeBackgroundWorkNumbered = /^(?:[❯›>▶➤▸] ?)?\d{1,2}[.)] \S/u;
+/** A conversation row's first character as Claude Code draws it: a reply or tool bullet, your message, a tool's output. */
+const claudeBackgroundWorkConversationMarks: ReadonlySet<string> = new Set(["⏺", "●", "•", "❯", ">", "⎿"]);
+
+/**
+ * A rule at this question's edge, trimmed: one character repeated over the whole row, `─` or `▔` (Claude Code 2.1.333
+ * draws the rule over the title with `▔`, recorded as text), never the two mixed.
+ */
+function claudeBackgroundWorkRule(words: string): boolean {
+  return /^(?:─+|▔+)$/u.test(words);
+}
+
+/**
+ * The row at `index`, right over the title: above the read (none), blank, or a rule (`claudeBackgroundWorkRule`). Its
+ * own check: the model switch confirmation keeps `blankOrRuleAbove`.
+ */
+function claudeBackgroundWorkOverTitle(rows: readonly string[], index: number): boolean {
+  if (index < 0) return true;
+  const row = trimWhitespace(rows[index]!);
+  return row === "" || claudeBackgroundWorkRule(row);
+}
+
+/**
+ * A row that is never inside this question's frame between the row under its title and its first choice, at any
+ * padding: a rule (`claudeBackgroundWorkRule`, of `─` or of `▔`); a footer of a question card (one of
+ * `claudeBackgroundWorkFooters`, or any row holding "esc to cancel" or "enter to confirm" in any case); a row drawn as
+ * a numbered choice; a reply, tool or message row; the title or the row under it again. One of them there means the
+ * rows over it belong to another frame.
+ */
+function claudeBackgroundWorkForeign(row: string): boolean {
+  const words = trimWhitespace(row);
+  if (words === "") return false;
+  const lower = normalisedLower(collapse(words));
+  return (
+    claudeBackgroundWorkRule(words) ||
+    claudeBackgroundWorkFooters.has(lower) ||
+    lower.includes("esc to cancel") ||
+    lower.includes("enter to confirm") ||
+    claudeBackgroundWorkNumbered.test(words) ||
+    claudeBackgroundWorkConversationMarks.has([...words][0]!) ||
+    words === claudeBackgroundWorkTitle ||
+    words === claudeBackgroundWorkSentence
+  );
+}
+
+/**
+ * Claude Code's question when it is told to exit while work it started still runs in the background, at the screen's
+ * end, recorded as text from a Claude Code 2.1.333 pane 57 cells wide with the read this app makes (the task's words
+ * invented; the rule is as wide as the pane, cut short here):
+ *
+ *     ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ (or: a rule of `─`, a blank row or nothing)
+ *       Background work is running
+ *       The following will stop when you exit:
+ *
+ *       shell · Run the nightly import on the build machine
+ *
+ *       ❯ 1. Exit and stop tasks
+ *         2. Move to background and exit
+ *         3. Stay
+ *
+ *       Enter to confirm · Esc to cancel
+ *
+ * The rule over the title is drawn with `▔` (upper one eighth block), not `─`; every row of the frame starts with two
+ * spaces; one blank row follows the footer. Right after the conversation was cleared it asks with two choices only,
+ * `Exit and stop tasks` and `Stay`. A rule of `─` over the title, other paddings, other widths and more task rows are
+ * drawn by hand, not recorded.
+ *
+ * Read from the bottom: the footer (compared whole, the model switch confirmation's own) the last row with words (or
+ * over a named session's rows: `footerOverNameRule`); over it none or one blank row; the choices, one right over the
+ * other, each on its one row, numbered from 1 with no gap, `claudeBackgroundWorkLeastChoices` to
+ * `claudeBackgroundWorkMostChoices` of them, exactly one marked `❯`, no two with the same words; none or one blank
+ * row; the task rows (one row or more, each a task row `claudeBackgroundWorkTask`, one blank row allowed between their
+ * groups, never two, at most `claudeBackgroundWorkTaskRows` rows); none or one blank row; `The following will stop
+ * when you exit:` and right over it the title `Background work is running`, with a rule (`claudeBackgroundWorkRule`: of
+ * `─` or of `▔`, never the two mixed), a blank row or the read's top right over it (`claudeBackgroundWorkOverTitle`).
+ * Between the row under the title and the first choice no row of another frame
+ * (`claudeBackgroundWorkForeign`: a rule, a footer, a numbered row, a reply, tool or message row, the title or the
+ * row under it again): the search for the row under the title stops there, so a title read in one dialog never
+ * takes the choices of another drawn under it (the folder trust question under an earlier exit frame). The
+ * title, the row under it, the task rows and the choices share one left padding of at most
+ * `claudeSwitchModelPadding` cells. The title and the row under it are compared whole; the choices' words and the
+ * task rows are taken as drawn (a later Claude Code may name its choices differently). Anything else (another title, a
+ * row between the title and the row under it, a choice wrapped, the frame higher up with Claude's input box under it,
+ * the folder trust question, the model switch confirmation, another list under the same footer): null. Read on a
+ * Claude pane only (`matchPrompt`).
+ *
+ * Its keys are only the ones its footer names, never a digit or an arrow: Return answers the marked choice; Esc
+ * answers the choice whose words are exactly `Stay` when the mark is not on it; every other choice is answered in the
+ * Terminal (`inTerminal`, no keys). The card opens with no choice selected (card.ts `firstCardSelection`): the marked
+ * choice may stop running work. The fingerprint keeps the rows as drawn, the mark too (where it sits picks what Return
+ * answers): the row under the title and the task rows (body), the choice rows; no `words` (the width is not known and
+ * Claude cuts a task row at the pane's edge), so the same question at another width, a task row cut elsewhere, is
+ * another question and answers nothing.
+ */
+export function claudeBackgroundWork(text: string, paneID: string): PromptMatch | null {
+  const rows = drawnRows(text);
+  let end = footerOverNameRule(readRows(text).map(withoutEscapes), rows, claudeSwitchModelFooter) ?? rows.length - 1;
+  while (end >= 0 && rows[end] === "") end -= 1;
+  if (end < 0 || normalisedLower(collapse(rows[end]!)) !== claudeSwitchModelFooter) return null;
+  // Over the footer: none or one blank row, then the choices, one right over the other.
+  let last = end - 1;
+  if (last >= 0 && rows[last] === "") last -= 1;
+  let first = last + 1;
+  while (first > 0 && claudeBackgroundWorkChoiceLike.test(rows[first - 1]!)) first -= 1;
+  const count = last - first + 1;
+  if (count < claudeBackgroundWorkLeastChoices || count > claudeBackgroundWorkMostChoices) return null;
+  // Over them: none or one blank row, the task rows, maybe a blank row, and the row under the title.
+  let bottom = first - 1;
+  if (bottom >= 0 && rows[bottom] === "") bottom -= 1;
+  // Up to the row under the title, never past a row of another frame (`claudeBackgroundWorkForeign`).
+  let sentence = -1;
+  for (let index = bottom; index >= Math.max(0, bottom - claudeBackgroundWorkTaskRows - 1); index -= 1) {
+    if (trimWhitespace(rows[index]!) === claudeBackgroundWorkSentence) {
+      sentence = index;
+      break;
+    }
+    if (claudeBackgroundWorkForeign(rows[index]!)) return null;
+  }
+  const title = sentence - 1;
+  if (title < 0) return null;
+  const padding = leadingSpaces(rows[title]!);
+  if (padding > claudeSwitchModelPadding) return null;
+  const pad = " ".repeat(padding);
+  const unpadded = (index: number): string | null => (rows[index]!.startsWith(pad) ? rows[index]!.slice(padding) : null);
+  if (unpadded(title) !== claudeBackgroundWorkTitle || unpadded(sentence) !== claudeBackgroundWorkSentence) return null;
+  if (!claudeBackgroundWorkOverTitle(rows, title - 1)) return null;
+  // The tasks: task rows (`claudeBackgroundWorkTask`), one blank row allowed between their groups (never two, never
+  // at either end).
+  let top = sentence + 1;
+  if (rows[top] === "") top += 1;
+  if (top > bottom || bottom - top + 1 > claudeBackgroundWorkTaskRows) return null;
+  const tasks: string[] = [];
+  for (let index = top; index <= bottom; index += 1) {
+    if (rows[index] === "") {
+      if (index === top || index === bottom || rows[index - 1] === "") return null;
+      continue;
+    }
+    const row = unpadded(index);
+    if (row === null || !claudeBackgroundWorkTask.test(row)) return null;
+    tasks.push(row);
+  }
+  // The choices: numbered from 1 with no gap, exactly one marked, no two alike.
+  const labels: string[] = [];
+  const marked: boolean[] = [];
+  for (let index = first; index <= last; index += 1) {
+    const row = unpadded(index);
+    const choice = row === null ? null : claudeBackgroundWorkChoice.exec(row);
+    if (choice === null || choice[2] !== String(index - first + 1)) return null;
+    marked.push(choice[1] === "❯");
+    labels.push(choice[3]!);
+  }
+  if (marked.filter(Boolean).length !== 1 || new Set(labels).size !== labels.length) return null;
+  const base = { isSessionWide: false, opensComposer: false };
+  const options: PromptOption[] = labels.map((label, index) => {
+    const key = String(index + 1);
+    if (marked[index]) return { ...base, key, label, isReturnDefault: true, keys: ["Enter"] };
+    if (label === claudeBackgroundWorkStay) return { ...base, key, label, isReturnDefault: false, keys: ["Escape"] };
+    return { ...base, key, label, isReturnDefault: false, keys: [], inTerminal: true, detail: answeredInTerminalDetail };
+  });
+  return {
+    kind: "claudeBackgroundWork",
+    question: claudeBackgroundWorkTitle,
+    options,
+    context: null,
+    fingerprint: {
+      rules: fingerprintRules,
+      paneID,
+      question: claudeBackgroundWorkTitle,
+      body: rows.slice(sentence, bottom + 1).filter((row) => row !== ""),
+      options: rows.slice(first, last + 1),
+    },
+    explanation: claudeBackgroundWorkSentence,
+    tasks,
+  };
+}
+
+/**
+ * Some part of Claude Code's background work question is on screen, whole or not: its title or the row under it (not
+ * its footer alone, nor its choices, whose words may change). After the key a read showing one is not proof the
+ * answer took: only a screen without either is.
+ */
+export function claudeBackgroundWorkTrace(text: string): boolean {
+  return drawnRows(text).some((row) => {
+    const words = trimWhitespace(row);
+    return words === claudeBackgroundWorkTitle || words === claudeBackgroundWorkSentence;
+  });
+}
+
 // MARK: - the agent's text field
 
 /** The empty text field each supported agent kind draws at the bottom of its pane when it takes prose. */
@@ -2918,8 +3216,14 @@ const agyModeWords = /^[\w.()/+-]+(?: [\w.()/+-]+)*(?: · [\w.()/+-]+(?: [\w.()/
 const agyTrustChoice = /^([> ]) (\S.*)$/u;
 /** A numbered choice row of a permission question: the marker's cell, a space, the digit, `. `, the words. */
 const agyAskChoice = /^([> ]) ([1-9])\. (\S.*)$/u;
+/** Any numbered choice-like row (including 0, 01, or 10+), so a choice outside 1..9 is never read as a wrapped row. */
+const agyAskNumberedRow = /^[> ] ?\d+\. \S/u;
 /** A wrapped choice's next row: indented two to five cells, then words (assumed from Ink's wrapping; not seen live). */
 const agyAskWrapped = /^ {2,5}(\S.*)$/u;
+/** The hint prefix shared by Antigravity CLI's question footers, lowercased. */
+const agyNavigatePrefix = "↑/↓ navigate";
+/** Hint words that belong to open views and selection lists rather than answerable questions. */
+const agyNonQuestionHint = /\b(?:esc close|enter select)\b/u;
 /** The rule under a permission question's title. */
 const agyRule = /^─{4,}$/u;
 /** The subject of a file question: the path, two spaces, "+N" and maybe " -N". */
@@ -3156,26 +3460,134 @@ interface AgyChoice {
   readonly drawn: readonly string[];
 }
 
-/** The bottom of a permission question: which question, which of its forms, its choices and its question's row. */
+/** The bottom of an Antigravity CLI question: its known table entry and form when matched, its choices, its question's row, and its cancel/footer anchors. */
 interface AgyAskBottom {
-  readonly ask: AgyAskWords;
-  readonly form: readonly AgyAskChoiceWords[];
+  readonly ask: AgyAskWords | null;
+  readonly form: readonly AgyAskChoiceWords[] | null;
   readonly choices: readonly AgyChoice[];
   readonly questionRow: number;
   readonly question: string;
+  readonly footerRow: number;
+  readonly cancelRow: number;
+  readonly cancelTail: string | null;
+}
+
+/** Whether a normalized, lowercased hint row is valid for a generic Antigravity CLI question. */
+function isAgyAskFooter(footer: string): boolean {
+  const startsNavigate = footer === agyNavigatePrefix || footer.startsWith(`${agyNavigatePrefix} `) || footer.startsWith(`${agyNavigatePrefix}·`);
+  return startsNavigate && !agyNonQuestionHint.test(footer);
+}
+
+/** Case-folded phrases that mark a generic Antigravity CLI choice as granting more than this one question. */
+const agyWidePhrases = [
+  "always",
+  "for the rest of",
+  "this session",
+  "this conversation",
+  "all future",
+  "don't ask again",
+  "do not ask again",
+  "remember",
+  "persist",
+] as const;
+
+/** Whether a choice's words describe a grant wider than this one question. */
+export function isAgyWideChoice(label: string): boolean {
+  const lower = normalisedLower(collapse(trimWhitespace(label))).replaceAll("’", "'");
+  if (lower.startsWith("yes, and always") || lower.includes("always allow")) return true;
+  return agyWidePhrases.some((phrase) => lower.includes(phrase));
 }
 
 /**
- * The bottom of one of agy's permission questions at the screen's end, read whole: "esc to cancel" the last row with
- * words (the model line at its right maybe), a known footer right above it, then (blank rows allowed) the numbered
- * choices from 1 in that question's words, exactly one marked `>`, and the question right above them. Null for
- * anything else. Nothing above the question is read here.
+ * A known command question's reason row from its fingerprint body (`[title, ...bodyRows]`):
+ * one `Reason: ...` row directly above `Requesting permission for:`, trimmed; null without one.
+ */
+export function agyCommandReason(body: readonly string[]): string | null {
+  const words = body.map(trimWhitespace).filter((row) => row !== "");
+  if (words.length >= 3 && agyReasonRow.test(words[1]!) && words[2] === "Requesting permission for:") {
+    return words[1]!;
+  }
+  return null;
+}
+
+type AgyFrameRule =
+  | { readonly kind: "found"; readonly rule: number; readonly title: number }
+  | { readonly kind: "cut" }
+  | { readonly kind: "invalid" };
+
+/** Widest cell length among `rows[start ..< endExclusive]` after stripping trailing blanks. */
+function maxRowCells(rows: readonly string[], start: number, endExclusive: number): number {
+  let widestRow = 0;
+  for (let i = start; i < endExclusive; i += 1) {
+    widestRow = Math.max(widestRow, cells(dropTrailingBlanks(rows[i]!)));
+  }
+  return widestRow;
+}
+
+/** Whether row `r - 1` can be the frame's title over the full-width rule at `r`. */
+function isAgyTitleOverRule(rows: readonly string[], r: number): boolean {
+  const title = r - 1;
+  if (title < 0) return false;
+  if (title > 0 && trimWhitespace(rows[title - 1]!) !== "") return false;
+  const titleText = trimWhitespace(rows[title]!);
+  return titleText !== "" && !agyRule.test(titleText) && rows[title] !== ">" && !rows[title]!.startsWith("> ");
+}
+
+/**
+ * Locates the frame's full-width rule above `bottom.questionRow`, shared by `agyAsk` and `agyAskCut`.
+ * - When the cancel row carries mode words at its right, screen width is the cancel row's width (with a narrow-pane
+ *   fallback when the 2-space minimum gap overflows a narrower rule and no rule reaches cancelWidth).
+ * - Without mode words, a frame rule must be at least as wide as every row under it down to the cancel row.
+ * - Narrower rules between the frame's rule and the question stay body rows.
+ * - Two or more full-width rules with valid title rows over them are ambiguous (`invalid`, no buttons).
+ */
+function agyFrameRule(rows: readonly string[], bottom: AgyAskBottom): AgyFrameRule {
+  const allRules: number[] = [];
+  for (let i = 0; i < bottom.questionRow; i += 1) {
+    if (agyRule.test(trimWhitespace(rows[i]!))) allRules.push(i);
+  }
+  const ruleWidth = (i: number): number => cells(trimWhitespace(rows[i]!));
+  let qualifying: number[];
+  if (bottom.cancelTail !== null) {
+    const cancelText = trimWhitespace(rows[bottom.cancelRow]!);
+    const cancelWidth = cells(cancelText);
+    const afterHead = cancelText.slice("esc to cancel".length);
+    const gap = afterHead.length - afterHead.replace(/^ +/u, "").length;
+    if (gap >= 3 || allRules.some((i) => ruleWidth(i) >= cancelWidth)) {
+      qualifying = allRules.filter((i) => ruleWidth(i) >= cancelWidth);
+    } else {
+      const minWidth = maxRowCells(rows, bottom.questionRow, bottom.footerRow);
+      const widestRule = allRules.reduce((most, i) => Math.max(most, ruleWidth(i)), 0);
+      qualifying = widestRule >= minWidth ? allRules.filter((i) => ruleWidth(i) === widestRule) : [];
+    }
+  } else {
+    qualifying = allRules.filter((i) => maxRowCells(rows, i + 1, bottom.cancelRow + 1) <= ruleWidth(i));
+  }
+  const fullWidth = qualifying.reduce((most, i) => Math.max(most, ruleWidth(i)), 0);
+  const fullRules = qualifying.filter((i) => ruleWidth(i) === fullWidth);
+  const titled = fullRules.filter((r) => isAgyTitleOverRule(rows, r));
+  if (titled.length >= 2) return { kind: "invalid" };
+  if (titled.length === 1) {
+    const rule = titled[0]!;
+    if (rule !== fullRules[fullRules.length - 1]) return { kind: "invalid" };
+    return { kind: "found", rule, title: rule - 1 };
+  }
+  return fullRules.every((r) => r === 0) ? { kind: "cut" } : { kind: "invalid" };
+}
+
+/**
+ * The bottom of an Antigravity CLI question at the screen's end, read whole: "esc to cancel" the last row with
+ * words (the model line at its right maybe), a hint row right above it starting with "↑/↓ Navigate" (not an open
+ * view's "esc Close" or a list's "enter Select"), then (blank rows allowed) two to nine numbered choices counted
+ * from 1 with exactly one marked `>`, at most three wrapped rows under a choice, and a non-blank question row right
+ * above choice 1. Known permission questions also record their table entry and form; anything else is null.
  */
 function agyAskBottom(rows: readonly string[], raw: readonly string[]): AgyAskBottom | null {
   const cancel = lastWords(rows, rows.length - 1);
   if (cancel < 0 || !agyCancelRow.test(trimWhitespace(rows[cancel]!))) return null;
   const tail = agyCancelRow.exec(trimWhitespace(rows[cancel]!))![1];
   if (tail !== undefined && !agyModeWords.test(tail)) return null;
+  const cancelTail = tail ?? null;
   const footerRow = cancel - 1;
   if (footerRow < 0) return null;
   const footer = normalisedLower(collapse(trimWhitespace(rows[footerRow]!)));
@@ -3196,6 +3608,8 @@ function agyAskBottom(rows: readonly string[], raw: readonly string[]): AgyAskBo
       wrappedRaw = [];
       continue;
     }
+    // A numbered row outside 1..9 (such as 0 or 10+) is never a wrapped continuation row.
+    if (agyAskNumberedRow.test(row)) return null;
     // At most three wrapped rows under a choice.
     if (agyAskWrapped.test(row) && wrapped.length < 3) {
       wrapped.unshift(row);
@@ -3204,49 +3618,28 @@ function agyAskBottom(rows: readonly string[], raw: readonly string[]): AgyAskBo
     }
     break;
   }
-  if (wrapped.length > 0 || choices.length === 0) return null;
+  if (wrapped.length > 0 || choices.length < 2 || choices.length > 9) return null;
   if (choices.some((choice, at) => choice.number !== at + 1)) return null;
   if (choices.filter((choice) => choice.marked).length !== 1) return null;
   const questionRow = index;
   if (questionRow < 0) return null;
   const question = trimWhitespace(rows[questionRow]!);
-  const ask = agyAsks.find((candidate) => candidate.question === question && candidate.footer === footer);
-  // Exactly one of its forms, choice for choice: another set or order is not this question.
-  const form = ask?.forms.find((candidate) => candidate.length === choices.length && candidate.every((words, at) => words.words.test(choices[at]!.label)));
-  if (ask === undefined || form === undefined) return null;
-  return { ask, form, choices, questionRow, question };
+  if (question === "" || agyRule.test(question)) return null;
+  const ask = agyAsks.find((candidate) => candidate.question === question && candidate.footer === footer) ?? null;
+  // Exactly one of its forms, choice for choice: another set or order is not a known permission question.
+  const form = ask?.forms.find((candidate) => candidate.length === choices.length && candidate.every((words, at) => words.words.test(choices[at]!.label))) ?? null;
+  if (ask === null || form === null) {
+    if (!isAgyAskFooter(footer)) return null;
+    return { ask: null, form: null, choices, questionRow, question, footerRow, cancelRow: cancel, cancelTail };
+  }
+  return { ask, form, choices, questionRow, question, footerRow, cancelRow: cancel, cancelTail };
 }
 
 /**
- * Antigravity CLI's permission questions at the screen's end (agy 1.5.13, asked before a command, a new file or an
- * edit), read whole at the bottom:
- *
- *     Command                            Create file                       Pending edit
- *     ────────────                       ────────────                      ────────────
- *
- *     Requesting permission for:         /path/ask.txt  +1                 /path/notes.txt  +1 -1
- *        date                              1  +  hello                       1  -  alpha
- *                                                                            1  +  ALPHA
- *     Run this command?                  Allow creation of this file?
- *     > 1. Yes, run command              > 1. Yes, allow creation            shift+tab to auto-approve file edits
- *       2. Yes, and always allow …         2. No, deny creation            Accept this file edit?
- *       3. Yes, and always allow … (Persist to settings.json)               > 1. Yes, accept this change
- *       4. No, cancel                                                         2. No, reject this change
- *
- *       ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command      (a file's: ↑/↓ Navigate · f full diff)
- *     esc to cancel                                        Gemini 4 Hydrogen · low
- *
- * The last row with words is "esc to cancel" (the model line at its right maybe); the footer right above it; then
- * (blank rows allowed) the numbered choices from 1, in agy's words for that question, exactly one marked `>`, a choice's
- * wrapped rows joined; the question right above them; the body above it up to the rule; the title over the rule, the
- * read's first row or under a blank one. The command's body opens with "Requesting permission for:" and holds the
- * command; a file's opens with its path and counts. Anything else (another word, a fifth choice, a missing footer, two
- * markers or none, the frame with more rows under it): null.
- *
- * A file question outside the workspace (seen on the create question, 2026-11-28; the edit question's assumed alike)
- * has three choices, "Yes, and always allow non-workspace access" in the middle, and "Reason: outside workspace" as
- * its body's last row; a file cut short says so on a row of its own, "… N more lines (f for full diff)" (agyFileRows).
- * Both rows stay in the fingerprint as read. The frame may be taller than the first read: needsTallRead.
+ * Antigravity CLI's questions at the screen's end: known permission questions (a command with optional single
+ * "Reason: ..." row directly above "Requesting permission for:", a new file, or an edit) match first with their
+ * rich card details; any other question sharing the bottom shape, a full-width rule and a title row over the rule
+ * (first row or under a blank row) matches with its own title, body, question and choices.
  *
  * A choice's answer is its digit alone (a digit answers at once there). The fingerprint holds the title, every row
  * between the rule and the question and the choices' rows, each as read (rawRows: blank rows and spaces kept), not
@@ -3258,46 +3651,78 @@ export function agyAsk(text: string, paneID: string): PromptMatch | null {
   const bottom = agyAskBottom(rows, raw);
   if (bottom === null) return null;
   const { ask, form, choices, questionRow, question } = bottom;
-  // The title over the rule, above the body.
-  let rule = questionRow - 1;
-  while (rule >= 0 && !agyRule.test(trimWhitespace(rows[rule]!))) rule -= 1;
-  const title = rule - 1;
-  if (title < 0 || rows[title] !== ask.title) return null;
-  if (title > 0 && trimWhitespace(rows[title - 1]!) !== "") return null;
+  // The title over the frame's full-width rule, above the body.
+  const frame = agyFrameRule(rows, bottom);
+  if (frame.kind !== "found") return null;
+  const { rule, title } = frame;
   // The body's rows with words, to read it; the fingerprint holds every row as read (below).
   const body = rows.slice(rule + 1, questionRow).filter((row) => trimWhitespace(row) !== "");
-  let context: PromptContext;
-  let run: ClaudeRun | undefined;
-  if (ask.kind === "command") {
-    if (body.length < 2 || trimWhitespace(body[0]!) !== "Requesting permission for:") return null;
-    // The command's rows under it, its own blank rows inside kept (the frame's blank rows around it left out).
-    let first = rows.indexOf(body[0]!, rule + 1) + 1;
-    let last = questionRow - 1;
-    while (first <= last && trimWhitespace(rows[first]!) === "") first += 1;
-    while (last >= first && trimWhitespace(rows[last]!) === "") last -= 1;
-    const lines = rows.slice(first, last + 1).map((row) => row.replace(/^ {1,3}/u, ""));
-    context = { type: "command", text: lines.join("\n") };
-    if (lines.length > 1) run = { rows: lines, description: null };
-  } else {
-    const subject = agySubject.exec(trimWhitespace(body[0] ?? ""));
-    if (subject === null) return null;
-    // The rows under the path: the edit question's hint its last (the reason aside), else null.
-    const file = agyFileRows(body.slice(1), ask.kind);
-    if (file === null) return null;
-    // The outside-the-workspace form with two reason rows has not been seen: no button answers it.
-    if (form.some((choice) => choice.wide) && body.slice(1).filter((row) => agyReasonRow.test(trimWhitespace(row))).length > 1) return null;
-    context = ask.kind === "create" ? { type: "file", name: subject[1]! } : { type: "diff", added: Number(subject[2]), removed: Number(subject[3] ?? "0") };
+  const width = cells(trimWhitespace(rows[rule]!));
+  // Known permission questions win whenever their title, question, choices, footer and body all match.
+  if (ask !== null && form !== null && rows[title] === ask.title) {
+    let context: PromptContext | null = null;
+    let run: ClaudeRun | undefined;
+    if (ask.kind === "command") {
+      const hasReason = body.length >= 3 && agyReasonRow.test(trimWhitespace(body[0]!)) && trimWhitespace(body[1]!) === "Requesting permission for:";
+      const plainHead = body.length >= 2 && trimWhitespace(body[0]!) === "Requesting permission for:";
+      if (hasReason || plainHead) {
+        // The command's rows under "Requesting permission for:", its own blank rows inside kept.
+        let reqRow = rule + 1;
+        while (reqRow < questionRow && trimWhitespace(rows[reqRow]!) !== "Requesting permission for:") reqRow += 1;
+        let first = reqRow + 1;
+        let last = questionRow - 1;
+        while (first <= last && trimWhitespace(rows[first]!) === "") first += 1;
+        while (last >= first && trimWhitespace(rows[last]!) === "") last -= 1;
+        if (first <= last) {
+          const lines = rows.slice(first, last + 1).map((row) => row.replace(/^ {1,3}/u, ""));
+          context = { type: "command", text: lines.join("\n") };
+          if (lines.length > 1) run = { rows: lines, description: null };
+        }
+      }
+    } else {
+      const subject = agySubject.exec(trimWhitespace(body[0] ?? ""));
+      const file = subject === null ? null : agyFileRows(body.slice(1), ask.kind);
+      const tooManyReasons = form.some((choice) => choice.wide) && body.slice(1).filter((row) => agyReasonRow.test(trimWhitespace(row))).length > 1;
+      if (subject !== null && file !== null && !tooManyReasons) {
+        context = ask.kind === "create" ? { type: "file", name: subject[1]! } : { type: "diff", added: Number(subject[2]), removed: Number(subject[3] ?? "0") };
+      }
+    }
+    if (context !== null) {
+      const options = choices.map(
+        (choice, at): PromptOption => ({
+          key: String(choice.number),
+          label: choice.label,
+          isReturnDefault: choice.marked,
+          isSessionWide: form[at]!.wide,
+          opensComposer: false,
+          keys: [String(choice.number)],
+        }),
+      );
+      return {
+        kind: "agyAsk",
+        question,
+        options,
+        context,
+        fingerprint: {
+          rules: fingerprintRules,
+          paneID,
+          question,
+          body: [raw[title]!, ...raw.slice(rule + 1, questionRow)],
+          options: choices.flatMap((choice) => choice.drawn),
+          words: agyAskWords(ask.kind, raw, title, rule, questionRow, choices, width),
+        },
+        ...(run === undefined ? {} : { run }),
+      };
+    }
   }
+  // Any other question of this shape: its own title, body rows, question and choices.
   const options = choices.map(
-    (choice, at): PromptOption => ({
+    (choice): PromptOption => ({
       key: String(choice.number),
       label: choice.label,
       isReturnDefault: choice.marked,
-      // A grant wider than this one question (the table's `wide`): "always allow" a command's prefix, or any file
-      // outside the workspace.
-      isSessionWide: form[at]!.wide,
+      isSessionWide: isAgyWideChoice(choice.label),
       opensComposer: false,
-      // Its own digit as read from its row.
       keys: [String(choice.number)],
     }),
   );
@@ -3305,17 +3730,15 @@ export function agyAsk(text: string, paneID: string): PromptMatch | null {
     kind: "agyAsk",
     question,
     options,
-    context,
-    // Every row between the rule and the question as read: blank rows and spaces are part of the question.
+    context: null,
     fingerprint: {
       rules: fingerprintRules,
       paneID,
       question,
       body: [raw[title]!, ...raw.slice(rule + 1, questionRow)],
       options: choices.flatMap((choice) => choice.drawn),
-      words: agyAskWords(ask.kind, raw, title, rule, questionRow, choices, cells(trimWhitespace(rows[rule]!))),
+      words: agyAskWords("other", raw, title, rule, questionRow, choices, width),
     },
-    ...(run === undefined ? {} : { run }),
   };
 }
 
@@ -3323,20 +3746,39 @@ export function agyAsk(text: string, paneID: string): PromptMatch | null {
 const agyDiffStart = /^ +\d+ +[+-]/u;
 
 /**
- * The words of agy's three permission questions: the frame's width is its rule's (a full row of `─`), and agy's own
- * padding may keep its rows a cell or two short of it (a row that reaches the rule says it does not). The command's rows are three cells in and may hold line
- * breaks; a file question's subject row and each diff line (a row that starts with its number and mark, and the
- * rows under it) are one line each; the rows are cut at the edge or wrapped as Ink wraps ("either"). The choices
- * wrap at blanks five cells in ("words").
+ * The words of agy's permission and generic questions: the frame's width is its rule's (a full row of `─`), and agy's
+ * own padding may keep its rows a cell or two short of it (a row that reaches the rule says it does not). The command's
+ * rows are three cells in and may hold line breaks (with an optional reason row above "Requesting permission for:");
+ * a file question's subject row and each diff line are one line each; a generic question's body rows keep line breaks;
+ * the choices wrap at blanks five cells in ("words").
  */
-function agyAskWords(kind: AgyAskKind, raw: readonly string[], title: number, rule: number, questionRow: number, choices: readonly AgyChoice[], width: number): FingerprintWords {
+function agyAskWords(
+  kind: AgyAskKind | "other",
+  raw: readonly string[],
+  title: number,
+  rule: number,
+  questionRow: number,
+  choices: readonly AgyChoice[],
+  width: number,
+): FingerprintWords {
+  if (kind === "other") {
+    // Generic shape questions compare title, body, question and choices row-for-row as drawn
+    // (leading spaces, blank rows and their positions kept; trailing blanks aside).
+    return {
+      question: dropTrailingBlanks(raw[questionRow]!),
+      body: [raw[title]!, ...raw.slice(rule + 1, questionRow)].map(dropTrailingBlanks).join("\n"),
+      options: choices.flatMap((choice) => choice.drawn).map(dropTrailingBlanks).join("\n"),
+    };
+  }
   const rows = raw.slice(rule + 1, questionRow).map(dropTrailingBlanks);
   // The edge: the rule's, or up to two cells short of it (agy's own padding, not seen live), and never short of a row.
   const frame: WrapFrame = { style: "either", low: Math.max(width - 2, widest(rows)), high: width };
   const body: WrapSection[] = [{ rows: [dropTrailingBlanks(raw[title]!)], next: 0, lines: false }];
   if (kind === "command") {
-    const at = rows.findIndex((row) => trimWhitespace(row) !== "");
-    body.push({ rows: [rows[at]!], next: 0, lines: false }, { rows: rows.slice(at + 1), next: 3, lines: true });
+    const first = rows.findIndex((row) => trimWhitespace(row) !== "");
+    const req = rows.findIndex((row) => trimWhitespace(row) === "Requesting permission for:");
+    if (first >= 0 && first < req) body.push({ rows: [rows[first]!], next: 0, lines: false });
+    if (req >= 0) body.push({ rows: [rows[req]!], next: 0, lines: false }, { rows: rows.slice(req + 1), next: 3, lines: true });
   } else {
     let current: string[] | null = null;
     for (const row of rows) {
@@ -3363,24 +3805,22 @@ function agyAskWords(kind: AgyAskKind, raw: readonly string[], title: number, ru
   };
 }
 
-/** Which of agy's permission questions a match is ("command", "create", "edit"); null for any other match. */
-export function agyAskKind(match: Pick<PromptMatch, "kind" | "question">): AgyAskKind | null {
-  if (match.kind !== "agyAsk") return null;
+/** Which known agy permission question a match is ("command", "create", "edit"); null for a generic agy question or any other match. */
+export function agyAskKind(match: Pick<PromptMatch, "kind" | "question" | "context">): AgyAskKind | null {
+  if (match.kind !== "agyAsk" || match.context === null) return null;
   return agyAsks.find((ask) => ask.question === match.question)?.kind ?? null;
 }
 
 /**
- * The bottom of one of agy's permission questions whole at the end of `text` (agyAskBottom) with the title over its
- * rule not in it: no rule above the question, or the rule the read's first row. A read of the last
- * `promptReadLines` rows that ends so is read again taller (needsTallRead).
+ * The bottom of an Antigravity CLI question whole at the end of `text` (agyAskBottom) with the title over its
+ * full-width rule not in it (`agyFrameRule` reports `cut`). A read of the last `promptReadLines` rows that ends
+ * so is read again taller (`needsTallRead`).
  */
 export function agyAskCut(text: string): boolean {
   const rows = drawnRows(text);
   const bottom = agyAskBottom(rows, rawRows(text));
   if (bottom === null) return false;
-  let rule = bottom.questionRow - 1;
-  while (rule >= 0 && !agyRule.test(trimWhitespace(rows[rule]!))) rule -= 1;
-  return rule <= 0;
+  return agyFrameRule(rows, bottom).kind === "cut";
 }
 
 /** Antigravity CLI's periodic feedback survey title, compared trimmed and exact. */

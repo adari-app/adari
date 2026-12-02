@@ -22,7 +22,9 @@
 // Ghostty's rules, and the double and triple click are taken here, on the
 // press, as Ghostty selects them. A click that only clears a selection, and a
 // blank or whitespace selection, copy nothing. ghostty-web keeps the drawing,
-// the drag and its auto-scroll.
+// the drag and its auto-scroll. A left press the mouse code holds back from
+// ghostty-web while a program has asked for the mouse (terminal-mouse.ts)
+// becomes this same selection once its drag leaves the press's cell (begin).
 //
 // Ghostty's VT core gives the soft-wrap mark for the screen's rows (a row
 // that continues the one above); rows already in the scrollback carry none,
@@ -188,6 +190,11 @@ interface GhosttySelection {
   getWordAtCell(col: number, row: number): unknown;
   markCurrentSelectionDirty(): void;
   requestRender(): void;
+  clearSelection?(): void;
+  /** The absolute row of a row on the screen as shown (its own press and drag use it). */
+  viewportRowToAbsolute?(row: number): number;
+  /** Where the last press began (its click outside the canvas clears the selection unless the press was on it). */
+  mouseDownTarget?: unknown;
 }
 
 function isGhosttySelection(value: unknown): value is GhosttySelection {
@@ -227,10 +234,51 @@ export interface SelectionCopyOptions {
   note(text: string): void;
 }
 
+/** A cell on the screen as shown: 0-based column and row (the row of the view, scrolled back or not). */
+export interface ViewCell {
+  readonly col: number;
+  readonly row: number;
+}
+
+/**
+ * Where a press was, as the selection keeps it: the absolute row (the scrollback's rows first), so output that
+ * scrolls the screen afterwards does not move it, with that row's text then, to tell whether the row is still the
+ * same line when the drag begins.
+ */
+export interface SelectionAnchor {
+  readonly col: number;
+  readonly absoluteRow: number;
+  readonly rowText: string;
+}
+
 export interface SelectionCopy {
   /** The selection's text as Ghostty copies it ("" with none); ⌘C copies this too. */
   text(): string;
+  /**
+   * The place of a press the terminal's mouse code holds back from ghostty-web (terminal-mouse.ts), taken as the
+   * button goes down, as ghostty-web's own press takes it. Null where this version of ghostty-web has no way to.
+   */
+  anchor(cell: ViewCell): SelectionAnchor | null;
+  /**
+   * That press's drag left its cell: the selection begins at `from`, as ghostty-web's own press there would have
+   * begun it (an old selection cleared), and reaches `to` on the screen as it is now. From here ghostty-web's own
+   * move, auto-scroll and release carry it, and its end copies as any drag's. When the pressed row no longer holds
+   * the line pressed (it left the top of the scrollback, or the screen was cleared or switched), no selection
+   * begins and nothing is copied, rather than other text; the drag is still taken (true). False where this version
+   * of ghostty-web has no way to (nothing is changed then).
+   */
+  begin(from: SelectionAnchor, to: ViewCell): boolean;
+  /**
+   * The click count for the next press on the canvas, in place of its own: the terminal's mouse code took an earlier
+   * click of the sequence as nothing (one that only gave the keyboard), so the browser's count runs ahead.
+   */
+  clicks(count: number): void;
   dispose(): void;
+}
+
+/** One row's text as the copy reads it (its trailing blanks trimmed). */
+function rowText(grid: Grid, row: number): string {
+  return selectedText(grid, { col: 0, row }, { col: grid.getDimensions().cols - 1, row });
 }
 
 function utf8Length(text: string): number {
@@ -246,6 +294,8 @@ export function installSelectionCopy(options: SelectionCopyOptions): SelectionCo
   if (!isGhosttySelection(selection)) return null;
   const canvas = options.canvas as CanvasLike;
   let live = true;
+  /** The click count for the next press, where the mouse code gave one (`clicks`). */
+  let nextCount: number | null = null;
 
   const api: SelectionCopy = {
     text: () => {
@@ -253,6 +303,31 @@ export function installSelectionCopy(options: SelectionCopyOptions): SelectionCo
       const end = selection.selectionEnd;
       if (start === null || end === null) return "";
       return selectedText(grid, { col: start.col, row: start.absoluteRow }, { col: end.col, row: end.absoluteRow });
+    },
+    anchor: (cell) => {
+      const absolute = selection.viewportRowToAbsolute;
+      if (!live || typeof absolute !== "function") return null;
+      const absoluteRow = absolute.call(selection, cell.row);
+      return { col: cell.col, absoluteRow, rowText: rowText(grid, absoluteRow) };
+    },
+    begin: (from, to) => {
+      const absolute = selection.viewportRowToAbsolute;
+      if (!live || typeof absolute !== "function") return false;
+      if (selection.hasSelection()) selection.clearSelection?.();
+      // The line pressed is gone from that row: no selection (nothing copied) rather than another line's text.
+      if (from.absoluteRow < 0 || from.absoluteRow >= rowCount(grid) || rowText(grid, from.absoluteRow) !== from.rowText) return true;
+      selection.markCurrentSelectionDirty();
+      selection.selectionStart = { col: from.col, absoluteRow: from.absoluteRow };
+      selection.selectionEnd = { col: to.col, absoluteRow: absolute.call(selection, to.row) };
+      selection.isSelecting = true;
+      // As its own press on the canvas records it, so the click that ends the drag keeps the selection.
+      if ("mouseDownTarget" in selection) selection.mouseDownTarget = options.canvas;
+      selection.markCurrentSelectionDirty();
+      selection.requestRender();
+      return true;
+    },
+    clicks: (count) => {
+      nextCount = count;
     },
     dispose: () => {
       live = false;
@@ -284,10 +359,12 @@ export function installSelectionCopy(options: SelectionCopyOptions): SelectionCo
   // After ghostty-web's own press (registered first): it has cleared the old
   // selection and put the anchor on the cell pressed.
   const onPress = (event: PressLike): void => {
-    if (!live || event.button !== 0 || (event.detail ?? 1) < 2) return;
+    const count = nextCount ?? event.detail ?? 1;
+    nextCount = null;
+    if (!live || event.button !== 0 || count < 2) return;
     const anchor = selection.selectionStart;
     if (anchor === null) return;
-    const span = (event.detail ?? 1) === 2 ? wordAt(grid, anchor.absoluteRow, anchor.col) : lineAt(grid, anchor.absoluteRow);
+    const span = count === 2 ? wordAt(grid, anchor.absoluteRow, anchor.col) : lineAt(grid, anchor.absoluteRow);
     if (span === null) return;
     selection.markCurrentSelectionDirty();
     selection.selectionStart = { col: span.start.col, absoluteRow: span.start.row };

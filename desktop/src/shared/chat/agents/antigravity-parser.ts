@@ -64,6 +64,10 @@ const keptSteps = 2_048;
 const keptPlanners = 64;
 /** Results read before their planner, kept for it. */
 const keptEarly = 64;
+/** Maximum open calls (and window step markers) carried from the last planner step across a join. */
+export const keptAntigravitySeamCalls = 64;
+/** Maximum leading standalone results (and step markers) kept in a piece's opening before it closes. */
+export const keptAntigravitySeamOpening = 64;
 
 /** The result step types (ANTIGRAVITY-FORMAT.md:141-151). */
 const resultTypes = new Set([
@@ -120,6 +124,64 @@ type Result = {
   readonly time: number | null;
 };
 type Placement = { readonly planner: Planner; readonly call: WaitingCall };
+
+export type AntigravityStepKind = "planner" | "result" | "other";
+
+export interface AntigravitySeamStep {
+  readonly step: number;
+  readonly kind: AntigravityStepKind;
+}
+
+export interface AntigravitySeamClosing {
+  readonly kind: "user" | "planner";
+  readonly step: number;
+  readonly time: number | null;
+}
+
+/**
+ * Leading standalone results and step markers a parser read before its first `USER_INPUT` or
+ * `PLANNER_RESPONSE` (plus that closing step, if any), to join against an earlier piece's open planner.
+ */
+export interface AntigravitySeamOpening {
+  results: Result[];
+  steps: AntigravitySeamStep[];
+  closing: AntigravitySeamClosing | null;
+  closed: boolean;
+}
+
+/** Bounded state the live parser adopts after a join so a later live result can finish an open call. */
+export interface AntigravitySeamCarry {
+  readonly planner: Planner | null;
+  readonly windowSteps: readonly AntigravitySeamStep[];
+  readonly matchedSteps: readonly number[];
+}
+
+export interface AntigravitySeamJoin {
+  readonly finished: TranscriptEvent[];
+  readonly duplicateItemIDs: string[];
+  readonly opening: AntigravitySeamOpening;
+  readonly carry: AntigravitySeamCarry | null;
+}
+
+export function emptyAntigravitySeamOpening(): AntigravitySeamOpening {
+  return { results: [], steps: [], closing: null, closed: false };
+}
+
+export function copyAntigravitySeamOpening(opening: AntigravitySeamOpening): AntigravitySeamOpening {
+  return {
+    results: [...opening.results],
+    steps: opening.steps.map((entry) => ({ ...entry })),
+    closing: opening.closing === null ? null : { ...opening.closing },
+    closed: opening.closed,
+  };
+}
+
+export function forgetAntigravitySeamOpening(opening: AntigravitySeamOpening): void {
+  opening.results = [];
+  opening.steps = [];
+  opening.closing = null;
+  opening.closed = true;
+}
 
 /** The type every result of agy 1.5.13 carries, whatever its tool. */
 const generic = "GENERIC";
@@ -321,6 +383,9 @@ export class AntigravityTranscriptParser {
   private resultSteps = new Set<number>();
   private planners: Planner[] = [];
   private early: Result[] = [];
+  /** The highest step index of any valid `PLANNER_RESPONSE` read (with or without calls). */
+  private lastPlannerStep: number | null = null;
+  private opening: AntigravitySeamOpening = emptyAntigravitySeamOpening();
 
   clone(): AntigravityTranscriptParser {
     const copy = new AntigravityTranscriptParser();
@@ -331,7 +396,135 @@ export class AntigravityTranscriptParser {
     copy.resultSteps = new Set(this.resultSteps);
     copy.planners = this.planners.map((planner) => ({ ...planner, calls: [...planner.calls] }));
     copy.early = [...this.early];
+    copy.lastPlannerStep = this.lastPlannerStep;
+    copy.opening = copyAntigravitySeamOpening(this.opening);
     return copy;
+  }
+
+  /** Leading standalone results and step markers read before the first user or planner step (a copy). */
+  get seamOpening(): AntigravitySeamOpening {
+    return copyAntigravitySeamOpening(this.opening);
+  }
+
+  /** What is held starts later (a trim): its opening is no longer at the seam. */
+  forgetOpening(): void {
+    forgetAntigravitySeamOpening(this.opening);
+  }
+
+  /**
+   * Joins `older` (the parser that read the lines just before a part) to that part's opening (`newer`).
+   * Only the open calls of `older`'s last planner step are carried across the join (bounded by
+   * `keptAntigravitySeamCalls`), and a standalone result from `newer` is merged into a carried call only
+   * when it matches by the same slot/type rules `decide()` uses inside one piece.
+   */
+  static seam(older: AntigravityTranscriptParser, newer: AntigravitySeamOpening): AntigravitySeamJoin {
+    const finished: TranscriptEvent[] = [];
+    const duplicateItemIDs: string[] = [];
+    const matchedSteps: number[] = [];
+    const carried = older.carriedOpenPlanner();
+    let carryPlanner: Planner | null = null;
+    const carryWindowSteps: AntigravitySeamStep[] = [];
+
+    if (carried !== null) {
+      const planner = carried.planner;
+      const stepKinds = new Map<number, AntigravityStepKind>();
+      for (const entry of carried.windowSteps) stepKinds.set(entry.step, entry.kind);
+      for (const entry of newer.steps) {
+        if (!stepKinds.has(entry.step)) stepKinds.set(entry.step, entry.kind);
+      }
+      if (newer.closing?.kind === "planner" && !stepKinds.has(newer.closing.step)) {
+        stepKinds.set(newer.closing.step, "planner");
+      }
+
+      const sortedResults = [...newer.results].sort((a, b) => a.step - b.step);
+      for (const result of sortedResults) {
+        if (older.steps.has(result.step)) continue;
+        const matched = AntigravityTranscriptParser.matchCarried(older, planner, result, stepKinds);
+        if (matched === null) continue;
+        planner.calls.splice(planner.calls.indexOf(matched), 1);
+        finished.push({ type: "toolFinished", id: matched.id, output: outputFor(matched.name, result), time: result.time });
+        duplicateItemIDs.push(`agy-${result.step}`);
+        matchedSteps.push(result.step);
+      }
+
+      if (planner.calls.length > 0 && newer.closing !== null) {
+        const closes =
+          newer.closing.kind === "user" ||
+          (newer.closing.step > planner.step && newer.closing.step - planner.step > planner.count);
+        if (closes) {
+          const settled = planner.calls.filter((call) => !stepKinds.has(planner.step + 1 + call.index));
+          for (const call of settled) {
+            planner.calls.splice(planner.calls.indexOf(call), 1);
+            finished.push({ type: "toolFinished", id: call.id, output: toolOutput(noResultText, { isError: true }), time: newer.closing.time });
+          }
+        }
+      }
+
+      if (planner.calls.length > 0 && !newer.closed) {
+        carryPlanner = planner;
+        carryWindowSteps.push({ step: planner.step, kind: "planner" });
+        const maxOffset = Math.min(planner.count, keptAntigravitySeamCalls);
+        for (let offset = 1; offset <= maxOffset; offset += 1) {
+          const step = planner.step + offset;
+          if (!Number.isSafeInteger(step)) break;
+          const kind = stepKinds.get(step);
+          if (kind !== undefined) carryWindowSteps.push({ step, kind });
+        }
+      }
+    }
+
+    const opening = copyAntigravitySeamOpening(older.opening);
+    if (!opening.closed) {
+      const seenSteps = new Set(opening.steps.map((entry) => entry.step));
+      const seenResults = new Set(opening.results.map((entry) => entry.step));
+      for (const entry of newer.steps) {
+        if (opening.steps.length >= keptAntigravitySeamOpening) break;
+        if (seenSteps.has(entry.step)) continue;
+        seenSteps.add(entry.step);
+        opening.steps.push({ ...entry });
+      }
+      for (const result of newer.results) {
+        if (opening.results.length >= keptAntigravitySeamOpening) break;
+        if (seenResults.has(result.step) || older.steps.has(result.step)) continue;
+        seenResults.add(result.step);
+        opening.results.push(result);
+      }
+      opening.closing = newer.closing === null ? null : { ...newer.closing };
+      opening.closed = newer.closed;
+    }
+
+    const carry: AntigravitySeamCarry | null =
+      carryPlanner !== null || matchedSteps.length > 0
+        ? { planner: carryPlanner, windowSteps: carryWindowSteps, matchedSteps }
+        : null;
+    return { finished, duplicateItemIDs, opening, carry };
+  }
+
+  /** The parser reading on from the newest line adopts a seam joined before what it read. */
+  adopt(carry: AntigravitySeamCarry | null, opening: AntigravitySeamOpening): void {
+    const laterClosed = this.opening.closed;
+    this.opening = copyAntigravitySeamOpening(opening);
+    if (carry === null) return;
+    if (carry.matchedSteps.length > 0) {
+      const matched = new Set(carry.matchedSteps);
+      this.early = this.early.filter((held) => !matched.has(held.step));
+    }
+    if (!laterClosed && carry.planner !== null) {
+      for (const entry of carry.windowSteps) {
+        if (!this.steps.has(entry.step)) {
+          this.remember(entry.step, entry.kind === "other" ? null : entry.kind);
+        }
+      }
+      if (!this.planners.some((held) => held.step === carry.planner!.step)) {
+        const copied: Planner = {
+          step: carry.planner.step,
+          calls: carry.planner.calls.map((call) => ({ ...call })),
+          count: carry.planner.count,
+        };
+        this.planners = [...this.planners.slice(-(keptPlanners - 1)), copied];
+      }
+      this.lastPlannerStep = this.lastPlannerStep === null ? carry.planner.step : Math.max(this.lastPlannerStep, carry.planner.step);
+    }
   }
 
   parse(line: string): TranscriptLineResult {
@@ -352,10 +545,17 @@ export class AntigravityTranscriptParser {
         this.remember(index);
         const source = asString(step.source);
         // A step read fills its place, so a result kept for the steps around it may now be decided.
-        if (source !== null && source !== "USER_EXPLICIT") return LineResult.of(this.settle(), `${type}:${source}`);
+        if (source !== null && source !== "USER_EXPLICIT") {
+          this.noteOpeningStep(index, "other");
+          return LineResult.of(this.settle(), `${type}:${source}`);
+        }
         // The words the user typed first, then the uploads' paths the app appended to them come out, as in every reader.
         const message = messageFrom([promptText(content ?? "")], [], `agy-${index}`, time);
-        if (message === null) return LineResult.of(this.settle(), type);
+        if (message === null) {
+          this.noteOpeningStep(index, "other");
+          return LineResult.of(this.settle(), type);
+        }
+        this.closeOpening("user", index, time);
         // The conversation moved on: a call whose own result step was never written settles before the message.
         const abandoned = this.planners.flatMap((planner) => this.unanswered(planner, time));
         this.planners = [];
@@ -364,6 +564,8 @@ export class AntigravityTranscriptParser {
       case "PLANNER_RESPONSE": {
         if (status !== null && status !== "DONE") return LineResult.unknown(`${type}:${status}`);
         this.remember(index, "planner");
+        this.lastPlannerStep = this.lastPlannerStep === null ? index : Math.max(this.lastPlannerStep, index);
+        this.closeOpening("planner", index, time);
         // A planner step past an earlier planner's window: that planner's calls whose result step was never written settle.
         const abandoned = this.planners.filter((planner) => index > planner.step + planner.count).flatMap((planner) => this.unanswered(planner, time));
         return LineResult.of([...abandoned, ...this.planner(index, step, (content ?? "").trim(), (error ?? "").trim(), time), ...this.settle()], type);
@@ -371,15 +573,18 @@ export class AntigravityTranscriptParser {
       case "CONVERSATION_HISTORY":
       case "SYSTEM_MESSAGE":
         this.remember(index);
+        this.noteOpeningStep(index, "other");
         return LineResult.of(this.settle(), type);
       case "CHECKPOINT": {
         this.remember(index);
+        this.noteOpeningStep(index, "other");
         if (status !== null && status !== "DONE") return LineResult.of(this.settle(), type);
         return LineResult.events([{ type: "notice", notice: { id: `agy-${index}`, kind: "compacted", time }, endsTurn: false }, ...this.settle()]);
       }
       default: {
         if (!resultTypes.has(type)) return LineResult.unknown(type);
         this.remember(index, "result");
+        this.noteOpeningStep(index, "result");
         const text = content !== null ? cleanedResult(type, content) : (error ?? "").trim();
         const failedStep = status === "ERROR" || (content === null && error !== null);
         const result: Result = { step: index, type, output: resultOutput(type, text, failedStep), text, failedStep, time };
@@ -413,7 +618,12 @@ export class AntigravityTranscriptParser {
     const decision = this.decide(result);
     if (typeof decision === "object") return [this.finish(decision, result)];
     // No call fits it alone yet: its own row, finished; one the steps not read yet may still decide is kept for it.
-    if (decision === "wait") this.early = [...this.early.slice(-(keptEarly - 1)), result];
+    if (decision === "wait") {
+      this.early = [...this.early.slice(-(keptEarly - 1)), result];
+      if (!this.opening.closed && this.opening.results.length < keptAntigravitySeamOpening) {
+        this.opening.results.push(result);
+      }
+    }
     const id = `agy-${result.step}`;
     // A `GENERIC` result names no tool: a plain "Tool result" row, its first line as the target.
     const call =
@@ -503,7 +713,76 @@ export class AntigravityTranscriptParser {
   private finish({ planner, call }: Placement, result: Result): TranscriptEvent {
     planner.calls.splice(planner.calls.indexOf(call), 1);
     if (planner.calls.length === 0) this.planners = this.planners.filter((held) => held !== planner);
+    if (this.opening.results.length > 0) this.opening.results = this.opening.results.filter((held) => held.step !== result.step);
     return { type: "toolFinished", id: call.id, output: outputFor(call.name, result), time: result.time };
+  }
+
+  private noteOpeningStep(step: number, kind: "result" | "other"): void {
+    if (this.opening.closed || this.opening.steps.length >= keptAntigravitySeamOpening) return;
+    if (this.opening.steps.some((entry) => entry.step === step)) return;
+    this.opening.steps.push({ step, kind });
+  }
+
+  private closeOpening(kind: "user" | "planner", step: number, time: number | null): void {
+    if (this.opening.closed) return;
+    this.opening.closing = { kind, step, time };
+    this.opening.closed = true;
+  }
+
+  /** The open calls of the last planner step read (when no later planner or user step closed it), bounded. */
+  private carriedOpenPlanner(): { planner: Planner; windowSteps: AntigravitySeamStep[] } | null {
+    if (this.lastPlannerStep === null) return null;
+    const latest = this.planners.find((held) => held.step === this.lastPlannerStep);
+    if (latest === undefined || latest.calls.length === 0) return null;
+    const calls = latest.calls.slice(0, keptAntigravitySeamCalls).map((call) => ({ ...call }));
+    const planner: Planner = { step: latest.step, calls, count: latest.count };
+    const windowSteps: AntigravitySeamStep[] = [{ step: latest.step, kind: "planner" }];
+    const maxOffset = Math.min(latest.count, keptAntigravitySeamCalls);
+    for (let offset = 1; offset <= maxOffset; offset += 1) {
+      const step = latest.step + offset;
+      if (!Number.isSafeInteger(step)) break;
+      if (!this.steps.has(step)) continue;
+      const kind: AntigravityStepKind = this.plannerSteps.has(step) ? "planner" : this.resultSteps.has(step) ? "result" : "other";
+      windowSteps.push({ step, kind });
+    }
+    return { planner, windowSteps };
+  }
+
+  /** Matches one leading result from a later piece against `older`'s carried last planner using the single-piece rules. */
+  private static matchCarried(
+    older: AntigravityTranscriptParser,
+    planner: Planner,
+    result: Result,
+    stepKinds: ReadonlyMap<number, AntigravityStepKind>,
+  ): WaitingCall | null {
+    if (result.step <= planner.step) return null;
+    const delta = result.step - planner.step;
+    if (delta > planner.count || delta > keptAntigravitySeamCalls) return null;
+    if (result.type === generic) {
+      const slot = delta - 1;
+      for (let offset = 1; offset < delta; offset += 1) {
+        if (stepKinds.get(planner.step + offset) !== "result") return null;
+      }
+      return planner.calls.find((waiting) => waiting.index === slot) ?? null;
+    }
+    const fits = planner.calls.filter((call) => takes(call.name, result.type));
+    if (fits.length !== 1) return null;
+    for (const other of older.planners) {
+      if (other.step === planner.step) continue;
+      if (result.step > other.step && result.step - other.step <= other.count) {
+        if (other.calls.some((call) => takes(call.name, result.type))) return null;
+        if (other.step < planner.step && planner.step - other.step <= keptSteps) {
+          for (let step = other.step + 1; step < planner.step; step += 1) {
+            if (!older.steps.has(step)) return null;
+          }
+        }
+      }
+    }
+    for (let offset = 1; offset < delta; offset += 1) {
+      const kind = stepKinds.get(planner.step + offset);
+      if (kind === undefined || kind === "planner") return null;
+    }
+    return fits[0]!;
   }
 
   private remember(index: number, kind: "planner" | "result" | null = null): void {

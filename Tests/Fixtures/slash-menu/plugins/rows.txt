@@ -1,0 +1,4 @@
+/own-notes	The person's own skill
+/acme:report	Writes the weekly report
+/acme:summary	Sums up a long thread
+/acme:tidy	Tidies the working folder

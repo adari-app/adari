@@ -39,23 +39,31 @@
 //   the rows under it, and its two choices as buttons in Claude's order and
 //   words, answered with the footer's keys (Return for the marked one, Esc for
 //   "No, go back"); "Yes" while the mark is on "No" shows the Terminal instead.
+// - Claude Code's "Background work is running" question on exit: "Claude
+//   asks", the question, "The following will stop when you exit:", the task
+//   rows (six and Show all), and one button per choice in Claude's words,
+//   none selected when it opens: Return does nothing until a button is
+//   pressed or selected (the marked choice may stop running work). Return
+//   answers the marked choice, Esc an unmarked "Stay"; any other choice shows
+//   the Terminal instead.
 // - Codex's own question in Plan mode: "Codex asks", "Question 1 of 2" over
 //   the question, one button per asked choice with its description, a line
 //   saying where the answer goes, and always Answer in Terminal with one line
 //   saying None of the above is answered there. Its "Implement this plan?":
 //   its three choices, and a line saying both Yes choices start the work.
 
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { ChatToolCall } from "../../shared/chat/model";
 import type { HostView } from "../../shared/ipc-contract";
 import type { SidebarRow } from "../../shared/sidebar-model";
-import { agentName, cardContent, cardKeyAction, keptLines, keyHint, moreLinesLabel, type CardLine } from "../../shared/prompt/card";
+import { agentName, cardContent, cardKeyAction, firstCardSelection, keptLines, keyHint, moreLinesLabel, type CardLine } from "../../shared/prompt/card";
 import { readingCut, readingMatch, sideBySide, type PromptMatch } from "../../shared/prompt/matcher";
 import { promptSubject, type PromptSubject } from "../../shared/prompt/subject";
 import type { PanePrompt } from "../../shared/prompt/view";
 import { escapeOwners } from "../components/escape-owners";
 import { keyOrigins, windowEscStops } from "../components/agent-stop";
+import { showAllText, showLessText } from "./bubble-fold";
 import { needsCards } from "./needs-card-store";
 import { startScreenOf, startScreenTexts } from "../../shared/prompt/start-screen";
 
@@ -130,6 +138,9 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
   const subject = prompt === null ? null : promptSubject(pending, readingCut(prompt.reading));
   const selection = match === null || content === null ? -1 : needsCards.selection(host.id, row.paneID, match, content.returnIndex);
   const answering = card.busy || card.sent !== null;
+  const [bodyOpenKey, setBodyOpenKey] = useState<string | null>(null);
+  const bodyKey = match === null ? null : JSON.stringify([match.fingerprint.paneID, match.fingerprint.question, match.fingerprint.body, match.fingerprint.options]);
+  const bodyOpen = bodyKey !== null && bodyOpenKey === bodyKey;
 
   const pick = (target: PromptMatch, index: number): void => {
     const option = target.options[index];
@@ -156,11 +167,12 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
       if (event.defaultPrevented || escapeOwners.any()) return;
       const active = typeof document === "undefined" ? null : document.activeElement;
       const free = windowEscStops(active, null, paneId, keyOrigins(event));
-      const index = needsCards.selection(hostId, paneId, match, cardContent(match, null).returnIndex);
+      const index = needsCards.selection(hostId, paneId, match, firstCardSelection(match));
       const action = cardKeyAction(
         { key: event.key, shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey, textFocused: !free, composing: event.isComposing },
         match.options,
         index,
+        match.kind !== "agySurvey",
       );
       if (action.type === "none") return;
       event.preventDefault();
@@ -234,6 +246,19 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
   }
 
   const more = moreLinesLabel(content.moreLines);
+  // The body rows (a generic Antigravity CLI question's under its title, Claude's task rows under its question), six
+  // and Show all.
+  const bodyBlock =
+    content.bodyRows.length === 0 ? null : (
+      <div className="nc-body">
+        <pre className="nc-lines">{(bodyOpen ? content.allBodyRows : content.bodyRows).join("\n")}</pre>
+        {content.bodyMore > 0 ? (
+          <button type="button" className="bubble-more nc-show-all" aria-expanded={bodyOpen} onClick={() => setBodyOpenKey(bodyOpen ? null : bodyKey)}>
+            {bodyOpen ? showLessText : showAllText}
+          </button>
+        ) : null}
+      </div>
+    );
   // Options with their descriptions go one per row.
   const described = content.options.some((option) => option.detail !== undefined);
   return (
@@ -247,6 +272,8 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
           </code>
         )}
       </div>
+      {content.title === null ? null : <div className="nc-title">{content.title}</div>}
+      {content.bodyUnderQuestion ? null : bodyBlock}
       {content.description === null ? null : <div className="nc-desc">{content.description}</div>}
       {content.commandRows.length === 0 ? null : <CommandRows rows={content.commandRows} more={content.commandMore} />}
       {content.lines.length === 0 ? null : (
@@ -264,6 +291,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
       {content.progress === null ? null : <div className="nc-progress">{content.progress}</div>}
       <div className="nc-q">{content.question}</div>
       {content.explanation === null ? null : <div className="nc-explain">{content.explanation}</div>}
+      {content.bodyUnderQuestion ? bodyBlock : null}
       {content.command === null ? null : <pre className="nc-cmd">{content.command}</pre>}
       {content.parameters.length === 0 ? null : <pre className="nc-params">{content.parameters.join("\n")}</pre>}
       {card.sent !== null ? (
@@ -289,10 +317,10 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
             ))}
           </div>
           {content.flow === null ? null : <div className="nc-flow">{content.flow}</div>}
-          {content.returnIndex < 0 ? null : <div className="nc-hint">{keyHint(content)}</div>}
+          {selection < 0 ? null : <div className="nc-hint">{keyHint(content)}</div>}
         </>
       )}
-      {card.terminal === null && content.ownAnswer === null ? null : (
+      {card.terminal === null && content.ownAnswer === null && !content.showTerminal ? null : (
         <div className="nc-foot">
           <button className="btn sm nc-term" onClick={onShowTerminal}>
             Answer in Terminal

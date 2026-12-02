@@ -41,6 +41,15 @@ export function foldKind(text: string): FoldKind {
   return "never";
 }
 
+/**
+ * Whether a preformatted text (a command's output, drawn at fixed width and never wrapped) hides rows when folded:
+ * each of its lines is one row, so more than `foldRows` lines do, whatever the width. The phone's rule is the
+ * same (App/CompanionChatView.swift, CompanionChatCommandOutput).
+ */
+export function preFoldHides(text: string): boolean {
+  return (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n").length > foldRows;
+}
+
 /** The bubble's text element as the measure reads it. */
 export interface FoldElement {
   readonly scrollHeight: number;

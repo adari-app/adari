@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import { answerPrompt, type PaneIO } from "../src/shared/prompt/answerer";
 import { agyCommandLine, agyFileLine, cardContent } from "../src/shared/prompt/card";
-import { agyQuestion, agyTrace, matchPrompt, readingMatch, sameFingerprint, type PromptMatch } from "../src/shared/prompt/matcher";
+import { agyAskKind, agyQuestion, agyTrace, matchPrompt, readingMatch, sameFingerprint, type PromptMatch } from "../src/shared/prompt/matcher";
 import { promptLike } from "../src/shared/prompt/quiet";
 import { readStartScreen } from "../src/shared/prompt/start-screen";
 
@@ -206,10 +206,15 @@ describe("agy's permission questions (a command, a new file, an edit)", () => {
       const idle = ["─".repeat(201), "> ", "─".repeat(201), rightAligned("? for shortcuts", "auto · Gemini 4 Hydrogen · low", 201)].join("\n");
       expect(unmatched(`${sample}${idle}`)).toBe(true);
     }
-    expect(unmatched(replaceRow(commandAsk, "  4. No, cancel", "  4. No, cancel\n  5. Something else"))).toBe(true);
-    expect(unmatched(replaceRow(createAsk, "  2. No, deny creation", "  2. No, deny creation\n  3. Maybe"))).toBe(true);
-    expect(unmatched(replaceRow(commandAsk, "Run this command?", "Run these commands?"))).toBe(true);
-    expect(unmatched(replaceRow(createAsk, "  ↑/↓ Navigate · f full diff", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"))).toBe(true);
+    // Valid-shape variations whose words are not in the known table read as generic questions, never as known permission cards.
+    for (const generic of [
+      replaceRow(commandAsk, "  4. No, cancel", "  4. No, cancel\n  5. Something else"),
+      replaceRow(createAsk, "  2. No, deny creation", "  2. No, deny creation\n  3. Maybe"),
+      replaceRow(commandAsk, "Run this command?", "Run these commands?"),
+      replaceRow(createAsk, "  ↑/↓ Navigate · f full diff", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"),
+    ]) {
+      expect(agyAskKind(agy(generic))).toBeNull();
+    }
   });
 
   it("the fingerprint holds the title, the body and the choices, not the marker", () => {
@@ -416,13 +421,19 @@ describe("on an agy pane only agy's reader reads", () => {
     for (const sample of [commandAsk, createAsk, editAsk]) {
       for (const shape of [sample, bareCancel(sample)]) {
         expect(agy(shape).kind).toBe("agyAsk");
-        for (const bad of [noFooter(shape), shape.replace("> 1.", "  1."), shape.replace("  2.", "> 2."), shape.replace("Yes,", "Perhaps,")]) {
+        for (const bad of [noFooter(shape), shape.replace("> 1.", "  1."), shape.replace("  2.", "> 2.")]) {
           const reading = matchPrompt(bad, "w1:p1", "agy");
           expect(reading.type).toBe("unmatched");
           const sent: string[][] = [];
           const outcome = await answerPrompt({ read: async () => bad, sendKeys: async (keys) => void sent.push([...keys]) }, agy(shape).options[0]!, agy(shape));
           expect([outcome.type, sent]).toEqual(["changed", []]);
         }
+        // Reworded choice still has the generic question shape, never the known permission card, and never answers the original card.
+        const reworded = shape.replace("Yes,", "Perhaps,");
+        expect(agyAskKind(agy(reworded))).toBeNull();
+        const sent: string[][] = [];
+        const outcome = await answerPrompt({ read: async () => reworded, sendKeys: async (keys) => void sent.push([...keys]) }, agy(shape).options[0]!, agy(shape));
+        expect([outcome.type, sent]).toEqual(["changed", []]);
       }
     }
   });

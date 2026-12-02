@@ -413,6 +413,11 @@ export class DraftStore {
     return true;
   }
 
+  /** Unproved message `id` as kept (null: not kept, or kept no more). */
+  unprovedEntry(id: string): UnprovedSend | null {
+    return this.unproved.find((candidate) => candidate.id === id) ?? null;
+  }
+
   /** The transcript settled it, or the person put it back or dismissed it: it is kept no more. */
   releaseUnproved(id: string): boolean {
     const next = this.unproved.filter((candidate) => candidate.id !== id);

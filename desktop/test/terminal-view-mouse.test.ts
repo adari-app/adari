@@ -253,12 +253,12 @@ const osc52 = (text: string): string => `\x1b]52;c;${Buffer.from(text, "utf8").t
 const tracking = "\x1b[?1000;1002;1006h";
 
 describe("a press in a terminal tile whose program asked for the mouse", () => {
-  it("goes to the program through the pane, its release too, and makes no selection", async () => {
+  it("handed over with Option, goes to the program through the pane, its drag and release too, and makes no selection", async () => {
     const t = await tile(`${tracking}hello world`);
-    t.press(1, 1);
+    t.press(1, 1, { altKey: true });
     t.canvas.dispatchEvent(mouse("mousemove", { clientX: 4 * cellWidth + 4, clientY: 8, buttons: 1 }, t.canvas));
     t.release(5, 1);
-    expect(t.inputs).toEqual(["\x1b[<0;1;1M", "\x1b[<32;5;1M", "\x1b[<0;5;1m"]);
+    expect(t.inputs).toEqual(["\x1b[<8;1;1M", "\x1b[<32;5;1M", "\x1b[<0;5;1m"]);
     expect(t.terminal.selectionManager.hasSelection()).toBe(false);
     expect(clipboard).toEqual([]);
     // It keeps the keyboard, as ghostty-web's own press would have given it.
@@ -280,7 +280,8 @@ describe("a press in a terminal tile whose program asked for the mouse", () => {
 describe("a program's OSC 52 copy as its drag ends", () => {
   it("is honoured 2 s after the press when it comes right after the release of a press the program took", async () => {
     const t = await tile(tracking);
-    t.press(1, 1);
+    // Handed over with Option: the drag is the program's, and so is its copy.
+    t.press(1, 1, { altKey: true });
     vi.advanceTimersByTime(2_500);
     t.release(5, 1);
     vi.advanceTimersByTime(100);
@@ -337,7 +338,8 @@ describe("what stays the app's", () => {
     t.release(2, 1, { metaKey: true });
     expect(t.inputs).toEqual([]);
     t.press(7, 1, { metaKey: true });
-    expect(t.inputs).toEqual(["\x1b[<0;7;1M"]);
+    t.release(7, 1, { metaKey: true });
+    expect(t.inputs).toEqual(["\x1b[<0;7;1M", "\x1b[<0;7;1m"]);
     t.view.unmount();
   });
 
@@ -345,8 +347,7 @@ describe("what stays the app's", () => {
     const t = await tile(`${tracking}hello world`);
     root.activeElement = root.append(new FakeNode("message box"));
     t.press(1, 1);
-    t.canvas.dispatchEvent(mouse("mousemove", { clientX: 4 * cellWidth + 4, clientY: 8, buttons: 1 }, t.canvas));
-    t.release(5, 1);
+    t.release(1, 1);
     expect(t.inputs).toEqual([]);
     expect(t.terminal.selectionManager.hasSelection()).toBe(false);
     expect(clipboard).toEqual([]);
@@ -398,13 +399,13 @@ const { RemoteTerminalPort } = await import("../src/renderer/terminal/remote-por
 describe("a release the app only inferred, in a tile", () => {
   it("CONTRACT: recovering a missed release from a later hover must not grant fresh clipboard permission", async () => {
     const t = await tile(tracking);
-    t.press(1, 1);
+    t.press(1, 1, { altKey: true });
     vi.advanceTimersByTime(60_000);
     t.canvas.dispatchEvent(mouse("mousemove", { clientX: 4, clientY: 8, buttons: 0 }, t.canvas));
     t.send(osc52("late hover overwrites clipboard"));
     expect(clipboard).toEqual([]);
     // The program still got its release.
-    expect(t.inputs).toEqual(["\x1b[<0;1;1M", "\x1b[<0;1;1m"]);
+    expect(t.inputs).toEqual(["\x1b[<8;1;1M", "\x1b[<0;1;1m"]);
     t.view.unmount();
   });
 
@@ -412,12 +413,12 @@ describe("a release the app only inferred, in a tile", () => {
     const a = await tile(tracking);
     const b = await tile(tracking);
     root.activeElement = a.canvas;
-    a.press(1, 1);
+    a.press(1, 1, { altKey: true });
     vi.advanceTimersByTime(60_000);
     b.canvas.dispatchEvent(mouse("mousemove", { clientX: 12, clientY: 8, buttons: 0 }, b.canvas));
     a.send(osc52("from the other tile's move"));
     expect(clipboard).toEqual([]);
-    expect(a.inputs).toEqual(["\x1b[<0;1;1M", "\x1b[<0;2;1m"]);
+    expect(a.inputs).toEqual(["\x1b[<8;1;1M", "\x1b[<0;2;1m"]);
     a.view.unmount();
     b.view.unmount();
   });
@@ -505,7 +506,7 @@ async function remoteTile(program: string) {
     view,
     frame,
     hostElement,
-    press: (col: number) => canvas.dispatchEvent(mouse("mousedown", { ...at(col), buttons: 1 }, canvas)),
+    press: (col: number, init: Partial<MouseInit> = {}) => canvas.dispatchEvent(mouse("mousedown", { ...at(col), buttons: 1, ...init }, canvas)),
     drag: (col: number) => canvas.dispatchEvent(mouse("mousemove", { ...at(col), buttons: 1 }, canvas)),
     // The button comes up after the view went: on whatever is under the pointer now.
     release: (col: number) => root.dispatchEvent(mouse("mouseup", { ...at(col), buttons: 0 })),
@@ -515,26 +516,26 @@ async function remoteTile(program: string) {
 describe("the view going away mid-press", () => {
   it("drawer hidden or tab switched, the port disposed first: one release, sent before the attach closes", async () => {
     const t = await remoteTile(tracking);
-    t.press(1);
+    t.press(1, { altKey: true });
     t.drag(3);
     t.port.dispose();
     t.view.unmount();
     t.release(5);
-    expect(t.wire.log).toEqual(["input \x1b[<0;1;1M", "input \x1b[<32;3;1M", "input \x1b[<0;3;1m", "close s1"]);
+    expect(t.wire.log).toEqual(["input \x1b[<8;1;1M", "input \x1b[<32;3;1M", "input \x1b[<0;3;1m", "close s1"]);
   });
 
   it("the same with the view's cleanup first", async () => {
     const t = await remoteTile(tracking);
-    t.press(1);
+    t.press(1, { altKey: true });
     t.view.unmount();
     t.port.dispose();
     t.release(5);
-    expect(t.wire.log).toEqual(["input \x1b[<0;1;1M", "input \x1b[<0;1;1m", "close s1"]);
+    expect(t.wire.log).toEqual(["input \x1b[<8;1;1M", "input \x1b[<8;1;1m", "close s1"]);
   });
 
   it("the port replaced (Reconnect): the old attach gets the release, once, and the new one nothing", async () => {
     const t = await remoteTile(tracking);
-    t.press(2);
+    t.press(2, { altKey: true });
     const next = orderedBridge();
     const replacement = new RemoteTerminalPort(next.bridge, "host", "pane", () => undefined, () => undefined);
     t.view.render({ port: replacement, autoFocus: true });
@@ -543,7 +544,7 @@ describe("the view going away mid-press", () => {
     await next.open("s2");
     next.send("s2", `${tracking}${osc52("no action in the new view")}`);
     t.release(5);
-    expect(t.wire.log).toEqual(["input \x1b[<0;2;1M", "input \x1b[<0;2;1m", "close s1"]);
+    expect(t.wire.log).toEqual(["input \x1b[<8;2;1M", "input \x1b[<8;2;1m", "close s1"]);
     expect(next.log).toEqual([]);
     expect(clipboard).toEqual([]);
     t.view.unmount();
@@ -623,7 +624,7 @@ async function mountedRemote() {
     frame,
     hostElement,
     canvas,
-    press: (col = 1) => canvas.dispatchEvent(mouse("mousedown", { ...at(col), buttons: 1 }, canvas)),
+    press: (col = 1, init: Partial<MouseInit> = {}) => canvas.dispatchEvent(mouse("mousedown", { ...at(col), buttons: 1, ...init }, canvas)),
     release: (col = 1) => canvas.dispatchEvent(mouse("mouseup", { ...at(col), buttons: 0 }, canvas)),
   };
 }
@@ -653,12 +654,12 @@ describe("the re-review's cases in a tile", () => {
     const a = await tile(tracking);
     const b = await tile(tracking);
     root.activeElement = a.canvas;
-    a.press(1, 1);
+    a.press(1, 1, { altKey: true });
     vi.advanceTimersByTime(60000);
     expect(a.hostElement.contains(root.activeElement)).toBe(true);
     b.press(1, 1);
     b.release(1, 1);
-    expect(a.inputs).toEqual(["\x1b[<0;1;1M", "\x1b[<0;1;1m"]);
+    expect(a.inputs).toEqual(["\x1b[<8;1;1M", "\x1b[<0;1;1m"]);
     expect(b.inputs).toEqual([]);
     a.send(osc52("a old gesture"));
     expect(clipboard).toEqual([]);
@@ -672,13 +673,13 @@ describe("the re-review's cases in a tile", () => {
     const a = await tile(tracking);
     const b = await tile(tracking);
     root.activeElement = a.canvas;
-    a.press(1, 1);
+    a.press(1, 1, { altKey: true });
     vi.advanceTimersByTime(60000);
     // Back by keyboard to the other tile, the pointer already over it: no move.
     root.activeElement = b.canvas;
     b.press(2, 1);
     b.release(2, 1);
-    expect(a.inputs).toEqual(["\x1b[<0;1;1M", "\x1b[<0;2;1m"]);
+    expect(a.inputs).toEqual(["\x1b[<8;1;1M", "\x1b[<0;2;1m"]);
     expect(b.inputs).toEqual(["\x1b[<0;2;1M", "\x1b[<0;2;1m"]);
     a.send(osc52("a old gesture"));
     expect(clipboard).toEqual([]);
@@ -690,7 +691,7 @@ describe("the re-review's cases in a tile", () => {
 
   it("CONTRACT: Close Window hiding the still-mounted Mac terminal must finish its held press", async () => {
     const t = await mountedRemote();
-    t.press(2);
+    t.press(2, { altKey: true });
     vi.advanceTimersByTime(60000);
     // Real StayOpen is the production Close Window path, with a fake native surface.
     const native = nativeWindow();
@@ -704,7 +705,7 @@ describe("the re-review's cases in a tile", () => {
     });
     expect(prevented).toBe(true);
     expect(t.port.state).toBe("open");
-    expect(t.w.log).toEqual(["input s1 \x1b[<0;2;1M", "input s1 \x1b[<0;2;1m"]);
+    expect(t.w.log).toEqual(["input s1 \x1b[<8;2;1M", "input s1 \x1b[<8;2;1m"]);
     t.w.send(osc52("window finish action"));
     expect(clipboard).toEqual([]);
     t.view.unmount();
@@ -714,7 +715,7 @@ describe("the re-review's cases in a tile", () => {
   it("the window shown again: the listeners are still there and a click reports as before", async () => {
     const t = await mountedRemote();
     const listening = [t.frame.listening("mousedown"), root.listening("mousedown"), root.listening("mouseup"), (window as unknown as FakeNode).listening("blur")];
-    t.press(2);
+    t.press(2, { altKey: true });
     const native = nativeWindow();
     new StayOpen(true, { onBeforeQuit() {} }).attach(native as never);
     native.emit("close", { preventDefault() {} });
@@ -726,7 +727,7 @@ describe("the re-review's cases in a tile", () => {
     root.activeElement = t.canvas;
     t.press(4);
     t.release(4);
-    expect(t.w.log).toEqual(["input s1 \x1b[<0;2;1M", "input s1 \x1b[<0;2;1m", "input s1 \x1b[<0;4;1M", "input s1 \x1b[<0;4;1m"]);
+    expect(t.w.log).toEqual(["input s1 \x1b[<8;2;1M", "input s1 \x1b[<8;2;1m", "input s1 \x1b[<0;4;1M", "input s1 \x1b[<0;4;1m"]);
     t.w.send(osc52("after the window is back"));
     expect(clipboard).toEqual(["after the window is back"]);
     t.view.unmount();
@@ -736,14 +737,83 @@ describe("the re-review's cases in a tile", () => {
 
   it("blur with a press held: one release, no clipboard window; blur with nothing held: nothing", async () => {
     const t = await tile(tracking);
-    t.press(3, 2);
+    t.press(3, 2, { altKey: true });
     vi.advanceTimersByTime(60000);
     (window as unknown as FakeNode).dispatchEvent(new Event("blur"));
-    expect(t.inputs).toEqual(["\x1b[<0;3;2M", "\x1b[<0;3;2m"]);
+    expect(t.inputs).toEqual(["\x1b[<8;3;2M", "\x1b[<8;3;2m"]);
     t.send(osc52("blur action"));
     expect(clipboard).toEqual([]);
     (window as unknown as FakeNode).dispatchEvent(new Event("blur"));
-    expect(t.inputs).toEqual(["\x1b[<0;3;2M", "\x1b[<0;3;2m"]);
+    expect(t.inputs).toEqual(["\x1b[<8;3;2M", "\x1b[<8;3;2m"]);
     t.view.unmount();
+  });
+});
+
+describe("a held-back left press in a tile whose program asked for the mouse", () => {
+  const move = (canvas: FakeNode, col: number, row: number, init: Partial<MouseInit> = {}): void => {
+    canvas.dispatchEvent(mouse("mousemove", { clientX: (col - 1) * cellWidth + 4, clientY: (row - 1) * cellHeight + 8, buttons: 1, ...init }, canvas));
+  };
+
+  it("a plain shell whose stream left a mouse mode on: a drag copies through the bridge and the pane gets nothing", async () => {
+    // What a program that ended without turning the mouse off leaves behind, then the shell's own output.
+    const t = await tile("\x1b[?1000;1002;1006h$ ls\r\nnotes.txt  todo.md\r\n$ ");
+    t.press(1, 2);
+    move(t.canvas, 5, 2);
+    move(t.canvas, 9, 2);
+    t.release(9, 2);
+    expect(clipboard).toEqual(["notes.txt"]);
+    expect(t.inputs).toEqual([]);
+    t.view.unmount();
+  });
+
+  it("a plain drag is the app's copy; an Option drag leaves the copy to the program, its OSC 52 right after the release honoured", async () => {
+    const t = await tile(`${tracking}hello world`);
+    t.press(1, 1);
+    move(t.canvas, 5, 1);
+    t.release(5, 1);
+    expect(clipboard).toEqual(["hello"]);
+    expect(t.inputs).toEqual([]);
+    vi.advanceTimersByTime(3_000);
+    t.send(osc52("with no action of the user's"));
+    expect(clipboard).toEqual(["hello"]);
+    t.press(1, 1, { altKey: true });
+    move(t.canvas, 5, 1, { altKey: true });
+    vi.advanceTimersByTime(2_500);
+    t.release(5, 1, { altKey: true });
+    expect(t.inputs).toEqual(["\x1b[<8;1;1M", "\x1b[<40;5;1M", "\x1b[<8;5;1m"]);
+    expect(clipboard).toEqual(["hello"]);
+    t.send(osc52("the program's selection"));
+    expect(clipboard).toEqual(["hello", "the program's selection"]);
+    vi.advanceTimersByTime(2_001);
+    t.send(osc52("too late"));
+    expect(clipboard).toEqual(["hello", "the program's selection"]);
+    t.view.unmount();
+  });
+
+  it("a click waits for its release, then goes whole; the program's copy right after that release is honoured", async () => {
+    const t = await tile(tracking);
+    t.press(3, 2);
+    vi.advanceTimersByTime(2_500);
+    expect(t.inputs).toEqual([]);
+    t.release(3, 2);
+    expect(t.inputs).toEqual(["\x1b[<0;3;2M", "\x1b[<0;3;2m"]);
+    t.send(osc52("after the click"));
+    expect(clipboard).toEqual(["after the click"]);
+    t.view.unmount();
+  });
+
+  it("sends nothing when the tile goes away mid-press, before or after the attach closes", async () => {
+    const first = await remoteTile(tracking);
+    first.press(1);
+    first.port.dispose();
+    first.view.unmount();
+    first.release(5);
+    expect(first.wire.log).toEqual(["close s1"]);
+    const second = await remoteTile(tracking);
+    second.press(1);
+    second.view.unmount();
+    second.port.dispose();
+    second.release(1);
+    expect(second.wire.log).toEqual(["close s1"]);
   });
 });

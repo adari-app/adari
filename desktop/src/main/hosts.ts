@@ -539,22 +539,25 @@ export class HostRegistry {
 
   /**
    * One machine's snapshot; a failure keeps the last one and marks the
-   * machine offline. Nothing is asked of a machine that refused the sign-in,
+   * machine offline (a connected machine's late answer on a session that holds is
+   * asked once more first). Nothing is asked of a machine that refused the sign-in,
    * nor of one whose new host key waits for an answer.
    */
   refresh(id: string): Promise<void> {
     const entry = this.entries.find((candidate) => candidate.descriptor.id === id);
     if (entry === undefined) return Promise.resolve();
     if ((entry.authRefused || entry.question !== null || entry.hostKeyDeclined) && entry.refreshing === null) return Promise.resolve();
-    entry.refreshing ??= this.ask(entry);
+    entry.refreshing ??= this.ask(entry, true);
     return entry.refreshing;
   }
 
   /**
    * One snapshot of `entry`, asked now (a send's fresh() asks its own instead of waiting for
    * one in flight; only an answer newer than the last one applied counts, so replies in any order agree).
+   * `onceMore` (the sidebar's own asks, never a send's check): a connected machine whose snapshot passed its deadline
+   * while its session held is asked once more at once, and turns Offline only when that one fails too.
    */
-  private ask(entry: HostEntry): Promise<void> {
+  private ask(entry: HostEntry, onceMore = false): Promise<void> {
     const self: { asking: Promise<void> | null } = { asking: null };
     self.asking = (async () => {
       entry.asked += 1;
@@ -564,10 +567,19 @@ export class HostRegistry {
       const watch = this.connectWatch(entry);
       let outcome: ConnectOutcome = "cancelled";
       try {
-        const reply = entry.backend.snapshot();
+        let reply = entry.backend.snapshot();
         // The connection that request went on (a backend picks it, or opens one, when asked).
-        const epoch = epochOf(entry.backend);
-        const topology = await reply;
+        let epoch = epochOf(entry.backend);
+        let topology: SessionTopology;
+        try {
+          topology = await reply;
+        } catch (error) {
+          if (!onceMore || !this.lateOnLiveSession(entry, error, number, epoch)) throw error;
+          // One late answer on a link that stalls: asked once more, now, on the same session.
+          reply = entry.backend.snapshot();
+          epoch = epochOf(entry.backend);
+          topology = await reply;
+        }
         if (watch !== null) {
           const up = entry.backend.connectedAt?.() ?? null;
           if (up !== null && up >= watch.started) watch.add("ssh", up - watch.started);
@@ -627,6 +639,22 @@ export class HostRegistry {
       }
     })();
     return self.asking;
+  }
+
+  /**
+   * The snapshot `number` of a connected machine passed its deadline, and the session it went on (`epoch`) still
+   * holds (a relay request's deadline fails that request alone): not yet a reason to say Offline. A closed session
+   * (another deadline on the exec path ends it), a refused sign-in, a host key, a Herdr not running: Offline at once.
+   */
+  private lateOnLiveSession(entry: HostEntry, error: unknown, number: number, epoch: number | null): boolean {
+    return (
+      error instanceof RequestTimedOutError &&
+      this.entries.includes(entry) &&
+      entry.state === "connected" &&
+      number > entry.answered &&
+      epoch !== null &&
+      epochOf(entry.backend) === epoch
+    );
   }
 
   /**
@@ -693,8 +721,18 @@ export class HostRegistry {
           // A stream that ran and ended (its relay went, the connection with it): a snapshot now reconnects,
           // relay first, and asks again. One that never started (relay off, refused) waits for a new connection.
           if (started && reason !== relayOffReason && this.entries.includes(entry)) {
+            const on = entry.eventsEpoch;
             entry.eventsEpoch = null;
             void this.refresh(entry.descriptor.id);
+            // Its session closed (the snapshot now goes on another connection, or none is held): the row says
+            // Offline at once, its last snapshot kept as last known, until a snapshot answers. Herdr ending the
+            // stream on a session that holds says nothing.
+            queueMicrotask(() => {
+              if (!this.entries.includes(entry) || entry.state !== "connected" || epochOf(entry.backend) === on) return;
+              entry.state = "offline";
+              this.life.observe(this.lifeHost(entry));
+              this.changed();
+            });
           }
         },
       },
@@ -838,15 +876,16 @@ export class HostRegistry {
   }
 
   /**
-   * Refreshes every machine every `intervalMs`; a machine whose sidebar events are live
-   * only when its last snapshot is `backstopMs` old (the events bring the rest).
+   * Refreshes every machine every `intervalMs`; a connected machine whose sidebar events are live
+   * only when its last snapshot is `backstopMs` old (the events bring the rest), an Offline one on every tick.
    */
   start(intervalMs: number, backstopMs: number = sidebarBackstopMs): void {
     this.stop();
     this.timer = setInterval(() => {
       const now = this.now();
       for (const entry of this.entries) {
-        if (entry.eventsLive && entry.fetchedAtMs !== null && now - entry.fetchedAtMs < backstopMs) continue;
+        // Offline, a machine is asked on every tick whatever the age of its last good snapshot.
+        if (entry.state === "connected" && entry.eventsLive && entry.fetchedAtMs !== null && now - entry.fetchedAtMs < backstopMs) continue;
         void this.refresh(entry.descriptor.id);
       }
     }, intervalMs);

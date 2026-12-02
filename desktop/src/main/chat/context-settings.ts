@@ -7,7 +7,9 @@
 // under. At most 64 KB of a file is read (a larger one is passed over), only
 // the auto-compact keys are kept (context-meter.ts keepCompactSettings), and
 // nothing of them is logged. A file is read again at most once a minute, and
-// at once on a reconnect (the key carries the connection).
+// at once on a reconnect (the key carries the connection). The menu above the
+// message box reads Claude Code's plugin list and the same three files'
+// enabledPlugins through readSettingsFile (main/chat/slash-entries.ts).
 
 import {
   codexCompactLimit,
@@ -49,6 +51,16 @@ export async function readBounded(reader: TranscriptFileReader, path: string, li
   }
 }
 
+/**
+ * A settings file's text, read only when its real location (symlinks followed) is inside `home` and it is at
+ * most `limit` bytes; null otherwise. A reader without realpath relies on the path's own checks.
+ */
+export async function readSettingsFile(reader: SettingsFileReader, home: string, path: string, limit = settingsReadLimit): Promise<string | null> {
+  let real: string | null = path;
+  if (reader.realpath !== undefined) real = await reader.realpath(path).catch(() => null);
+  return real !== null && isConfinedPath(real, home) ? readBounded(reader, real, limit) : null;
+}
+
 interface Cached {
   readonly at: number;
   readonly limits: Promise<ContextLimits>;
@@ -79,16 +91,7 @@ export class ContextSettings {
     const home = (await reader.home?.().catch(() => null)) ?? null;
     const paths = home === null ? [] : contextSettingsPaths(format, transcriptPath, cwd, home);
     // A file whose real location (symlinks followed) is outside home is not read.
-    const confined = async (path: string): Promise<string | null> => {
-      if (home === null) return null;
-      if (reader.realpath === undefined) return path;
-      const real = await reader.realpath(path).catch(() => null);
-      return real !== null && isConfinedPath(real, home) ? real : null;
-    };
-    const readConfined = async (path: string): Promise<string | null> => {
-      const real = await confined(path);
-      return real === null ? null : readBounded(reader, real);
-    };
+    const readConfined = (path: string): Promise<string | null> => (home === null ? Promise.resolve(null) : readSettingsFile(reader, home, path));
     if (format === "codex") {
       const file = paths[0];
       const text = file === undefined ? null : await readConfined(file.path);

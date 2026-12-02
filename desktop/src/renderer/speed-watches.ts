@@ -13,8 +13,9 @@
 import { foldKind } from "./chat/bubble-fold";
 import type { ChatTimeline } from "../shared/chat/model";
 import type { PendingMessage } from "../shared/chat/pending";
-import type { ChatUpdateEvent } from "../shared/ipc-contract";
-import { SpeedWatch, type SendOutcome, type SpeedRecord } from "../shared/speed-record";
+import type { ChatUpdateEvent, CommandAnswerEvent, SendReceipt } from "../shared/ipc-contract";
+import { commandReadMs } from "./chat/command-rows";
+import { SpeedWatch, type CommandAnswerWord, type SendOutcome, type SpeedRecord } from "../shared/speed-record";
 
 /** Whether the page times anything (tests turn it off to show the same steps run without it). */
 export const speedTiming = { on: true };
@@ -247,17 +248,39 @@ export class SendTimes {
     }
   }
 
-  /** A slash command's Send, timed to its write (its own row, no bubble); `sent` its own promise, handed back. */
-  command<T>(kind: string | null | undefined, sent: () => Promise<T>): Promise<T> {
+  /**
+   * A slash command's Send, timed to its write (its own row, no bubble); `sent` its own promise, handed back. With
+   * `word` (a Codex command's), the record waits for its answer read's word (shown, or why none showed) and keeps it
+   * after the outcome; its steps and total still end at the write. Nothing waits on the record. A refused Send hands
+   * `word` no receipt, so its listener lets go at once (timed or not).
+   */
+  command<T>(kind: string | null | undefined, sent: () => Promise<T>, word?: (receipt: T | undefined) => Promise<CommandAnswerWord | null>): Promise<T> {
     const watch = this.start(kind);
     const answer = sent();
     if (watch !== null) {
       answer.then(
-        () => {
+        (receipt) => {
           watch.mark("write");
-          watch.finish("command");
+          if (word === undefined) {
+            watch.finish("command");
+            return;
+          }
+          const wrote = this.place.now();
+          word(receipt).then(
+            (found) => watch.finish("command", wrote, found ?? undefined),
+            () => watch.finish("command", wrote),
+          );
         },
-        () => watch.finish("failed"),
+        () => {
+          watch.finish("failed");
+          void word?.(undefined).catch(() => undefined);
+        },
+      );
+    } else if (word !== undefined) {
+      // Not timed: the listener a caller made for the word still ends.
+      answer.then(
+        (receipt) => void word(receipt).catch(() => undefined),
+        () => void word(undefined).catch(() => undefined),
       );
     }
     return answer;
@@ -265,6 +288,51 @@ export class SendTimes {
 }
 
 export const sendTimes = new SendTimes();
+
+/** How main tells the page a command's answer (the bridge's onCommandAnswer). */
+type CommandAnswerListen = (listener: (event: CommandAnswerEvent) => void) => () => void;
+
+/**
+ * The word a Codex command's timing keeps (SendTimes.command), listened for from the moment its Send begins (main may
+ * tell the answer before the receipt): "shown" for an answer with rows, main's word for one that is none, "untold"
+ * when nothing came for the receipt's answer id within `bound` of the receipt, null for a receipt with no answer id.
+ * It stops listening as it answers; nothing else waits on it.
+ */
+export function commandAnswerWord(listen: CommandAnswerListen | undefined, hostId: string, paneId: string, bound: number = commandReadMs): (receipt: SendReceipt | void) => Promise<CommandAnswerWord | null> {
+  const told = new Map<string, CommandAnswerWord | null>();
+  let waiting: { readonly id: string; readonly done: (word: CommandAnswerWord | null) => void } | null = null;
+  const wordOf = (event: CommandAnswerEvent): CommandAnswerWord | null =>
+    event.answer.kind !== "none" && event.answer.text !== "" ? "shown" : event.word ?? null;
+  const detach =
+    listen?.((event) => {
+      if (event.hostId !== hostId || event.paneId !== paneId) return;
+      if (waiting?.id === event.answerId) waiting.done(wordOf(event));
+      else if (told.size < 4) told.set(event.answerId, wordOf(event));
+    }) ?? (() => undefined);
+  return (receipt) => {
+    const id = receipt?.commandAnswerId;
+    if (id === undefined || listen === undefined) {
+      detach();
+      return Promise.resolve(null);
+    }
+    if (told.has(id)) {
+      detach();
+      return Promise.resolve(told.get(id)!);
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => waiting?.done("untold"), bound);
+      waiting = {
+        id,
+        done: (word) => {
+          clearTimeout(timer);
+          waiting = null;
+          detach();
+          resolve(word);
+        },
+      };
+    });
+  };
+}
 
 /**
  * A Terminal shown, from its port's making (the view came on screen) to its first bytes drawn: `engine`, until its

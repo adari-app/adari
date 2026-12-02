@@ -144,6 +144,33 @@ export function keepCompactSettings(text: string): KeptCompactSettings | null {
   return out;
 }
 
+/** A plugin's key in Claude Code's plugin list and settings: `<plugin>@<marketplace>`, plain characters only. */
+const pluginKeyRule = /^[A-Za-z][A-Za-z0-9_.-]{0,63}@[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+export const isPluginKey = (key: string): boolean => pluginKeyRule.test(key);
+
+/**
+ * A settings file's text for the menu above the message box: only its `enabledPlugins` map, each well-formed
+ * plugin key with whether it is switched on (true) or named otherwise (off); nothing else of the file is kept.
+ * Null when the file is not a JSON object (damaged); an empty map when it names no plugin.
+ */
+export function keepEnabledPlugins(text: string): ReadonlyMap<string, boolean> | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(value)) return null;
+  const out = new Map<string, boolean>();
+  const enabled = value["enabledPlugins"];
+  if (!isRecord(enabled)) return out;
+  for (const [key, on] of Object.entries(enabled)) {
+    if (isPluginKey(key)) out.set(key, on === true);
+  }
+  return out;
+}
+
 /** The files in order (user, project, local): a later file's key wins, an env name each on its own. */
 export function mergeCompactSettings(files: readonly { readonly kind: SettingsFileKind; readonly settings: KeptCompactSettings }[]): CompactSettings {
   const from: Partial<Record<CompactKey, SettingsFileKind>> = {};

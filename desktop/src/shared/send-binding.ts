@@ -37,6 +37,12 @@ export interface SendBinding {
    */
   readonly queuesWhileWorking?: boolean;
   /**
+   * A `/` line typed in the box for Grok (slash-command.ts grokTypesLine): main types it, then reads it back and
+   * presses Return, only while the pane and Grok read ready and its box reads empty; otherwise nothing is typed and
+   * it goes as a message. Ignored for any other agent or line.
+   */
+  readonly typedLine?: boolean;
+  /**
    * A pick that was held (made while the agent worked or asked something) going now, to Claude Code or Codex: right
    * before its text main reads the pane's screen once, and a question any of the readers knows ("Switch model?"
    * included), a screen that is not the agent's empty input box, or a read that fails refuses it with
@@ -127,6 +133,7 @@ export function isSendBinding(value: unknown): value is SendBinding {
     isRun(v["run"]) &&
     (v["atPromptOnly"] === undefined || typeof v["atPromptOnly"] === "boolean") &&
     (v["queuesWhileWorking"] === undefined || typeof v["queuesWhileWorking"] === "boolean") &&
+    (v["typedLine"] === undefined || typeof v["typedLine"] === "boolean") &&
     (v["readsScreen"] === undefined || typeof v["readsScreen"] === "boolean")
   );
 }

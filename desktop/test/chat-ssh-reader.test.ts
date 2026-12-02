@@ -35,6 +35,11 @@ class FakeSftp {
     if (data === undefined) cb(Object.assign(new Error("No such file"), { code: 2 }), { size: 0 });
     else cb(undefined, { size: data.length });
   }
+  realpath(file: string, cb: (error: unknown, real: string) => void): void {
+    if (this.hang) return;
+    if (this.files.has(file)) cb(undefined, file);
+    else cb(Object.assign(new Error("No such file"), { code: 2 }), "");
+  }
   open(file: string, _flags: string, cb: (error: unknown, handle: Buffer) => void): void {
     const data = this.files.get(file);
     if (data === undefined) cb(Object.assign(new Error("No such file"), { code: 2 }), Buffer.alloc(0));
@@ -135,6 +140,16 @@ describe("the SSH transcript reader", () => {
     await instance.locate(ref);
     clients[0]!.output = Buffer.alloc(maxLocateOutputBytes + 1, 0x61);
     await expect(instance.locate(ref)).rejects.toThrow("more than a path");
+  });
+
+  it("a checked realpath: the path, null when the server says it is not there, a rejection at a missed deadline (realpath: null)", async () => {
+    const { instance, sftp } = reader(new FakeSftp(), 20);
+    sftp.files.set(path, Buffer.from("abc"));
+    expect(await instance.realpathChecked(path)).toBe(path);
+    expect(await instance.realpathChecked("/gone/a.json")).toBeNull();
+    sftp.hang = true;
+    await expect(instance.realpathChecked(path)).rejects.toThrow("did not finish");
+    expect(await instance.realpath(path)).toBeNull();
   });
 
   it("drops the connection at a missed deadline and reconnects next time", async () => {

@@ -64,7 +64,7 @@ import type { HostView } from "../../shared/ipc-contract";
 import { agentKind, agentSession } from "../../shared/send-binding";
 import { PaneReadGate } from "../../shared/chat/live-reader";
 import { episodeOf, type StopBinding } from "../../shared/agent-stop";
-import { agyInputClear } from "../../shared/agy-input";
+import { agyInputClear, agyViewHintRow, agyViewOpenText, readAgyView } from "../../shared/agy-input";
 import { answerPrompt, readWithColumns } from "../../shared/prompt/answerer";
 import {
   agyKind,
@@ -628,6 +628,7 @@ export class PromptService {
       return (status !== "idle" && status !== "done") || agent?.inputPending === true ? "wait" : null;
     };
     const deadline = this.clock.now() + fieldWaitMs;
+    let agyEscUsed = false;
     while (this.clock.now() < deadline) {
       await this.clock.sleep(fieldPollMs);
       if (!(await this.hosts.fresh(hostId))) continue;
@@ -640,6 +641,24 @@ export class PromptService {
         screen = await this.gate.reading(keyOf(hostId, paneId), () => calls.paneRead(paneId, promptReadLines));
       } catch {
         continue;
+      }
+      const view = binding.kind?.toLowerCase() === agyKind ? readAgyView(screen) : null;
+      if (view !== null) {
+        if (view.kind === "running" || agyEscUsed) return notSent(agyViewOpenText);
+        const beforeEsc = destination();
+        if (beforeEsc !== null) return notSent(beforeEsc === "wait" ? `${binding.name} is not waiting for text now` : beforeEsc);
+        agyEscUsed = true;
+        try {
+          await backend.agentKeys(paneId, ["Escape"]);
+        } catch {
+          return notSent(agyViewOpenText);
+        }
+        try {
+          screen = await this.gate.reading(keyOf(hostId, paneId), () => calls.paneRead(paneId, promptReadLines));
+        } catch {
+          return notSent(agyViewOpenText);
+        }
+        if (readAgyView(screen) !== null || agyViewHintRow(screen)) return notSent(agyViewOpenText);
       }
       if (!showsInputPrompt(screen, binding.kind)) continue;
       // Right before the text, nothing awaited after: the same destination, still ready.

@@ -89,9 +89,9 @@ export function useResumeOffer(host: HostView, row: SidebarRow): ResumeOffer | n
   const topology = row.isAgent ? null : (host.topology ?? null);
   const pane = topology?.panes.find((candidate) => candidate.paneID === row.paneID);
   const exited = topology === null || pane === undefined ? null : life.exited(host, pane, topology);
-  // Grok's chip needs the start commands too.
-  // Cursor's too.
-  const wanted = exited !== null && (exited.kind === "claude" || exited.kind === "codex" || exited.kind === "grok" || exited.kind === "cursor");
+  // Grok's, Cursor's and Antigravity CLI's chips need the start commands too.
+  const wanted =
+    exited !== null && (exited.kind === "claude" || exited.kind === "codex" || exited.kind === "grok" || exited.kind === "cursor" || exited.kind === "agy");
   useEffect(() => {
     if (wanted) startCommandsStore.load(window.herdrDesktop, host.id, connection);
   }, [wanted, host.id, connection]);

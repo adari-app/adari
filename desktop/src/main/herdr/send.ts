@@ -3,10 +3,12 @@
 // CompanionMessageSender.deliver; CompanionInboxStore.sendMessage), the Send
 // mode only (the desktop has no Insert):
 //
-// - a Claude or Codex agent gets Herdr's `agent.prompt` (never a paste: Claude
-//   Code takes a paste as a possible image paste);
-// - any other agent gets one `pane.send_input`: the text as one bracketed
-//   paste (`ESC[200~ … ESC[201~`) and exactly one Return;
+// - a Claude, Codex or Antigravity CLI ordinary message gets Herdr's
+//   `agent.prompt` (never a paste: Claude Code takes a paste as a possible
+//   image paste; Antigravity CLI runs its screen read first);
+// - any other agent (and an Antigravity CLI slash command line from the box)
+//   gets one `pane.send_input` or bracketed paste (`ESC[200~ … ESC[201~`) and
+//   exactly one Return;
 // - a shell takes one line, typed plain, and its Return (a line break would run
 //   each line as a command: refused with the pane-life note);
 // - control characters are refused, nothing is sent, the text is kept.
@@ -33,6 +35,8 @@ import { agentKind, runsAgent, agentSession, isCompactCommand, notAtPromptText, 
 import { matchPrompt, showsInputPrompt } from "../../shared/prompt/matcher";
 import { APIError, type AgentInfo, type TopologyPaneInfo } from "./wire";
 import { isSlashCommand } from "../../shared/slash-command";
+import { codexClearedScreen, codexCommandAnswer } from "../../shared/codex-command";
+import type { CommandAnswerWord } from "../../shared/speed-record";
 import { catalogAgentNames } from "../../shared/model-catalog";
 import {
   afterPrompt,
@@ -52,9 +56,20 @@ import {
   type PulledRow,
   type TakeBackTurn,
 } from "./claude-box";
-import { agyBoxEmpty, agyInputClear, agySendReadMs } from "../../shared/agy-input";
+import {
+  agyBoxEmpty,
+  agyClearedScreen,
+  agyInputClear,
+  agyPreSendReadMs,
+  agySendReadMs,
+  agyViewHintRow,
+  agyViewOpenText,
+  newAgyCommandResult,
+  readAgyView,
+  type AgyCommandAnswer,
+} from "../../shared/agy-input";
 import { agySurvey } from "../../shared/prompt/matcher";
-import { agyAskingPane, answerTexts } from "../../shared/prompt/view";
+import { agyAskingPane, answerTexts, showsAgyQuestion } from "../../shared/prompt/view";
 import { claudeBoxTexts, imagePaths, sendProofBoundMs } from "../../shared/claude-screen";
 import { shellCommand } from "../../shared/chat/pending";
 import { startScreenKinds, startScreenNotSent, startScreenWhy } from "../../shared/prompt/start-screen";
@@ -75,6 +90,7 @@ import {
   grokFilesTuple,
   grokScreenTuple,
   grokTarget,
+  grokTypedRead,
   readGrokScreen,
   sameGrokTuple,
   type GrokFiles,
@@ -92,7 +108,7 @@ export const returnKey = "Enter";
 /** How a message reaches its pane. */
 export type MessageRoute = "prompt" | "paste";
 
-export const promptKinds: ReadonlySet<string> = new Set(["claude", "codex"]);
+export const promptKinds: ReadonlySet<string> = new Set(["claude", "codex", "agy"]);
 
 /** Why a message was not sent; its text stays in the composer. */
 export type MessageRefusal = "empty" | "controlCharacters" | "noBracketedPaste" | "terminalNotAttached";
@@ -144,14 +160,14 @@ export function payload(
 
 /** CompanionMessageRoute.route for Send. */
 export function messageRoute(isAgent: boolean, kind: string | null): MessageRoute {
-  return isAgent && kind !== null && promptKinds.has(kind) ? "prompt" : "paste";
+  return isAgent && kind !== null && promptKinds.has(kind.toLowerCase()) ? "prompt" : "paste";
 }
 
 /** What one Send does. */
 export type SendPlan =
   | { readonly kind: "prompt"; readonly text: string }
   | { readonly kind: "input"; readonly text: string; readonly keys: readonly string[] }
-  /** A Claude or Codex command line: typed as characters, then its Return. */
+  /** A Claude or Codex command line (or a typed command main made): typed as characters, then its Return. */
   | { readonly kind: "typed"; readonly text: string; readonly keys: readonly string[] }
   | { readonly kind: "refused"; readonly reason: string };
 
@@ -164,13 +180,17 @@ export type SendPlan =
 export function planSend(text: string, target: { readonly isAgent: boolean; readonly kind: string | null }, typedCommand = false): SendPlan {
   if (text.trim() === "") return { kind: "refused", reason: refusalTexts.empty };
   if (!target.isAgent && needsPaste(text)) return { kind: "refused", reason: oneLineNote };
-  const route = messageRoute(target.isAgent, target.kind);
+  // Antigravity CLI slash command lines from the box take the paste + Return route,
+  // so choose that route before picking refusal wording or framing.
+  const agyBoxCommand = !typedCommand && target.isAgent && target.kind?.toLowerCase() === "agy" && isSlashCommand(text);
+  const route: MessageRoute = agyBoxCommand ? "paste" : messageRoute(target.isAgent, target.kind);
   // An agent.prompt is never a paste, so its lines need no paste mode (CompanionMessageFraming.pasteMode).
   const framed = payload(text, route === "prompt" || target.isAgent ? true : null);
   if (!framed.ok) return { kind: "refused", reason: refusalText(framed.refusal, route) };
-  if (route === "prompt" && isSlashCommand(text)) return { kind: "typed", text: text.trim(), keys: [returnKey] };
-  // A model pick main made for Grok or Cursor (`/model …`) is typed as characters too, never pasted.
+  // A model pick or Compact main made for Grok, Cursor or Antigravity CLI is typed as characters, never pasted
+  // (and a "/" line typed for Grok, when main's typed command for it holds).
   if (typedCommand && target.isAgent && isSlashCommand(text) && !needsPaste(text)) return { kind: "typed", text: text.trim(), keys: [returnKey] };
+  if (route === "prompt" && isSlashCommand(text)) return { kind: "typed", text: text.trim(), keys: [returnKey] };
   if (route === "prompt") return { kind: "prompt", text };
   return { kind: "input", text: framed.text, keys: [returnKey] };
 }
@@ -210,7 +230,7 @@ export function promptRefusal(error: APIError): string {
  */
 export const notTakenText = (name: string): string => `Not sent: ${name} did not take the message. It is still in the box.`;
 /** The agent's name for that note. */
-const takerNames: Record<string, string> = { claude: "Claude Code", codex: "Codex", grok: "Grok", cursor: "Cursor" };
+const takerNames: Record<string, string> = { claude: "Claude Code", codex: "Codex", grok: "Grok", cursor: "Cursor", agy: "Antigravity CLI" };
 export function takerName(kind: string | null | undefined): string {
   return kind == null ? "the agent" : (takerNames[kind.toLowerCase()] ?? "the agent");
 }
@@ -321,6 +341,32 @@ export interface SendSite {
    * pane Herdr says is idle or done. Absent: no read here, so nothing is written to such a pane.
    */
   agyScreen?(): Promise<string | null>;
+  /**
+   * Reads the pane's screen for a slash command's answer (`promptReadLines`, the 40-line window of `agyScreen`): on an
+   * Antigravity CLI pane after its Return (absent there: `agyScreen`); on a Codex pane once before the line is typed and
+   * after its Return (absent there: no read and no answer).
+   */
+  commandRead?: CommandRead;
+  /**
+   * Receives the answer read asynchronously after a slash command's Return to an Antigravity CLI or Codex pane (absent:
+   * no read for it, before or after); a Codex command's also with its word (shown, or why none showed).
+   */
+  commandAnswer?(answer: AgyCommandAnswer, word?: CommandAnswerWord): void;
+  /** Wait between Antigravity CLI post-Return / post-Esc reads (defaults to 250 ms; injected in tests). */
+  agyPause?(): Promise<void>;
+  /** Clock for the 4 s post-Return answer deadline (defaults to Date.now; injected in tests). */
+  agyNow?(): number;
+  /** Shared one-Esc pre-send budget across stages of a single send (e.g. Compact / Model pick ready + sendBound). */
+  readonly agyEscBudget?: AgyEscBudget;
+  /** Notifies the pane's screen watch with a screen read after an Antigravity CLI slash command. */
+  agyNoteScreen?(screen: string): void;
+  /**
+   * Told once when a read of an Antigravity CLI or Codex pane's screen after the Return of a command line that is
+   * exactly `/clear` (from the box) shows the CLI's cleared start screen (agyClearedScreen, codexClearedScreen),
+   * within the answer read's bound and with the pane, its run and its terminal input as at the Return. The read is the
+   * command answer's own: nothing is read for it.
+   */
+  agyCleared?(): void;
   /**
    * The pane's screen read now as `kind`'s question card reads it, through the pane's read gate; null when the read
    * failed or crossed a reconnect. Asked only for a held pick to Claude Code or Codex (SendBinding.readsScreen), the
@@ -433,8 +479,8 @@ export const noReturnWhy: Record<Mismatch, string> = {
  * One Send bound to the pane the user chose. Text that cannot go is refused first;
  * then a fresh snapshot must still show the pane, terminal, agent kind and
  * session the user saw, else nothing is written and the note says why (the text
- * stays). A Claude or Codex message goes as `agent.prompt` (Herdr gates it); a
- * shell line as one `pane.send_input`; any other agent's text as one paste
+ * stays). A Claude, Codex or Antigravity CLI ordinary message goes as `agent.prompt` (Herdr gates it); a
+ * shell line as one `pane.send_input`; any other agent's text (and an Antigravity CLI command line from the box) as one paste
  * (`pane.send_text`), checked again (`fresh`: the latest snapshot while the relay's
  * events keep it current; a fresh one otherwise), then its Return by
  * `agent.send_keys` (Herdr gates it). A paste whose pane changed before its
@@ -444,8 +490,11 @@ export const noReturnWhy: Record<Mismatch, string> = {
  * throws the note.
  */
 export async function sendBound(site: SendSite, paneID: string, text: string, expected: SendBinding, command?: TypedCommand): Promise<void> {
-  const after: { watch?: () => Promise<SendCheck> } = {};
-  await inPaneTurn(site.writer, paneID, () => sendBoundNow(site, paneID, text, expected, command, after));
+  const after: { watch?: () => Promise<SendCheck>; commandAnswer?: () => Promise<void> } = {};
+  const sendGen = beginPaneSend(site.writer, paneID);
+  await inPaneTurnQuiet(site.writer, paneID, () => sendBoundNow(site, paneID, text, expected, command, after, sendGen));
+  // Post-Return slash command answer reading runs outside the pane turn and never holds the send or box open.
+  if (after.commandAnswer !== undefined) void after.commandAnswer();
   // A check that ended unknown: Claude Code's record is read on past the pane's turn (the next Send need not wait).
   if (after.watch !== undefined) site.checked?.(await after.watch());
 }
@@ -469,6 +518,42 @@ export interface TypedCommand {
   shows(command: string): Promise<TypedReadBack>;
   /** The wait between two reads of the read-back (typedReadBackStepMs when not given). */
   pause?(): Promise<void>;
+  /**
+   * "message": a `/` line typed in the box for Grok. While the pane and the agent do not both read ready (atPrompt),
+   * or `ready` says no, nothing is typed and the text goes as a message instead (the paste route, its own rules);
+   * never a refusal. Its Return also goes only while they read ready. Unset: `ready`'s answer refuses the Send.
+   */
+  readonly otherwise?: "message";
+}
+
+/**
+ * The typed command for a `/` line typed in the box for Grok, over `read` (the pane's screen): ready only when
+ * Grok's box reads empty (the check its Model pick makes), read back until the box holds exactly the line; anything
+ * else sends the line as a message, nothing typed (`otherwise`).
+ */
+export function grokTypedLine(read: () => Promise<string>, pause?: () => Promise<void>): TypedCommand {
+  return {
+    ready: async () => {
+      let screen: string;
+      try {
+        screen = await read();
+      } catch {
+        return "the pane did not answer";
+      }
+      const grok = readGrokScreen(screen);
+      if (grok === null) return "its box is not on the screen";
+      return grok.draft === "" ? null : "its box has text in it";
+    },
+    shows: async (command) => {
+      try {
+        return grokTypedRead(await read(), command);
+      } catch {
+        return "differs";
+      }
+    },
+    otherwise: "message",
+    ...(pause === undefined ? {} : { pause }),
+  };
 }
 
 /** What a typed command's read-back saw (TypedCommand.shows). */
@@ -503,7 +588,7 @@ export function typedCommandLeftText(name: string, command: string, moved: boole
  * again when its turn comes; a refused one does not hold up the next. A Cursor
  * pick's whole walk through its menu is one such turn.
  */
-export function inPaneTurn<T>(writer: PaneWriter, paneID: string, work: () => Promise<T>): Promise<T> {
+function inPaneTurnQuiet<T>(writer: PaneWriter, paneID: string, work: () => Promise<T>): Promise<T> {
   let panes = sendQueues.get(writer);
   if (panes === undefined) {
     panes = new Map();
@@ -523,8 +608,65 @@ export function inPaneTurn<T>(writer: PaneWriter, paneID: string, work: () => Pr
   return turn;
 }
 
+export function inPaneTurn<T>(writer: PaneWriter, paneID: string, work: () => Promise<T>): Promise<T> {
+  beginPaneSend(writer, paneID);
+  return inPaneTurnQuiet(writer, paneID, work);
+}
+
 /** Per machine (its writer) and pane: the end of the last Send queued. */
 const sendQueues = new WeakMap<PaneWriter, Map<string, Promise<void>>>();
+
+interface PaneSendState {
+  gen: number;
+  abort?: () => void;
+}
+
+/** Per machine (its writer) and pane: newest send generation and abort wake-up for any background answer read. */
+const paneSends = new WeakMap<PaneWriter, Map<string, PaneSendState>>();
+
+function paneSendState(writer: PaneWriter, paneID: string): PaneSendState {
+  let panes = paneSends.get(writer);
+  if (panes === undefined) {
+    panes = new Map();
+    paneSends.set(writer, panes);
+  }
+  let state = panes.get(paneID);
+  if (state === undefined) {
+    state = { gen: 0 };
+    panes.set(paneID, state);
+  }
+  return state;
+}
+
+function beginPaneSend(writer: PaneWriter, paneID: string): number {
+  const state = paneSendState(writer, paneID);
+  state.gen += 1;
+  const abort = state.abort;
+  state.abort = undefined;
+  abort?.();
+  return state.gen;
+}
+
+function isPaneSendCurrent(writer: PaneWriter, paneID: string, gen: number): boolean {
+  return paneSendState(writer, paneID).gen === gen;
+}
+
+function sleepAbortable(writer: PaneWriter, paneID: string, gen: number, ms: number): Promise<void> {
+  if (ms <= 0 || !isPaneSendCurrent(writer, paneID, gen)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const state = paneSendState(writer, paneID);
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (state.abort === finish) state.abort = undefined;
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    state.abort = finish;
+  });
+}
 
 /**
  * The agent run in the pane by the latest snapshot (BoxRun); null when the pane, its terminal
@@ -660,12 +802,20 @@ async function sendBoundNow(
   text: string,
   expected: SendBinding,
   command: TypedCommand | undefined,
-  after: { watch?: () => Promise<SendCheck> },
+  after: { watch?: () => Promise<SendCheck>; commandAnswer?: () => Promise<void> },
+  sendGen: number,
 ): Promise<void> {
-  const typedCommand = command !== undefined;
+  let typedCommand = command !== undefined;
   const early = planSend(text, { isAgent: expected.isAgent, kind: expected.kind }, typedCommand);
   if (typedCommand && early.kind !== "typed") throw new Error("Not sent: that command cannot be typed.");
   if (early.kind === "refused") throw new Error(early.reason);
+  // A named Codex session's command baseline starts beside the snapshot. A sessionless pane can use the identical
+  // screen read by its start-screen guard, which runs after the snapshot. Ordinary messages need no baseline.
+  const codexCommand = codexCommandLine(site, expected, early, command);
+  const codexBeforeDeadline = Date.now() + agySendReadMs;
+  const useStartScreen = codexCommand !== null && expected.session === null && site.startScreen !== undefined;
+  let codexBefore = codexCommand === null || useStartScreen ? null : startCodexBeforeRead(() => codexCommand.read(), codexBeforeDeadline);
+  let codexBeforeScreen: string | null = null;
   // A message never joins text already in Claude Code's box.
   const box = early.kind === "prompt" && expected.isAgent && expected.kind === "claude" ? site.box : undefined;
   const name = expected.kind ?? "the agent";
@@ -741,12 +891,28 @@ async function sendBoundNow(
   // before each write (nothing written, or no Return), as a pick's keys stop (pickCheck).
   const typedInputs = command === undefined ? undefined : site.inputGeneration?.();
   const typedMoved = (): boolean => command !== undefined && site.inputGeneration?.() !== typedInputs;
+  // A "/" line typed for Grok that cannot go typed goes as a message: nothing typed, the snapshot's checks again.
+  const asMessage = (): void => {
+    command = undefined;
+    typedCommand = false;
+    plan = checkNow();
+  };
+  const messageWhenNotReady = (): void => {
+    if (command?.otherwise === "message" && !atPrompt(site.pane(), site.agent())) asMessage();
+  };
+  if (command !== undefined) {
+    messageWhenNotReady();
+  }
   if (command !== undefined) {
     if (expected.atPromptOnly === true && !atPrompt(site.pane(), site.agent())) throw new Error(notAtPromptText);
     const why = await command.ready();
-    if (why !== null) throw new Error(why);
-    if (typedMoved()) throw new Error(typedCommandChangedText);
-    plan = checkNow();
+    if (why !== null && command.otherwise === "message") asMessage();
+    else {
+      if (why !== null) throw new Error(why);
+      if (typedMoved()) throw new Error(typedCommandChangedText);
+      plan = checkNow();
+      messageWhenNotReady();
+    }
   }
   // A Codex pane with no session may show Codex's hook review while Herdr says
   // idle, where a Return picks a choice (and Grok Build's, Cursor Agent's or Gemini CLI's own
@@ -755,25 +921,77 @@ async function sendBoundNow(
   // Send (nothing written, the text kept).
   const screen = startScreenGuard(site, expected);
   if (screen !== null) {
-    if (!(await screen.guard.read(screen.kind, screen.terminalID))) throw new Error(screenRefusal(screen));
+    // Its screen, awaited here before the text, came before the Return: it is the command line's read from before.
+    const clear = useStartScreen
+      ? await screen.guard.read(screen.kind, screen.terminalID, (text) => {
+          codexBeforeScreen = text;
+        })
+      : await screen.guard.read(screen.kind, screen.terminalID);
+    if (!clear) throw new Error(screenRefusal(screen));
     // The read was awaited: the snapshot's checks again, nothing awaited from here to the write.
     plan = checkNow();
+  } else if (useStartScreen && Date.now() < codexBeforeDeadline) {
+    // A session acquired during the snapshot no longer needs the start guard. Its read is waited for within what is
+    // left of the bound, and still counts when it settles before the Return. Past the bound none is started, as on
+    // main: nothing is added in front of the write (no answer is read; the send's word is beforeLate).
+    codexBefore = startCodexBeforeRead(() => codexCommand.read(), codexBeforeDeadline);
   }
   // Antigravity CLI says done (or idle) while one of its questions shows, where a digit or a Return answers it. On an
   // agy pane Herdr says is idle or done (by the snapshot just checked: nothing awaited since), its screen is read now,
-  // the last thing awaited before the text: only a read that shows agy's input box whole at the bottom
-  // (agyInputClear) lets it go. A read that failed, answered later than agySendReadMs, or showed anything else
-  // writes nothing and keeps the text, in the words for a pane that is asking. A working agy pane: no read.
+  // the last thing awaited before the text (up to agyPreSendReadMs, retrying once within that same bound if the first
+  // read fails outright): if an open view shows (both marks present), press Esc once, read again with the same bound,
+  // and send only when the view is gone; only a read that shows agy's input box whole at the bottom (agyInputClear)
+  // lets it go. When no read answered in time (late, failed twice, or no reader), nothing is written and the text is
+  // kept with agyScreenUnreadText. When a read answered and showed anything else, nothing is written and the existing
+  // survey, open-view, or waiting-for-an-answer refusal is kept.
   const agyPane = site.pane();
+  const agyKind = expected.kind?.toLowerCase() === "agy";
+  const agyPause = site.agyPause ?? defaultAgyPause;
+  const agyBudget = site.agyEscBudget ?? { used: false };
+  let agyBeforeScreen: string | null = null;
+  let didAgyRead = false;
   if (expected.isAgent && agyPane !== null && agyAskingPane(agyPane, site.agent())) {
-    const seen = await agyRead(site);
-    if (seen === null || !agyInputClear(seen)) {
-      if (seen !== null && agySurvey(seen, paneID) !== null) throw new Error(answerTexts.surveyFeedback);
+    didAgyRead = true;
+    let seen = await agyPreSendRead(site);
+    if (seen !== null && readAgyView(seen) !== null) {
+      const dismissed = await dismissAgyViewIfOpen(
+        seen,
+        () => agyPreSendRead(site),
+        async () => {
+          composerWrites.wrote(site.writer, paneID);
+          await site.writer.agentKeys(paneID, [cursorKeys.escape]);
+        },
+        () => {
+          if (!sameRun(expected, site)) return runChangedText(expected);
+          const found = mismatch(expected, site.pane(), site.agent());
+          if (found !== null) return refusalFor(found, found === "sessionUnknown" ? name : displayName(name));
+          if (typedMoved()) return typedCommandChangedText;
+          const nowPane = site.pane();
+          if (nowPane === null || !agyAskingPane(nowPane, site.agent())) return agyViewOpenText;
+          return null;
+        },
+        agyPause,
+        agyBudget,
+      );
+      if (!dismissed.closed) throw new Error(dismissed.refused ?? agyViewOpenText);
+      seen = dismissed.screen;
+    }
+    if (seen === null) throw new Error(agyScreenUnreadText);
+    if (!agyInputClear(seen)) {
+      if (agySurvey(seen, paneID) !== null) throw new Error(answerTexts.surveyFeedback);
       throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
     }
     // A typed command (a model pick) goes only into the box this last read shows empty and idle: a draft that came
     // since the pick's own read is never written into (an ordinary Send keeps its own treatment of drafts).
     if (command !== undefined && !agyBoxEmpty(seen)) throw new Error(agyPickDraftText);
+    agyBeforeScreen = seen;
+    plan = checkNow();
+  } else if (expected.isAgent && agyKind) {
+    // Working turn (or disagreeing status): read once to detect an open view, press no Esc, refuse if open.
+    didAgyRead = true;
+    const seen = await agyRead(site);
+    if (seen !== null && readAgyView(seen) !== null) throw new Error(agyViewOpenText);
+    agyBeforeScreen = seen;
     plan = checkNow();
   }
   // A held pick to Claude Code or Codex: Herdr may say the agent is at its prompt while a question shows (Claude
@@ -793,6 +1011,13 @@ async function sendBoundNow(
     }
     plan = checkNow();
   }
+  // The Codex command line's read before it is typed: waited for here (at most agySendReadMs from its start), then the
+  // snapshot's checks again. It never holds the line back: one still out goes on, and counts only when it settles
+  // before the Return is written (taken right before that key); one that failed is no "before", and no answer is read.
+  if (codexBefore !== null && plan.kind === "typed") {
+    codexBeforeScreen = await codexBefore.settled();
+    plan = checkNow();
+  }
   // The record's end, read after every wait of the staging and right before the write (nothing awaited after it):
   // only a line written after this read can stand for this prompt.
   let recordFrom: number | null = null;
@@ -802,6 +1027,24 @@ async function sendBoundNow(
   }
   // The run (or its input) changed between the baseline read and this snapshot: not its baseline.
   if (baselineBound !== null && !baselineBound.holds()) baseline = null;
+  // For an ordinary Antigravity CLI message on the prompt route, check the latest
+  // snapshot again after the screen read (and any retry or Esc confirming read) right
+  // before writing. With the relay up and sidebar events live, fresh() uses the current
+  // snapshot with no extra request; otherwise it fetches one snapshot so any change to
+  // the run, binding, or dialog state that landed during the read is refused with
+  // nothing written. A change that lands while the prompt request itself is on its way
+  // is not seen, as for the prompt route of Claude Code and Codex, and as it was for
+  // Return on the two-request path.
+  if (plan.kind === "prompt" && expected.isAgent && didAgyRead) {
+    let checked = false;
+    try {
+      checked = await site.fresh();
+    } catch {
+      checked = false;
+    }
+    if (!checked) throw new Error(guardTexts.unchecked(name));
+    plan = checkNow();
+  }
   if (plan.kind === "prompt" || !expected.isAgent) {
     // The run the message goes to, by the snapshot just checked (its own message for that run only).
     const sentRun = box === undefined ? null : boxRunOf(site);
@@ -810,6 +1053,11 @@ async function sendBoundNow(
     let pictures: { readonly bound: PromptBinding; readonly idleBefore: boolean } | null = null;
     // The latest read of the pane still shows no hook review (nothing awaited before the write).
     if (screen !== null && !screen.guard.clear()) throw new Error(screenRefusal(screen));
+    // Nothing is awaited between the fresh snapshot checks above and deliver(); also refuse
+    // synchronously if the latest snapshot says the pane or agent is waiting for an answer.
+    if (plan.kind === "prompt" && (agyKind || sentKind === "agy") && dialogShown(site.pane(), site.agent())) {
+      throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
+    }
     try {
       // This write starts now: a cleanup bound before it writes no more keys.
       composerWrites.wrote(site.writer, paneID);
@@ -857,6 +1105,8 @@ async function sendBoundNow(
   }
   // A command line goes only for the run it was picked on (the page sends the run it showed).
   if (plan.kind === "typed" && expected.run === undefined) throw new Error(runChangedText(expected));
+  // A "/" line for Grok whose pane or agent stopped reading ready since its box was read goes as a message.
+  messageWhenNotReady();
   // A command typed into a dialog would answer it: refused as Herdr refuses a prompt there.
   if (plan.kind === "typed" && waitsForAnswer(site.agent())) throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
 
@@ -897,6 +1147,7 @@ async function sendBoundNow(
     if (command !== undefined) {
       if (typedMoved()) throw new Error(typedCommandLeftText(typedAgentName(expected.kind), plan.text, true));
       if (expected.atPromptOnly === true && !atPrompt(site.pane(), site.agent())) throw new Error(guardTexts.noReturn(name, "it started working"));
+      if (command.otherwise === "message" && !atPrompt(site.pane(), site.agent())) throw new Error(guardTexts.noReturn(name, "it is not at its prompt now"));
     }
   };
   // A typed command's box read back, the last await before its Return: exactly the command,
@@ -914,6 +1165,10 @@ async function sendBoundNow(
     }
   }
   returnChecks();
+  // A Codex command line's read from before, settled since the send stopped waiting for it, still came before this
+  // Return (nothing awaited from here to the key).
+  if (codexBeforeScreen === null && codexBefore !== null) codexBeforeScreen = codexBefore.now();
+  const codexBeforeWord = codexBefore?.word() ?? (useStartScreen ? "beforeLate" : "beforeFailed");
   try {
     composerWrites.wrote(site.writer, paneID);
     await site.writer.agentKeys(paneID, [returnKey]);
@@ -922,6 +1177,98 @@ async function sendBoundNow(
     // Herdr refused the Return: say so, and why when the pane shows it.
     const gone = (await site.fresh()) ? mismatch(expected, site.pane(), site.agent()) : null;
     throw new Error(gone === null ? guardTexts.returnRefused(name) : guardTexts.noReturn(name, noReturnWhy[gone]));
+  }
+  if (codexCommand !== null && plan.kind === "typed") {
+    const inputsAtReturn = site.inputGeneration?.();
+    const onAnswer = codexCommand.answer;
+    const read = codexCommand.read;
+    const beforeScreen = codexBeforeScreen;
+    const line = plan.text;
+    const check = (): string | null => {
+      if (!sameRun(expected, site)) return "run changed";
+      if (mismatch(expected, site.pane(), site.agent()) !== null) return "pane changed";
+      if (inputsAtReturn !== undefined && site.inputGeneration?.() !== inputsAtReturn) return "terminal input";
+      return null;
+    };
+    after.commandAnswer = async () => {
+      // A newer Send to the pane ended this read: it is settled by its id all the same (none, its word untold), so
+      // its chip goes at its 30 s whether that newer Send is taken or refused.
+      if (!isPaneSendCurrent(site.writer, paneID, sendGen)) return onAnswer({ kind: "none" }, "untold");
+      let word: CommandAnswerWord = beforeScreen === null ? codexBeforeWord : "notFound";
+      const answer = await readCodexCommandAnswer({
+        command: line,
+        beforeScreen,
+        read,
+        check,
+        wait: (ms) => sleepAbortable(site.writer, paneID, sendGen, ms),
+        superseded: () => !isPaneSendCurrent(site.writer, paneID, sendGen),
+        missed: (why) => {
+          if (beforeScreen !== null) word = why;
+        },
+        ...(site.agyCleared === undefined ? {} : { cleared: () => site.agyCleared!() }),
+      });
+      if (answer === null || !isPaneSendCurrent(site.writer, paneID, sendGen)) onAnswer({ kind: "none" }, "untold");
+      else onAnswer(answer, answer.kind === "none" ? word : "shown");
+    };
+  }
+  if (site.commandAnswer !== undefined && expected.isAgent && agyKind) {
+    const inputsAtReturn = site.inputGeneration?.();
+    const onAnswer = site.commandAnswer;
+    const beforeScreen = agyBeforeScreen;
+    const read =
+      site.commandRead ??
+      (async (): Promise<string> => {
+        const screen = await site.agyScreen?.();
+        if (screen == null) throw new Error("unread");
+        return screen;
+      });
+    const wait =
+      site.agyPause !== undefined
+        ? async (): Promise<void> => {
+            if (isPaneSendCurrent(site.writer, paneID, sendGen)) await site.agyPause!();
+          }
+        : (ms: number): Promise<void> => sleepAbortable(site.writer, paneID, sendGen, ms);
+    const check = (): string | null => {
+      if (!sameRun(expected, site)) return "run changed";
+      if (mismatch(expected, site.pane(), site.agent()) !== null) return "pane changed";
+      if (inputsAtReturn !== undefined && site.inputGeneration?.() !== inputsAtReturn) return "terminal input";
+      return null;
+    };
+    const escCheck = (): string | null => {
+      const base = check();
+      if (base !== null) return base;
+      const nowPane = site.pane();
+      if (nowPane === null || !agyAskingPane(nowPane, site.agent())) return agyViewOpenText;
+      return null;
+    };
+    after.commandAnswer = async () => {
+      // Ended by a newer Send to the pane: settled by its id all the same (none).
+      if (!isPaneSendCurrent(site.writer, paneID, sendGen)) return onAnswer({ kind: "none" });
+      const answer = await readAgyCommandAnswer({
+        command: text.trim(),
+        beforeScreen,
+        read,
+        pressEsc: async () => {
+          composerWrites.wrote(site.writer, paneID);
+          await site.writer.agentKeys(paneID, [cursorKeys.escape]);
+        },
+        check,
+        escCheck,
+        wait,
+        ...(site.agyNow === undefined ? {} : { now: site.agyNow }),
+        superseded: () => !isPaneSendCurrent(site.writer, paneID, sendGen),
+        isQuestion: (screen) => showsAgyQuestion(matchPrompt(screen, paneID, "agy")),
+        escGuard: (work) =>
+          inPaneTurnQuiet(site.writer, paneID, async () => {
+            if (!isPaneSendCurrent(site.writer, paneID, sendGen)) return false;
+            await work();
+            return true;
+          }),
+        ...(site.agyNoteScreen === undefined ? {} : { noteScreen: site.agyNoteScreen }),
+        ...(site.agyCleared === undefined ? {} : { cleared: () => site.agyCleared!() }),
+      });
+      onAnswer(answer !== null && isPaneSendCurrent(site.writer, paneID, sendGen) ? answer : { kind: "none" });
+    };
   }
 }
 
@@ -1090,9 +1437,376 @@ export function pickScreenClear(screen: string, paneID: string, kind: string): b
 /** A typed model pick on an Antigravity pane whose last read before the write shows text in its box. */
 export const agyPickDraftText = "Not sent: Antigravity CLI's box has text in it. Send or clear it, then pick again.";
 
+/** Shown when the pre-send screen read for an idle or done Antigravity CLI pane did not answer in time. */
+export const agyScreenUnreadText = "Not sent: the app could not read the agent's screen in time. The text is kept, send it again.";
+
+/** Pause between Antigravity CLI post-Return / post-Esc reads (matches model pick's openCodeSettleMs). */
+export const agyCommandAnswerPauseMs = 250;
+/** Wall-clock bound for finding a command answer, including time at the read gate. */
+export const commandAnswerDeadlineMs = 10_000;
+/** Reads after one Esc to confirm an open view closed (1 read when already closed, at most 2 if still drawing). */
+export const agyViewCloseReads = 2;
+
+/** `canStart` is also checked when a queued read reaches the pane gate; `lines`, the rows read (absent: promptReadLines). */
+type CommandRead = (canStart?: () => boolean, lines?: number) => Promise<string>;
+
 /**
- * A Send's read of an idle or done agy pane (SendSite.agyScreen): its text, or null when there is no reader, the
- * read failed, or it did not answer within agySendReadMs (its turn at the pane's read gate included).
+ * The rows a Codex command's reads after its Return take: the read before the line's promptReadLines (40), whose rows
+ * must show again right above the command row (codexCommandAnswer's join), and 80 more for the command row, its
+ * answer and the blank rows around it (a 56-column `/status` is 29 rows; this leaves room for one wrapped almost
+ * three times as tall). The read before the line stays at promptReadLines.
+ */
+export const codexAnswerReadLines = 120;
+
+/** Tracks whether a single send has already pressed Esc across its pre-send stages (at most one Esc per send). */
+export interface AgyEscBudget {
+  used: boolean;
+}
+
+const defaultAgyPause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, agyCommandAnswerPauseMs));
+
+/**
+ * If `initial` shows an open Antigravity CLI view (both marks present):
+ * - while a turn runs (`kind === "running"`): presses no Esc and refuses with `agyViewOpenText`;
+ * - when idle (`kind === "idle"`): presses Esc once (guarded by `budget` and `check`), reads again, and reports
+ *   whether the view closed. Never presses Esc on any screen without both marks; never presses more than one Esc
+ *   per `budget`.
+ */
+export async function dismissAgyViewIfOpen(
+  initial: string,
+  read: () => Promise<string | null>,
+  pressEsc: () => Promise<void>,
+  check: () => string | null,
+  pause: () => Promise<void> = defaultAgyPause,
+  budget?: AgyEscBudget,
+): Promise<{ readonly closed: boolean; readonly screen: string | null; readonly pressedEsc: boolean; readonly refused?: string }> {
+  const view = readAgyView(initial);
+  if (view === null) return { closed: true, screen: initial, pressedEsc: false };
+  if (view.kind === "running") return { closed: false, screen: initial, pressedEsc: false, refused: agyViewOpenText };
+  if (budget?.used === true) return { closed: false, screen: initial, pressedEsc: false, refused: agyViewOpenText };
+  const why = check();
+  if (why !== null) return { closed: false, screen: initial, pressedEsc: false, refused: why };
+  if (budget !== undefined) budget.used = true;
+  try {
+    await pressEsc();
+  } catch {
+    return { closed: false, screen: initial, pressedEsc: true, refused: agyViewOpenText };
+  }
+  let last: string | null = null;
+  for (let attempt = 0; attempt < agyViewCloseReads; attempt += 1) {
+    if (attempt > 0) await pause();
+    try {
+      last = await read();
+    } catch {
+      last = null;
+    }
+    if (last !== null && readAgyView(last) === null && !agyViewHintRow(last)) {
+      return { closed: true, screen: last, pressedEsc: true };
+    }
+  }
+  return { closed: false, screen: last, pressedEsc: true, refused: agyViewOpenText };
+}
+
+/**
+ * The tell of a `/clear` sent from the box, made from the reads of the pane's screen after its Return (Antigravity
+ * CLI's and Codex's answer reads; nothing is read for it): only for a command line that is exactly `/clear`
+ * (whitespace aside) with a `cleared` to tell, the first read that shows the CLI's cleared start screen (`isCleared`)
+ * with `check` still clear after it tells it, once. A failure telling it is contained: the answer is read and handled
+ * as for any command.
+ */
+function clearTeller(
+  command: string,
+  isCleared: (screen: string) => boolean,
+  cleared: (() => void) | undefined,
+): (screen: string, check: () => string | null) => void {
+  let pending = cleared !== undefined && command.trim() === "/clear";
+  return (screen, check) => {
+    if (!pending || !isCleared(screen) || check() !== null) return;
+    pending = false;
+    try {
+      cleared!();
+    } catch {
+      // Not shown cleared; nothing else changes.
+    }
+  };
+}
+
+/**
+ * Reads Antigravity CLI's screen after a slash command's Return (10 s, with `agyCommandAnswerPauseMs` after each reply,
+ * ending on a newer send or a question on screen):
+ * (a) an open view while idle -> captures its rows, presses Esc once (guarded by `escCheck` and `escGuard`), and
+ *     checks that the hint row is gone, with a separate 10 s budget; a running view is left open.
+ * (b) a new `> <command>` + `⎿` result above the box (same window as `beforeScreen`) -> returns its text;
+ * (c) neither within the bound, question shown, or uncertain attribution -> returns `{ kind: "none" }`.
+ * Returns `null` when superseded by a newer send (dropped, zero Esc).
+ * For a command that is exactly `/clear`, the first of these reads that shows the CLI's cleared start screen
+ * (agyClearedScreen), with `check` still clear after it, tells `cleared` once; the reads and the answer go on as for
+ * any other command (the same reads, the same bound).
+ */
+export async function readAgyCommandAnswer(options: {
+  readonly command: string;
+  readonly beforeScreen: string | null;
+  readonly read: CommandRead;
+  readonly pressEsc: () => Promise<void>;
+  readonly check: () => string | null;
+  readonly escCheck?: () => string | null;
+  readonly pause?: () => Promise<void>;
+  readonly wait?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
+  readonly maxReads?: number;
+  readonly superseded?: () => boolean;
+  readonly isQuestion?: (screen: string) => boolean;
+  readonly escGuard?: (work: () => Promise<void>) => Promise<boolean>;
+  readonly noteScreen?: (screen: string) => void;
+  readonly cleared?: () => void;
+}): Promise<AgyCommandAnswer | null> {
+  const now = options.now ?? Date.now;
+  const superseded = options.superseded ?? (() => false);
+  const escCheck = options.escCheck ?? options.check;
+  const isQuestion = options.isQuestion ?? ((screen: string) => showsAgyQuestion(matchPrompt(screen, "", "agy")));
+  const deadline = now() + commandAnswerDeadlineMs;
+  const tellClear = clearTeller(options.command, agyClearedScreen, options.cleared);
+  const waitStep = async (deadline: number): Promise<void> => {
+    const remaining = deadline - now();
+    if (remaining <= 0 || superseded()) return;
+    if (options.wait !== undefined) {
+      await options.wait(Math.min(agyCommandAnswerPauseMs, remaining));
+    } else if (options.pause !== undefined) {
+      await options.pause();
+    } else {
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(agyCommandAnswerPauseMs, remaining)));
+    }
+  };
+  for (let attempt = 0; ; attempt += 1) {
+    if (options.maxReads !== undefined && attempt >= options.maxReads) break;
+    if (now() >= deadline) break;
+    if (attempt > 0) await waitStep(deadline);
+    if (superseded()) return null;
+    if (options.beforeScreen === null || options.check() !== null) return { kind: "none" };
+    const screen = await commandStepWithin(deadline, now, () => options.read(() => now() < deadline && !superseded()));
+    if (superseded()) return null;
+    if (now() >= deadline) break;
+    if (screen === null) continue;
+    options.noteScreen?.(screen);
+    if (isQuestion(screen)) return { kind: "none" };
+    tellClear(screen, options.check);
+    const view = readAgyView(screen);
+    if (view !== null) {
+      if (options.check() !== null) return { kind: "none" };
+      if (view.kind === "running") {
+        return { kind: "view", text: view.text, stillOpen: true };
+      }
+      const closeDeadline = now() + agyPreSendReadMs;
+      let pressed = false;
+      const runEsc = async (): Promise<void> => {
+        if (now() >= closeDeadline || superseded() || escCheck() !== null) return;
+        await options.pressEsc();
+        pressed = true;
+      };
+      const ran = await commandStepWithin(closeDeadline, now, async () => {
+        if (options.escGuard !== undefined) return options.escGuard(runEsc);
+        await runEsc();
+        return true;
+      });
+      if (ran === false || superseded()) return null;
+      if (ran === null || !pressed) {
+        return { kind: "view", text: view.text, stillOpen: true };
+      }
+      for (let closeAttempt = 0; closeAttempt < agyViewCloseReads; closeAttempt += 1) {
+        if (closeAttempt > 0) {
+          await waitStep(closeDeadline);
+          if (superseded()) return null;
+        }
+        const next = await commandStepWithin(closeDeadline, now, () => options.read(() => now() < closeDeadline && !superseded()));
+        if (superseded()) return null;
+        if (next !== null) options.noteScreen?.(next);
+        if (next !== null && readAgyView(next) === null && !agyViewHintRow(next)) {
+          return { kind: "view", text: view.text, stillOpen: false };
+        }
+      }
+      return { kind: "view", text: view.text, stillOpen: true };
+    }
+    const inline = newAgyCommandResult(options.beforeScreen, screen, options.command);
+    if (inline !== null) {
+      if (options.check() !== null) return { kind: "none" };
+      return { kind: "inline", text: inline };
+    }
+  }
+  return superseded() ? null : { kind: "none" };
+}
+
+/** A command line from the box to a Codex pane whose answer is read: the site's reader and the page's ear; else null. */
+function codexCommandLine(
+  site: SendSite,
+  expected: SendBinding,
+  early: SendPlan,
+  command: TypedCommand | undefined,
+): { readonly read: CommandRead; readonly answer: (answer: AgyCommandAnswer, word?: CommandAnswerWord) => void } | null {
+  if (command !== undefined || early.kind !== "typed" || !expected.isAgent || expected.kind?.toLowerCase() !== "codex") return null;
+  const read = site.commandRead;
+  const answer = site.commandAnswer;
+  if (read === undefined || answer === undefined) return null;
+  return { read: (canStart, lines) => read.call(site, canStart, lines), answer: (found, word) => answer.call(site, found, word) };
+}
+
+/**
+ * The read of a Codex pane made for a command line before it is typed, begun at once. `settled` waits for it at most
+ * until `deadline` (agySendReadMs from the send's start): its text when it settled by then, else null (the send goes
+ * on). `now` is its text once it settled, whenever that was (taken right before the Return: a read that came before
+ * the Return was made before the command row), or null; `word`, why there is none (failed, or still out: late).
+ */
+function startCodexBeforeRead(
+  read: () => Promise<string>,
+  deadline: number,
+): { settled(): Promise<string | null>; now(): string | null; word(): "beforeFailed" | "beforeLate" } {
+  let state: { readonly kind: "out" } | { readonly kind: "failed" } | { readonly kind: "read"; readonly text: string } = { kind: "out" };
+  const screen = read().then(
+    (text): string | null => {
+      state = { kind: "read", text };
+      return text;
+    },
+    (): string | null => {
+      state = { kind: "failed" };
+      return null;
+    },
+  );
+  return {
+    settled: async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now()));
+      });
+      try {
+        return await Promise.race([screen, late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    now: () => (state.kind === "read" ? state.text : null),
+    word: () => (state.kind === "failed" ? "beforeFailed" : "beforeLate"),
+  };
+}
+
+/**
+ * Reads a Codex pane after a slash command's Return for what it printed (codexCommandAnswer), with the Antigravity CLI
+ * answer's bound and pause after each reply, each read `codexAnswerReadLines` rows. Presses nothing. The answer's rows
+ * as an `inline` answer; `none` when there is no read from before the line, the pane or its run changed, the Terminal
+ * had input since the Return, or no read showed one (a list or a picker open, a turn running, the rows scrolled away,
+ * the command row not joined to the read before), its word told to `missed` (runChanged, paneChanged, terminalInput;
+ * unread when no read answered, else notFound); null once a newer Send to the pane began (dropped).
+ * For a command that is exactly `/clear`, the first of these reads that shows Codex's cleared start screen
+ * (codexClearedScreen), with `check` still clear after it, tells `cleared` once (clearTeller); the reads and the answer
+ * go on as for any other command (the same reads, the same bound).
+ */
+export async function readCodexCommandAnswer(options: {
+  readonly command: string;
+  readonly beforeScreen: string | null;
+  readonly read: CommandRead;
+  readonly check: () => string | null;
+  readonly wait: (ms: number) => Promise<void>;
+  readonly superseded?: () => boolean;
+  readonly now?: () => number;
+  readonly missed?: (word: CommandAnswerWord) => void;
+  readonly cleared?: () => void;
+}): Promise<AgyCommandAnswer | null> {
+  const superseded = options.superseded ?? (() => false);
+  const now = options.now ?? Date.now;
+  const tellClear = clearTeller(options.command, codexClearedScreen, options.cleared);
+  const none: AgyCommandAnswer = { kind: "none" };
+  const changed = (why: string): AgyCommandAnswer => {
+    options.missed?.(why === "run changed" ? "runChanged" : why === "terminal input" ? "terminalInput" : "paneChanged");
+    return none;
+  };
+  if (options.beforeScreen === null) return superseded() ? null : none;
+  const deadline = now() + commandAnswerDeadlineMs;
+  let answered = false;
+  for (;;) {
+    if (superseded()) return null;
+    if (now() >= deadline) break;
+    const why = options.check();
+    if (why !== null) return changed(why);
+    const screen = await commandStepWithin(deadline, now, () => options.read(() => now() < deadline && !superseded(), codexAnswerReadLines));
+    if (superseded()) return null;
+    if (screen !== null) {
+      answered = true;
+      tellClear(screen, options.check);
+    }
+    const text = screen === null ? null : codexCommandAnswer(options.beforeScreen, screen, options.command);
+    if (text !== null) {
+      const after = options.check();
+      return after === null ? { kind: "inline", text } : changed(after);
+    }
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    await options.wait(Math.min(agyCommandAnswerPauseMs, remaining));
+  }
+  if (superseded()) return null;
+  options.missed?.(answered ? "notFound" : "unread");
+  return none;
+}
+
+/** Bounds the result wait without cancelling the underlying transport request or releasing its pane turn early. */
+async function commandStepWithin<T>(deadline: number, now: () => number, work: () => Promise<T>): Promise<T | null> {
+  const remaining = deadline - now();
+  if (remaining <= 0) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), remaining);
+  });
+  try {
+    const result = await Promise.race([work(), late]);
+    return now() < deadline ? result : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A Send's pre-send read of an idle or done agy pane (SendSite.agyScreen): waits up to agyPreSendReadMs (its turn at
+ * the pane's read gate included). If the first read fails outright before the bound expires, makes one more read within
+ * the same bound, never running two reads at once. Returns the screen text, or null when there is no reader, the read
+ * timed out, or both attempts failed.
+ */
+async function agyPreSendRead(site: SendSite): Promise<string | null> {
+  if (site.agyScreen === undefined) return null;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve("late");
+    }, agyPreSendReadMs);
+  });
+  try {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (timedOut) return null;
+      let pending: Promise<string | null>;
+      try {
+        pending = site.agyScreen();
+      } catch {
+        continue;
+      }
+      const outcome = await Promise.race([
+        pending.then(
+          (screen): { readonly kind: "ok"; readonly screen: string | null } => ({ kind: "ok", screen }),
+          (): { readonly kind: "ok"; readonly screen: null } => ({ kind: "ok", screen: null }),
+        ),
+        late,
+      ]);
+      if (outcome === "late" || timedOut) return null;
+      if (outcome.screen !== null) return outcome.screen;
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A working agy pane's open-view check: its screen, or null when there is no reader, the read failed,
+ * or it did not answer within agySendReadMs.
  */
 async function agyRead(site: SendSite): Promise<string | null> {
   if (site.agyScreen === undefined) return null;

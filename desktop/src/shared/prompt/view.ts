@@ -10,6 +10,7 @@ import type { HostView } from "../ipc-contract";
 import { agentKind, agentSession } from "../send-binding";
 import { isStopBinding, type StopBinding } from "../agent-stop";
 import { agyKind, readingMatch, type PromptFingerprint, type PromptReading } from "./matcher";
+import { countdownRowLimit } from "./words";
 
 /** One blocked pane as main last read it. */
 export interface PanePrompt {
@@ -238,14 +239,21 @@ const isText = (value: unknown, max: number): value is string => typeof value ==
 const isTexts = (value: unknown, count: number, max: number): boolean =>
   Array.isArray(value) && value.length <= count && value.every((item) => isText(item, max));
 
-/** A fingerprint's `words` (matcher.ts `FingerprintWords`): absent, or each part a text no longer than its rows, or null. */
+/** A fingerprint's `words` (matcher.ts `FingerprintWords`): absent, or each part a text no longer than its rows, or null; a countdown a count of body rows, no more than the reader counts as the notice (words.ts `countdownRowLimit`). */
 function isFingerprintWords(value: unknown): boolean {
   if (value === undefined) return true;
   if (typeof value !== "object" || value === null) return false;
   const w = value as Record<string, unknown>;
   const part = (item: unknown, max: number): boolean => item === null || isText(item, max);
   const rows = w["questionRows"];
-  return part(w["question"], 4_096) && part(w["body"], 201 * 4_097) && part(w["options"], 101 * 4_097) && (rows === undefined || isTexts(rows, 200, 4_096));
+  const countdown = w["countdown"];
+  return (
+    part(w["question"], 4_096) &&
+    part(w["body"], 201 * 4_097) &&
+    part(w["options"], 101 * 4_097) &&
+    (rows === undefined || isTexts(rows, 200, 4_096)) &&
+    (countdown === undefined || (typeof countdown === "number" && Number.isInteger(countdown) && countdown >= 1 && countdown <= countdownRowLimit))
+  );
 }
 
 /** A well-formed answer from the page (anything else is refused). */

@@ -229,6 +229,7 @@ function routed(program: string, options: { keyboard?: boolean; link?: (event: {
     focus: () => (state.focuses += 1),
     onLink: (event) => options.link?.(event) ?? false,
     released: () => (state.releases += 1),
+    selection: copy ?? undefined,
   });
   const xy = (col: number, row: number) => ({ clientX: canvas.rect.left + (col - 1) * cellWidth + 4, clientY: canvas.rect.top + (row - 1) * cellHeight + 8 });
   const press = (col: number, row: number, init: Partial<MouseInit> = {}): Event => {
@@ -289,12 +290,12 @@ describe("whose a press is: the program's or the app's selection", () => {
     expect(t.state.copiedNotes).toBe(1);
   });
 
-  it("a press the program took starts no selection, its release copies nothing, and neither reaches ghostty-web", () => {
+  it("a press handed to the program with Option starts no selection, its release copies nothing, and neither reaches ghostty-web", () => {
     const t = routed(tracking);
-    const pressed = t.press(1, 1);
+    const pressed = t.press(1, 1, { altKey: true });
     t.move(5, 1);
     t.release(5, 1);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;5;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<0;5;1m"]);
     expect(t.selection.hasSelection()).toBe(false);
     expect(t.copy?.text()).toBe("");
     expect(t.copied).toEqual([]);
@@ -310,17 +311,17 @@ describe("whose a press is: the program's or the app's selection", () => {
   it("does not clear or extend a selection already there", () => {
     const t = routed(tracking);
     t.drag([1, 1], [5, 1], { shiftKey: true });
-    t.drag([7, 1], [11, 1]);
+    t.drag([7, 1], [11, 1], { altKey: true });
     expect(t.selection.hasSelection()).toBe(true);
     expect(t.copy?.text()).toBe("hello");
     expect(t.copied).toEqual(["hello"]);
   });
 
-  it("a double or triple click the program took selects no word or line", () => {
+  it("a double or triple click handed to the program with Option selects no word or line", () => {
     const t = routed(tracking);
     for (const detail of [1, 2, 3]) {
-      t.press(1, 1, { detail });
-      t.release(1, 1, { detail });
+      t.press(1, 1, { detail, altKey: true });
+      t.release(1, 1, { detail, altKey: true });
     }
     t.canvas.dispatchEvent(mouse("dblclick", { clientX: 14, clientY: 28, detail: 2 }, t.canvas));
     expect(t.seen.doubleClicks).toBe(0);
@@ -341,12 +342,12 @@ describe("whose a press is: the program's or the app's selection", () => {
 
   it("a press the program took stays the program's when Shift goes down mid-drag, to its release", () => {
     const t = routed("\x1b[?1002;1006hhello world\r\n");
-    t.press(1, 1);
+    t.press(1, 1, { altKey: true });
     t.move(3, 1);
     // Ghostty sends no drag while Shift is held; the release still comes, with Shift's 4.
     t.move(5, 1, { shiftKey: true });
     t.release(5, 1, { shiftKey: true });
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<32;3;1M", "\x1b[<4;5;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<32;3;1M", "\x1b[<4;5;1m"]);
     expect(t.selection.hasSelection()).toBe(false);
     expect(t.copied).toEqual([]);
   });
@@ -365,7 +366,7 @@ describe("whose a press is: the program's or the app's selection", () => {
 
   it("the left click that only gives the terminal the keyboard goes nowhere; the next one is the program's", () => {
     const t = routed(tracking, { keyboard: false });
-    t.drag([1, 1], [5, 1]);
+    t.drag([1, 1], [1, 1]);
     expect(t.sent).toEqual([]);
     expect(t.selection.hasSelection()).toBe(false);
     expect(t.copied).toEqual([]);
@@ -394,14 +395,14 @@ describe("whose a press is: the program's or the app's selection", () => {
 
   it("a release outside the terminal, or one the window never saw, still reaches the program, inside the grid", () => {
     const t = routed("\x1b[?1002;1006h");
-    t.press(3, 2);
+    t.press(3, 2, { altKey: true });
     t.sidebar.dispatchEvent(mouse("mousemove", { clientX: -100, clientY: 900, buttons: 1 }, t.canvas));
     t.sidebar.dispatchEvent(mouse("mouseup", { clientX: 2000, clientY: -40, buttons: 0 }, t.canvas));
-    expect(t.sent).toEqual(["\x1b[<0;3;2M", "\x1b[<32;1;24M", "\x1b[<0;80;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;3;2M", "\x1b[<32;1;24M", "\x1b[<0;80;1m"]);
     // The button came up outside the window: the next move shows it up, and the release goes then.
-    t.press(4, 2);
+    t.press(4, 2, { altKey: true });
     t.move(6, 3, { buttons: 0 });
-    expect(t.sent.slice(3)).toEqual(["\x1b[<0;4;2M", "\x1b[<0;6;3m"]);
+    expect(t.sent.slice(3)).toEqual(["\x1b[<8;4;2M", "\x1b[<0;6;3m"]);
     // Only the mouseup seen counts as your action; the release the app inferred does not.
     expect(t.state.releases).toBe(1);
     expect(t.selection.hasSelection()).toBe(false);
@@ -471,12 +472,12 @@ describe("the terminal's canvas, with real mouse events", () => {
   const from = { x: 0.5 / 80, y: 0.5 / 24 };
   const to = { x: 4.5 / 80, y: 0.5 / 24 };
 
-  it("with tracking on, a press and drag leave ghostty-web with no selection and go to the program", () => {
+  it("with tracking on, a press and drag are the app's selection and copy; the program gets nothing", () => {
     const t = onCanvas("\x1b[?1002;1006hhello world\r\n");
     expect(selectInTerminal(".term-host canvas", from, to, 1)).toBe(true);
-    expect(t.selection.hasSelection()).toBe(false);
-    expect(t.copied).toEqual([]);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<32;5;1M", "\x1b[<0;5;1m"]);
+    expect(t.selection.hasSelection()).toBe(true);
+    expect(t.copied).toEqual(["hello"]);
+    expect(t.sent).toEqual([]);
   });
 
   it("with Shift, the selection is there and copies", () => {

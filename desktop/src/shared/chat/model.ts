@@ -563,6 +563,16 @@ export function toolCall(
   };
 }
 
+/**
+ * The tool name of the row that shows what a slash command printed in Claude
+ * Code (`/context`): a `!` command's row (`isUserShell`, its tool name "!")
+ * titled with the command, its output whole as text.
+ */
+export const commandRowToolName = "/";
+
+/** A slash command's output row (`commandRowToolName`): the user's own, never a `!` command's. */
+export const isCommandRow = (call: ChatToolCall): boolean => call.isUserShell && call.toolName === commandRowToolName;
+
 /** What the row opens to. */
 export type ChatToolDetail =
   | { readonly type: "none" }

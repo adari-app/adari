@@ -6,7 +6,7 @@ Adari is a free, open-source Mac app for [Herdr](https://herdr.dev), the termina
 - **Codex** (OpenAI): the GPT models Astra, Sol, Terra and Luna
 - **Antigravity CLI** (Google): Gemini 4 Neon, Carbon, Argon and Hydrogen
 
-**New in 0.1.3:** Antigravity CLI gets the context ring and Compact, a card for its question about a file outside the workspace and one for its feedback survey, and a model list kept for 7 days. See [CHANGELOG.md](CHANGELOG.md).
+**New in 0.1.4:** A menu above the message box lists the agent's commands and skills. Chat shows what a slash command prints and follows /clear, and Claude Code's "Background work is running" question is a card. See [CHANGELOG.md](CHANGELOG.md).
 
 ![Adari's window: a demo workspace in the sidebar with Claude Code, Codex and Antigravity CLI panes, and the Claude Code pane in Chat with its model, effort and mode chips](docs/images/adari-overview.png)
 
@@ -43,7 +43,7 @@ Chat is first class for Claude Code, Codex and Antigravity CLI. **New agent** le
 
 ### Known limitations
 
-- **Mac only for now**, on Apple silicon, and Herdr is required. Adari 0.1.3 is for Herdr only. herdr-core comes after: its code is in 0.1.3, but it has not been tested against a live herdr-core.
+- **Mac only for now**, on Apple silicon, and Herdr is required. Adari 0.1.4 is for Herdr only. herdr-core comes after: its code is in 0.1.4, but it has not been tested against a live herdr-core.
 - **Amp has no Chat.** Amp keeps its threads on Amp's servers, not in files on your Mac, and a running Amp doesn't say which thread it is on, so Adari has nothing local to read. Amp works in its own tab. Chat for Amp can come if Amp offers a local thread file or Herdr reports the thread.
 - **Coming soon:** the iPhone and iPad app (not released yet), herdr-core and Chat out of Early for more agents, starting with Grok Build, Cursor Agent and OpenCode.
 

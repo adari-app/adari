@@ -22,6 +22,12 @@ import { PiSessionParser } from "./agents/pi-parser";
 import { OpenCodeStoreParser } from "./agents/opencode-parser";
 import { isOpenCodeFormat, type OpenCodeFormat } from "./agents/opencode-locate";
 // Gemini CLI, Qwen Code and Antigravity CLI.
+import {
+  AntigravityTranscriptParser,
+  forgetAntigravitySeamOpening,
+  type AntigravitySeamCarry,
+  type AntigravitySeamOpening,
+} from "./agents/antigravity-parser";
 import { GeminiFamilyParser, isGeminiFamilyFormat, type GeminiFamilyFormat } from "./agents/gemini-family";
 import { CopilotEventsParser } from "./agents/copilot-parser";
 import { DroidSessionParser } from "./agents/droid-parser";
@@ -191,12 +197,15 @@ export interface TranscriptSeamOpening {
   claude: SeamOpening | null;
   /** Grok's (the run its first lines began). */
   grok?: GrokSeamOpening | null;
+  /** Antigravity's (leading standalone results and step markers before its first user or planner step). */
+  antigravity?: AntigravitySeamOpening | null;
 }
 
 export function forgetTranscriptSeamOpening(opening: TranscriptSeamOpening, offset: number): void {
   if (opening.claude !== null) forgetSeamOpening(opening.claude, offset);
   // What is held starts later: its first run is not at the seam any more.
   if (opening.grok !== undefined && opening.grok !== null) opening.grok = null;
+  if (opening.antigravity !== undefined && opening.antigravity !== null) forgetAntigravitySeamOpening(opening.antigravity);
 }
 
 /** A Grok run begun after a seam (`from`) that is the earlier part's `into`. */
@@ -229,6 +238,8 @@ export interface TranscriptSeam {
   carry: SeamCarry;
   /** A Grok reply (or thinking) the seam cuts: its later part joins the earlier row. */
   grokJoin?: GrokRunJoin | null;
+  /** Antigravity's carried open planner (if still open across the seam) and matched opening result steps. */
+  antigravityCarry?: AntigravitySeamCarry | null;
 }
 
 export class TranscriptParser {
@@ -422,7 +433,11 @@ export class TranscriptParser {
 
   /** What this parser read that one parse of the whole file might have read otherwise. */
   get seamOpening(): TranscriptSeamOpening {
-    return { claude: this.format === "claude" ? copySeamOpening(this.claude.opening) : null, grok: this.format === "grok" ? this.grok.seamOpening : null };
+    return {
+      claude: this.format === "claude" ? copySeamOpening(this.claude.opening) : null,
+      grok: this.format === "grok" ? this.grok.seamOpening : null,
+      antigravity: this.format === "antigravity" ? (this.geminiFamily?.antigravity?.seamOpening ?? null) : null,
+    };
   }
 
   /** Joins `older` (the parser that read the lines just before a part) to that part, read as `newer`. */
@@ -434,6 +449,21 @@ export class TranscriptParser {
       const later = newer.grok ?? null;
       const into = later === null || later.run === null ? null : older.grok.openRun(later.thinking);
       if (later !== null && later.run !== null && into !== null) seam.grokJoin = { from: later.run, into, blank: later.thinking ? "" : later.blank };
+      return seam;
+    }
+    // An Antigravity tool call and its result split across the seam stay one finished row.
+    if (older.format === "antigravity") {
+      const parser = older.geminiFamily?.antigravity ?? null;
+      const later = newer.antigravity ?? null;
+      if (parser === null || later === null) {
+        seam.opening = older.seamOpening;
+        return seam;
+      }
+      const joined = AntigravityTranscriptParser.seam(parser, later);
+      seam.finished = joined.finished;
+      seam.duplicateItemIDs = joined.duplicateItemIDs;
+      seam.opening = { claude: null, antigravity: joined.opening };
+      seam.antigravityCarry = joined.carry;
       return seam;
     }
     if (older.format !== "claude" || newer.claude === null) {
@@ -452,6 +482,10 @@ export class TranscriptParser {
   /** The parser reading on from the part's last line takes on `seam`. */
   adopt(seam: TranscriptSeam): void {
     if (this.format === "grok" && seam.grokJoin !== undefined && seam.grokJoin !== null) this.grok.adoptRun(seam.grokJoin.from, seam.grokJoin.into);
+    if (this.format === "antigravity" && seam.opening.antigravity !== undefined && seam.opening.antigravity !== null) {
+      this.geminiFamily?.antigravity?.adopt(seam.antigravityCarry ?? null, seam.opening.antigravity);
+      return;
+    }
     if (this.format !== "claude" || seam.opening.claude === null) return;
     this.claude.adopt(seam.carry, seam.opening.claude);
   }
@@ -459,6 +493,7 @@ export class TranscriptParser {
   /** The part this parser read starts at `offset` now (a trim). */
   forgetInputs(offset: number): void {
     if (this.format === "grok") this.grok.forgetOpening();
+    if (this.format === "antigravity") this.geminiFamily?.antigravity?.forgetOpening();
     if (this.format !== "claude") return;
     this.claude.forgetInputs(offset);
   }

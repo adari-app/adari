@@ -33,9 +33,10 @@ function carriesAttachments(text: string): boolean {
  * the transcript settles, or that is put back, dismissed or taken back, releases its copy and ends main's check (a
  * receipt that comes after the transcript settled its bubble too); each copy is told where its session's transcript
  * stood when it went (its bubble's baseline), so after a reload or a start its bubble (restoreUnproved) settles only
- * by its own message.
+ * by its own message; one brought back whose message the transcript Chat reads cannot tell is looked for in its
+ * session's file by main (pending.ts `onLook`).
  */
-export function attachSendKeeping(bridge: Pick<HerdrDesktopBridge, "unprovedRelease" | "sendCheckEnd" | "unprovedHistory">): () => void {
+export function attachSendKeeping(bridge: Pick<HerdrDesktopBridge, "unprovedRelease" | "sendCheckEnd" | "unprovedHistory" | "unprovedLook">): () => void {
   const offReleased = pendingMessages.onReleased((item) => {
     if (item.kept !== undefined) void bridge.unprovedRelease?.(item.kept).catch(() => undefined);
     if (item.check !== undefined) void bridge.sendCheckEnd?.(item.check).catch(() => undefined);
@@ -43,9 +44,22 @@ export function attachSendKeeping(bridge: Pick<HerdrDesktopBridge, "unprovedRele
   const offHistory = pendingMessages.onHistory((kept, anchor) => {
     void bridge.unprovedHistory?.(kept, anchor).catch(() => undefined);
   });
+  // A bubble brought back whose own message the followed transcript cannot tell: main's look answers it (a failed
+  // look is one that found nothing). A bridge without the look asks nothing: the bubble stays as it was.
+  const look = bridge.unprovedLook;
+  const offLook =
+    look === undefined
+      ? () => undefined
+      : pendingMessages.onLook((items) => {
+          void look(items.map((item) => item.kept)).then(
+            (counts) => pendingMessages.lookAnswered(items.map((item, at) => ({ id: item.id, count: Array.isArray(counts) && typeof counts[at] === "number" ? counts[at] : 0 }))),
+            () => pendingMessages.lookAnswered(items.map((item) => ({ id: item.id, count: 0 }))),
+          );
+        });
   return () => {
     offReleased();
     offHistory();
+    offLook();
   };
 }
 
@@ -145,7 +159,8 @@ class ChatUpdates {
       if (!this.takes(event)) return;
       this.current = event;
       this.panes.set(draftKey(event.hostId, event.paneId), event);
-      pendingMessages.observe(draftKey(event.hostId, event.paneId), event.timeline, event.state.status === "live", newestAtHand(event));
+      // While the pane's conversation shows cleared, its rows under the cleared line (`feed`) still prove the bubbles.
+      pendingMessages.observe(draftKey(event.hostId, event.paneId), event.feed ?? event.timeline, event.state.status === "live", newestAtHand(event), event.cleared ?? null);
       // The Model and Effort chips' values, and the turn a confirmed pick's quiet line goes in.
       agentPicks.receive(draftKey(event.hostId, event.paneId), event.settings ?? null, turnAnchor(event.timeline.turns));
       // The Grok session Chat follows, for the Resume chip once the agent leaves.

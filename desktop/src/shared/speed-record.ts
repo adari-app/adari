@@ -85,6 +85,14 @@ export const sendStepNames: readonly SendStepName[] = ["bubble", "write", "settl
  */
 export type SendOutcome = "settled" | "queuedSettled" | "takenBack" | "notSeen" | "failed" | "command" | "shellLine" | "queued" | "left";
 export const sendOutcomes: readonly SendOutcome[] = ["settled", "queuedSettled", "takenBack", "notSeen", "failed", "command", "shellLine", "queued", "left"];
+/**
+ * A Codex command's answer read, as its send's line keeps it after the outcome word (`; command notFound`): shown, or
+ * why none showed: the read from before the line failed, or had not settled when the Return went; the run, the pane
+ * or the Terminal's input changed since the Return; no read after the Return answered (unread), or none showed the
+ * answer (notFound); untold, no word came from main within the bound (a newer send to the pane dropped its reads).
+ */
+export type CommandAnswerWord = "shown" | "beforeFailed" | "beforeLate" | "runChanged" | "paneChanged" | "terminalInput" | "unread" | "notFound" | "untold";
+export const commandAnswerWords: readonly CommandAnswerWord[] = ["shown", "beforeFailed", "beforeLate", "runChanged", "paneChanged", "terminalInput", "unread", "notFound", "untold"];
 
 /** A Terminal shown: until its attach was asked (the engine up), the attach's own time, its first bytes drawn. */
 export type TerminalStepName = "engine" | "attach" | "frame";
@@ -127,6 +135,8 @@ export interface SpeedRecord {
   readonly outcome: StartOutcome | PictureOutcome | ConnectOutcome | OpenOutcome | SendOutcome | TerminalOutcome;
   /** An open's counts (absent: none; written after the outcome). */
   readonly counts?: readonly SpeedCount[];
+  /** A Codex command's answer read (a send whose outcome is `command`; absent: none read), written after the outcome. */
+  readonly word?: CommandAnswerWord;
 }
 
 /** Whole, non-negative milliseconds. */
@@ -158,7 +168,8 @@ export function speedLine(record: SpeedRecord): string {
   const steps = record.steps.map(stepWords).join(", ");
   const shown = record.shownMs === null ? "" : `, shown ${wholeMs(record.shownMs)}`;
   const counts = record.counts === undefined || record.counts.length === 0 ? "" : `; ${record.counts.map((count) => `${count.name} ${wholeCount(count.n)}`).join(", ")}`;
-  return `${stamp(record.at)} ${record.what} ${record.kind}: ${steps}${shown}, total ${wholeMs(record.totalMs)}; ${record.outcome}${counts}`;
+  const word = record.word === undefined ? "" : ` ${record.word}`;
+  return `${stamp(record.at)} ${record.what} ${record.kind}: ${steps}${shown}, total ${wholeMs(record.totalMs)}; ${record.outcome}${word}${counts}`;
 }
 
 /** A whole, non-negative count. */
@@ -379,8 +390,11 @@ export class SpeedWatch<W extends WatchWhat> {
     });
   }
 
-  /** The record made once with `outcome` (its end now, or `endedAt` on the same clock); kept later, off the path. */
-  finish(outcome: OutcomeOf<W>, endedAt?: number): void {
+  /**
+   * The record made once with `outcome` (its end now, or `endedAt` on the same clock), and a Codex command's answer
+   * `word` when given; kept later, off the path.
+   */
+  finish(outcome: OutcomeOf<W>, endedAt?: number, word?: CommandAnswerWord): void {
     quietly(() => {
       if (this.ended) return;
       this.ended = true;
@@ -394,6 +408,7 @@ export class SpeedWatch<W extends WatchWhat> {
         totalMs: total,
         outcome,
         ...(this.counts.length === 0 ? {} : { counts: [...this.counts] }),
+        ...(word === undefined ? {} : { word }),
       };
       keepLater(this.keep, record);
     });
@@ -441,6 +456,9 @@ export function speedRecordFrom(value: unknown, nowMs: number = Date.now()): Spe
       counts.push({ name: name as OpenCountName, n: wholeCount(n) });
     }
   }
+  // A word only on a command's send, and only from its list.
+  const word = raw.word;
+  if (word !== undefined && (what !== "send" || outcome !== "command" || typeof word !== "string" || !(commandAnswerWords as readonly string[]).includes(word))) return null;
   const total = number(raw.totalMs);
   const at = typeof raw.at === "number" && Number.isFinite(raw.at) && raw.at > 0 && raw.at < 1e14 ? Math.round(raw.at) : null;
   if (total === null) return null;
@@ -453,6 +471,7 @@ export function speedRecordFrom(value: unknown, nowMs: number = Date.now()): Spe
     totalMs: wholeMs(total),
     outcome: outcome as SpeedRecord["outcome"],
     ...(counts.length === 0 ? {} : { counts }),
+    ...(word === undefined ? {} : { word: word as CommandAnswerWord }),
   };
 }
 

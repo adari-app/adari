@@ -2,21 +2,23 @@
 // Send to an agy pane Herdr says is idle or done reads the pane's screen in its own turn, the last thing awaited
 // before the text, and writes only when that read shows agy's input box whole at the bottom (agyInputClear): a rule,
 // the `>` box (more rows indented by two spaces for a longer draft), a rule, then the mode line's row, not "esc to
-// cancel". A question, a frame cut anywhere, a screen not known, a read that failed or came late: nothing written,
-// the text kept with the words for a pane that is asking. A working agy pane and every other kind: no read, the same
-// calls as before. The screens are the live samples (agy 1.5.13, 119 columns), names and paths made neutral.
+// cancel". A question, a frame cut anywhere, or a screen not known: nothing written, the text kept with the words for
+// a pane that is asking. A read that did not answer within agyPreSendReadMs (late, failed twice, or no reader): nothing
+// written, the text kept with agyScreenUnreadText. A working agy pane and every other kind: the same calls as before.
+// The screens are the live samples (agy 1.5.13, 119 columns), names and paths made neutral.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { pasteEnd, pasteStart, promptRefusal, sendBound, type SendSite } from "../src/main/herdr/send";
+import { agyScreenUnreadText, pasteEnd, pasteStart, promptRefusal, sendBound, type SendSite } from "../src/main/herdr/send";
 import { APIError } from "../src/main/herdr/wire";
 import { HostRegistry } from "../src/main/hosts";
 import { agyDoneWindowMs, PromptService } from "../src/main/prompt/prompts";
-import { agyInputClear, agySendReadMs } from "../src/shared/agy-input";
-import { readingMatch } from "../src/shared/prompt/matcher";
+import { agyInputClear, agyPreSendReadMs, agySendReadMs } from "../src/shared/agy-input";
+import { agySurveyQuestion, readingMatch } from "../src/shared/prompt/matcher";
+import { answerTexts } from "../src/shared/prompt/view";
 import { backend, clock, FakeHerdr, show, snapshot, type Json } from "./support/prompt-herdr";
 
 const idleScreen = (name: string): string => readFileSync(path.join(__dirname, "fixtures/agy-input", `${name}.txt`), "utf8");
@@ -89,7 +91,11 @@ function agyPane(status: "idle" | "done" | "working", screen: () => string | nul
   };
   const site: SendSite = {
     writer: {
-      prompt: async () => undefined,
+      prompt: async (_p, value) => {
+        order.push("write");
+        calls.push(["agent_prompt", value]);
+        typed(value);
+      },
       sendInput: async (_p, value, keys) => {
         order.push("write");
         calls.push(["send_input", value, keys]);
@@ -152,24 +158,21 @@ describe("a Send to an idle or done agy pane reads it first (the reviewer's file
       }
     });
 
-    it(`${status}, its input box at the bottom: one read, then the same calls as before (the paste, then its Return)`, async () => {
+    it(`${status}, its input box at the bottom: one read, then one agent.prompt`, async () => {
       for (const name of idleNames) {
         const pane = agyPane(status, () => idleScreen(name));
         expect(await pane.send("hello")).toBe("sent");
-        expect(pane.calls).toEqual([
-          ["send_text", `${pasteStart}hello${pasteEnd}`],
-          ["agent_keys", ["Enter"]],
-        ]);
-        expect(pane.order).toEqual(["read", "write", "keys"]);
+        expect(pane.calls).toEqual([["agent_prompt", "hello"]]);
+        expect(pane.order).toEqual(["read", "write"]);
       }
     });
 
     it(`${status}, the read failed, or there is no reader: nothing written`, async () => {
       const failed = agyPane(status, () => null);
-      expect(await failed.send("hello")).toBe(asking);
+      expect(await failed.send("hello")).toBe(agyScreenUnreadText);
       expect(failed.calls).toEqual([]);
       const none = agyPane(status, () => idleScreen("idle-cleared"));
-      expect(await none.send("hello", {})).toBe(asking);
+      expect(await none.send("hello", {})).toBe(agyScreenUnreadText);
       expect(none.calls).toEqual([]);
     });
   }
@@ -179,20 +182,224 @@ describe("a Send to an idle or done agy pane reads it first (the reviewer's file
     const pane = agyPane("done", () => idleScreen("idle-cleared"));
     let answer: (text: string) => void = () => undefined;
     const outcome = pane.send("hello", { agyScreen: () => new Promise<string>((resolve) => (answer = resolve)) });
-    await vi.advanceTimersByTimeAsync(agySendReadMs + 1);
+    await vi.advanceTimersByTimeAsync(agyPreSendReadMs + 1);
     answer(idleScreen("idle-cleared"));
-    expect(await outcome).toBe(asking);
+    expect(await outcome).toBe(agyScreenUnreadText);
     expect(pane.calls).toEqual([]);
   });
 
-  it("a working agy pane: no read, the same calls as before", async () => {
+  it("a clear read that answers after 4 s: sent with the same keys and bytes as an immediate read", async () => {
+    vi.useFakeTimers();
+    const immediate = agyPane("done", () => idleScreen("idle-cleared"));
+    expect(await immediate.send("hello")).toBe("sent");
+
+    const slow = agyPane("done", () => idleScreen("idle-cleared"));
+    const outcome = slow.send("hello", {
+      agyScreen: () =>
+        new Promise<string>((resolve) => {
+          setTimeout(() => resolve(idleScreen("idle-cleared")), 4_000);
+        }),
+    });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(await outcome).toBe("sent");
+    expect(slow.calls).toEqual(immediate.calls);
+  });
+
+  it("a command line to an idle or done agy pane whose clear read answers after 4 s: sent with the same keys and bytes", async () => {
+    vi.useFakeTimers();
+    const immediate = agyPane("idle", () => idleScreen("idle-cleared"));
+    expect(await immediate.send("/context")).toBe("sent");
+
+    const slow = agyPane("idle", () => idleScreen("idle-cleared"));
+    const outcome = slow.send("/context", {
+      agyScreen: () =>
+        new Promise<string>((resolve) => {
+          setTimeout(() => resolve(idleScreen("idle-cleared")), 4_000);
+        }),
+    });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(await outcome).toBe("sent");
+    expect(slow.calls).toEqual(immediate.calls);
+  });
+
+  it("a read that answers after 11 s: not sent, nothing written, the unread note, and a late answer changes nothing", async () => {
+    vi.useFakeTimers();
+    const pane = agyPane("done", () => idleScreen("idle-cleared"));
+    let reads = 0;
+    const outcome = pane.send("hello", {
+      agyScreen: () => {
+        reads += 1;
+        return new Promise<string>((resolve) => {
+          setTimeout(() => resolve(idleScreen("idle-cleared")), 11_000);
+        });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(agyPreSendReadMs);
+    expect(await outcome).toBe(agyScreenUnreadText);
+    expect(pane.calls).toEqual([]);
+    expect(reads).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pane.calls).toEqual([]);
+    expect(reads).toBe(1);
+  });
+
+  it("a read that fails once, then answers with the box clear: sent, never two reads in flight at once", async () => {
+    vi.useFakeTimers();
+    for (const failMode of ["reject", "null"] as const) {
+      const pane = agyPane("done", () => idleScreen("idle-cleared"));
+      let reads = 0;
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const outcome = pane.send("hello", {
+        agyScreen: () => {
+          reads += 1;
+          const attempt = reads;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise<string | null>((resolve, reject) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              if (attempt === 1) {
+                if (failMode === "reject") reject(new Error("read failed"));
+                else resolve(null);
+              } else {
+                resolve(idleScreen("idle-cleared"));
+              }
+            }, 2_000);
+          });
+        },
+      });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(await outcome, failMode).toBe("sent");
+      expect(reads, failMode).toBe(2);
+      expect(maxInFlight, failMode).toBe(1);
+      expect(pane.calls, failMode).toEqual([["agent_prompt", "hello"]]);
+    }
+  });
+
+  it("a read that fails twice: not sent, the unread note, two reads and no third", async () => {
+    for (const failMode of ["reject", "null"] as const) {
+      const pane = agyPane("done", () => idleScreen("idle-cleared"));
+      let reads = 0;
+      const outcome = await pane.send("hello", {
+        agyScreen: async () => {
+          reads += 1;
+          if (failMode === "reject") throw new Error("read failed");
+          return null;
+        },
+      });
+      expect(outcome, failMode).toBe(agyScreenUnreadText);
+      expect(pane.calls, failMode).toEqual([]);
+      expect(reads, failMode).toBe(2);
+    }
+  });
+
+  it("a retry shares the same 10 s bound: failure at 6 s followed by a 5 s second read stops at 10 s", async () => {
+    vi.useFakeTimers();
+    const pane = agyPane("done", () => idleScreen("idle-cleared"));
+    let reads = 0;
+    const outcome = pane.send("hello", {
+      agyScreen: () => {
+        reads += 1;
+        const attempt = reads;
+        return new Promise<string | null>((resolve, reject) => {
+          setTimeout(() => {
+            if (attempt === 1) reject(new Error("first failed"));
+            else resolve(idleScreen("idle-cleared"));
+          }, attempt === 1 ? 6_000 : 5_000);
+        });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(agyPreSendReadMs);
+    expect(await outcome).toBe(agyScreenUnreadText);
+    expect(pane.calls).toEqual([]);
+    expect(reads).toBe(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pane.calls).toEqual([]);
+    expect(reads).toBe(2);
+  });
+
+  it("a read that answers with the feedback survey: not sent, survey note unchanged", async () => {
+    const shortcuts = `? for shortcuts${" ".repeat(48)}auto · Gemini 4 Neon · high`;
+    const survey = ["Finished updating the formatter.", "", agySurveyQuestion, "[1] Good  [2] Fine  [3] Bad  [0] Skip", "", shortcuts].join("\n");
+    const pane = agyPane("done", () => survey);
+    expect(await pane.send("hello")).toBe(answerTexts.surveyFeedback);
+    expect(pane.calls).toEqual([]);
+  });
+
+  it("after an Esc on an open view, a re-read that answers after 4 s with no view: sent", async () => {
+    vi.useFakeTimers();
+    const openView = [
+      "─".repeat(119),
+      ">",
+      "─".repeat(119),
+      "└ Context Usage",
+      "  Token usage summary",
+      "  ↑/↓ Scroll · esc Close",
+      `${" ".repeat(86)}auto · Gemini 4 Hydrogen · medium`,
+    ].join("\n");
+    const pane = agyPane("done", () => idleScreen("idle-cleared"));
+    let reads = 0;
+    const outcome = pane.send("hello", {
+      agyPause: async () => undefined,
+      agyScreen: () => {
+        reads += 1;
+        if (reads === 1) return Promise.resolve(openView);
+        return new Promise<string>((resolve) => {
+          setTimeout(() => resolve(idleScreen("idle-cleared")), 4_000);
+        });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(await outcome).toBe("sent");
+    expect(reads).toBe(2);
+    expect(pane.calls).toEqual([
+      ["agent_keys", ["Escape"]],
+      ["agent_prompt", "hello"],
+    ]);
+  });
+
+  it("a command line to a Codex pane whose before-read takes 4 s still uses the 3 s bound with no answer read", async () => {
+    vi.useFakeTimers();
+    const log: unknown[][] = [];
+    const answers: unknown[] = [];
+    let readCount = 0;
+    const site: SendSite = {
+      writer: {
+        prompt: async () => undefined,
+        sendInput: async () => undefined,
+        sendText: async (_p, text) => void log.push(["text", text]),
+        agentKeys: async (_p, keys) => void log.push(["agentKeys", keys]),
+      },
+      fresh: async () => true,
+      pane: () => ({ paneID: "p1", terminalID: "t1", agent: "codex", agentStatus: "idle" }) as never,
+      agent: () => ({ paneID: "p1", terminalID: "t1", agent: "codex", agentStatus: "idle", agentSession: { source: "herdr:codex", kind: "id", value: "s1" } }) as never,
+      run: () => ({ connection: 1, arrival: 1 }),
+      commandRead: () => {
+        readCount += 1;
+        return new Promise<string>((resolve) => {
+          setTimeout(() => resolve("› Ask Codex to do anything"), 4_000);
+        });
+      },
+      commandAnswer: (answer) => void answers.push(answer),
+    };
+    const binding = { terminalID: "t1", isAgent: true, kind: "codex", session: "s1", run: { connection: 1, arrival: 1 } };
+    const sent = sendBound(site, "p1", "/status", binding);
+    await vi.advanceTimersByTimeAsync(agySendReadMs);
+    await sent;
+    expect(log).toEqual([
+      ["text", "/status"],
+      ["agentKeys", ["Enter"]],
+    ]);
+    expect(readCount).toBe(1);
+    expect(answers).toEqual([{ kind: "none" }]);
+  });
+
+  it("a working agy pane: one read for open views, then one agent.prompt", async () => {
     const pane = agyPane("working", () => question("create-file-ask"));
     expect(await pane.send("hello")).toBe("sent");
-    expect(pane.reads()).toBe(0);
-    expect(pane.calls).toEqual([
-      ["send_text", `${pasteStart}hello${pasteEnd}`],
-      ["agent_keys", ["Enter"]],
-    ]);
+    expect(pane.reads()).toBe(1);
+    expect(pane.calls).toEqual([["agent_prompt", "hello"]]);
   });
 
   it("another kind Herdr says is idle (the probe's `antigravity`, Gemini CLI, Codex): no read", async () => {

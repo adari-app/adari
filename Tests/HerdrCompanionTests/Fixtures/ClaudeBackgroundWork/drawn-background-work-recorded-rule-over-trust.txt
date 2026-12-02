@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+● Started the nightly import in the background.
+
+✻ Cogitated for 15s · done 12:52 PM · 1 shell still
+  running
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Accessing workspace:
+
+  /work/tile-shop
+
+  Quick safety check: Is this a project you created or one
+  you trust?
+
+  ❯ 1. Yes, I trust this folder
+    2. No, exit
+
+  Enter to confirm · Esc to cancel
+

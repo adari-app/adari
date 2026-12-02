@@ -15,7 +15,7 @@ import { stopBindingOf } from "../src/shared/agent-stop";
 import { buildDesktopSidebar } from "../src/shared/desktop-sidebar";
 import { answerPrompt } from "../src/shared/prompt/answerer";
 import { agyFileLine, cardContent, keptLines } from "../src/shared/prompt/card";
-import { agyTrace, matchPrompt, readingMatch, sameFingerprint, type PromptMatch } from "../src/shared/prompt/matcher";
+import { agyAskKind, agyTrace, matchPrompt, readingMatch, sameFingerprint, type PromptMatch } from "../src/shared/prompt/matcher";
 import { applyAgyQuestions, paneBlocked, type AnswerRequest } from "../src/shared/prompt/view";
 import { acceptChange, agyAbove, allowCreation, denyCreation, editHint, fileAsk, nonWorkspace, outsideReason, rejectChange } from "./support/agy-frames";
 import { backend, clock, FakeHerdr, snapshot, type Json } from "./support/prompt-herdr";
@@ -25,7 +25,6 @@ function agy(text: string, pane = "w1:p1"): PromptMatch {
   if (match === null) throw new Error(`expected agy's question:\n${text}`);
   return match;
 }
-const unmatched = (text: string): boolean => matchPrompt(text, "w1:p1", "agy").type === "unmatched";
 const optionsOf = (match: PromptMatch) => match.options.map((option) => [option.key, option.label, option.keys, option.isSessionWide]);
 const createAsk = readFileSync(path.join(__dirname, "fixtures/antigravity/create-file-ask.txt"), "utf8");
 
@@ -115,13 +114,28 @@ describe("the create question outside the workspace", () => {
     expect(twice.lines.map((line) => line.text)).toEqual(["first line of the file", "line 2 of the file", outsideReason, "Reason: another"]);
   });
 
-  it("unmatched: another order, a fourth choice, other words in the middle, the three under the command question, two reason rows", () => {
-    expect(unmatched(fileAsk({ labels: [nonWorkspace, allowCreation, denyCreation] }))).toBe(true);
-    expect(unmatched(fileAsk({ labels: [allowCreation, denyCreation, nonWorkspace] }))).toBe(true);
-    expect(unmatched(fileAsk({ labels: [allowCreation, nonWorkspace, denyCreation, "No, and stop"] }))).toBe(true);
-    expect(unmatched(fileAsk({ labels: [allowCreation, "Yes, and always allow access", denyCreation] }))).toBe(true);
-    expect(unmatched(fileAsk({ labels: [allowCreation, `${nonWorkspace} here`, denyCreation] }))).toBe(true);
-    expect(unmatched(fileAsk({ reasons: [outsideReason, outsideReason] }))).toBe(true);
+  it("not known create or command cards: another order, a fourth choice, other words in the middle, two reason rows, the three under the command question", () => {
+    for (const generic of [
+      fileAsk({ labels: [nonWorkspace, allowCreation, denyCreation] }),
+      fileAsk({ labels: [allowCreation, denyCreation, nonWorkspace] }),
+      fileAsk({ labels: [allowCreation, nonWorkspace, denyCreation, "No, and stop"] }),
+      fileAsk({ labels: [allowCreation, "Yes, and always allow access", denyCreation] }),
+      fileAsk({ labels: [allowCreation, `${nonWorkspace} here`, denyCreation] }),
+      fileAsk({ reasons: [outsideReason, outsideReason] }),
+    ]) {
+      expect(agyAskKind(agy(generic))).toBeNull();
+    }
+    const twoReasons = agy(fileAsk({ reasons: [outsideReason, outsideReason], marked: 2 }));
+    expect(twoReasons.options.map((o) => o.isSessionWide)).toEqual([false, true, false]);
+    const twoReasonsCard = cardContent(twoReasons, "agy");
+    expect([twoReasonsCard.kind, twoReasonsCard.title, twoReasonsCard.target, twoReasonsCard.lines, twoReasonsCard.showTerminal, twoReasonsCard.returnIndex]).toEqual([
+      "asks",
+      "Create file",
+      null,
+      [],
+      true,
+      -1,
+    ]);
     const command = [
       ...agyAbove,
       "Command",
@@ -140,8 +154,8 @@ describe("the create question outside the workspace", () => {
       "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
       "esc to cancel",
     ].join("\n");
-    expect(unmatched(command)).toBe(true);
-    expect(unmatched(command.replace(`> 1. ${allowCreation}`, "> 1. Yes, run command").replace(`  3. ${denyCreation}`, "  3. No, cancel"))).toBe(true);
+    expect(agyAskKind(agy(command))).toBeNull();
+    expect(agyAskKind(agy(command.replace(`> 1. ${allowCreation}`, "> 1. Yes, run command").replace(`  3. ${denyCreation}`, "  3. No, cancel")))).toBeNull();
   });
 });
 
@@ -168,9 +182,20 @@ describe("the edit question outside the workspace (assumed from the create quest
     }
   });
 
-  it("the hint anywhere else is still not an edit question agy draws: unmatched", () => {
+  it("the hint anywhere else falls back to the generic shape card, never the known edit card", () => {
     const moved = fileAsk({ kind: "edit" }).replace(`${editHint}\n`, "").replace("  1  -  first line before\n", `  1  -  first line before\n${editHint}\n`);
-    expect(unmatched(moved)).toBe(true);
+    const match = agy(moved);
+    expect(agyAskKind(match)).toBeNull();
+    expect(match.options.map((o) => o.isSessionWide)).toEqual([false, true, false]);
+    const card = cardContent(match, "agy");
+    expect([card.kind, card.title, card.target, card.lines, card.showTerminal, card.returnIndex]).toEqual([
+      "asks",
+      "Pending edit",
+      null,
+      [],
+      true,
+      -1,
+    ]);
   });
 });
 
@@ -228,7 +253,7 @@ describe("on a done agy pane", () => {
   });
 
   it("a question it cannot read (one of agy's footers at the end, nothing matched): the unmatched card, needing you, read on while it shows", async () => {
-    const unreadable = fileAsk({ labels: [allowCreation, nonWorkspace, denyCreation, "No, and stop"] });
+    const unreadable = fileAsk({ marked: 0 });
     expect(agyTrace(unreadable)).toBe(true);
     const { service, time, page } = await donePane(unreadable);
     const reading = service.list()[0]?.reading;
@@ -244,7 +269,7 @@ describe("on a done agy pane", () => {
   });
 
   it("the same screen on a done Codex pane (agy's words as its output) is never listed", async () => {
-    const { service, page } = await donePane(fileAsk({ labels: [allowCreation, nonWorkspace, denyCreation, "No, and stop"] }), "codex");
+    const { service, page } = await donePane(fileAsk({ marked: 0 }), "codex");
     expect(service.list()).toEqual([]);
     expect(page()).toMatchObject({ blocked: false, needsYou: 0 });
   });

@@ -1,0 +1,347 @@
+{
+ "source": "Invented rows shaped as a Codex 0.172.0 pane's rows (pane.read, recent rows as text) before and after /clear from Chat's box (the evidence file; folder and words invented), and screens that are not the cleared start screen",
+ "screens": [
+  {
+   "name": "evidence-after",
+   "cleared": true,
+   "why": "the evidence file's rows after the Return of /clear: the banner, only blank rows, the empty box with its placeholder, a blank row, the status rows",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "box-without-placeholder",
+   "cleared": true,
+   "why": "the same with the box's mark alone",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n\n\u203a\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "one-status-row",
+   "cleared": true,
+   "why": "the same with one status row",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n"
+  },
+  {
+   "name": "three-status-rows",
+   "cleared": true,
+   "why": "the same with the status wrapped on three rows (a narrow pane)",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sa\n  mple\n  \u2190 for agents   \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "no-blank-under-banner",
+   "cleared": true,
+   "why": "the banner right above the box's blank row",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "trailing-spaces-and-no-break-spaces",
+   "cleared": true,
+   "why": "the evidence rows with blanks at each row's end and a row of no-break spaces",
+   "text": "   \n  >_ OpenAI Codex (v0.172.0)   \n     /tmp/work/sample   \n   \n\u00a0\u00a0\u00a0\n\n\n\n\u203a Ask Codex to do anything      \n   \n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "escapes",
+   "cleared": true,
+   "why": "the evidence rows with colour escapes",
+   "text": "\n  \u001b[1m>_ OpenAI Codex\u001b[22m \u001b[2m(v0.172.0)\u001b[22m\n     \u001b[2m/tmp/work/sample\u001b[22m\n\n\n\n\n\n\n\u001b[1m\u203a\u001b[22m \u001b[2mAsk Codex to do anything\u001b[22m\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "evidence-before",
+   "cleared": false,
+   "why": "the evidence file's rows before the clear: a turn above the box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\u203a Say hi back, nothing else.\n\n\u2022 Hi!\n\n  Worked for 2s \u2022 12:53 PM\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample \u00b7 Say hi back\n  \u2190 for agents                 \u26a0 8 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "message-above-box",
+   "cleared": false,
+   "why": "a message of yours between the banner and the box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\u203a Start the new one.\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "reply-above-box",
+   "cleared": false,
+   "why": "a reply between the banner and the box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\u2022 Started.\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "indented-row-above-box",
+   "cleared": false,
+   "why": "an indented row with words between the banner and the box (a tool's output, a notice)",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n  \u2514 ran the tests\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "running-turn",
+   "cleared": false,
+   "why": "a turn running: its Working row above the box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\u2022 Working (3s \u2022 esc to interrupt)\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "running-in-status",
+   "cleared": false,
+   "why": "a turn running, said in the status rows",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  Working (3s \u2022 esc to interrupt)\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "draft-in-box",
+   "cleared": false,
+   "why": "a draft in the box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Say hi back\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "picker",
+   "cleared": false,
+   "why": "a picker open in the box's place",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n  Select Model and Effort\n\n\u203a 1. GPT-6.2-Sol (current)  Fast and smart\n  2. GPT-6.2-Mini            Faster\n\n  Press enter to confirm or esc to go back\n"
+  },
+  {
+   "name": "question",
+   "cleared": false,
+   "why": "a question in the box's place",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\u2022 Ran the sample script\n\n  Would you like to run the following command?\n\n  $ make sample\n\n\u203a 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"
+  },
+  {
+   "name": "banner-cut",
+   "cleared": false,
+   "why": "the banner's title row not there (a frame cut at its top)",
+   "text": "     /tmp/work/sample\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "words-above-banner",
+   "cleared": false,
+   "why": "a row with words above the banner (a shell prompt: a fresh start)",
+   "text": "sample@host % codex\n\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "no-status-rows",
+   "cleared": false,
+   "why": "no status rows under the box (a frame cut at its bottom)",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n"
+  },
+  {
+   "name": "no-blank-above-status",
+   "cleared": false,
+   "why": "the status rows right under the box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "another-cli-banner",
+   "cleared": false,
+   "why": "another program's banner with the same box",
+   "text": "\n  >_ Another CLI (v1.0.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "box-not-last-margin-row",
+   "cleared": false,
+   "why": "a row at the margin under the box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\nSome row at the margin\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "tab-in-banner-row",
+   "cleared": false,
+   "why": "a tab before the banner's title (both readers keep the tab as a cell, never the title)",
+   "text": "\n\t>_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "folder-on-two-rows",
+   "cleared": true,
+   "why": "a narrow pane: the folder wrapped on two rows under the banner's title, its status on three",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/imaginary-projec\n     t-long-name\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/\n  imaginary-project-long-name\n  \u2190 for agents\n"
+  },
+  {
+   "name": "folder-on-three-rows",
+   "cleared": true,
+   "why": "a narrower pane: the folder wrapped on three rows",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/imagina\n     ry-project-long-\n     name\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium\n  \u00b7 /tmp/work/\n  imaginary-project-\n  long-name\n"
+  },
+  {
+   "name": "folder-at-home",
+   "cleared": true,
+   "why": "the folder drawn from the home folder (~)",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     ~/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "banner-without-folder",
+   "cleared": true,
+   "why": "the banner's title with no folder row under it",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "separator-on-the-next-status-row",
+   "cleared": true,
+   "why": "a narrow pane: the status wrapped before its separator, which starts the next row",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium\n  \u00b7 /tmp/work/sample\n  \u2190 for agents\n"
+  },
+  {
+   "name": "separator-ends-a-status-row",
+   "cleared": true,
+   "why": "a narrow pane: the status wrapped right after its separator",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7\n  /tmp/work/sample\n  \u2190 for agents\n"
+  },
+  {
+   "name": "four-status-rows",
+   "cleared": true,
+   "why": "a narrow pane: the status on four rows",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/\n  work/sample\n  \u2190 for agents\n  \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "five-status-rows",
+   "cleared": true,
+   "why": "a narrower pane: the status on five rows",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol\n  medium \u00b7 /tmp/\n  work/sample\n  \u2190 for agents\n  \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "words-under-the-folder",
+   "cleared": false,
+   "why": "an indented row of words under the folder at its indent (no part of a path: it holds spaces)",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n     Notice: settings were reloaded.\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "folder-on-four-rows",
+   "cleared": false,
+   "why": "four indented rows under the banner's title (more than a folder wraps to)",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/wo\n     rk/imag\n     inary-p\n     roject\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "words-under-the-folder-indented-more",
+   "cleared": false,
+   "why": "a path-like row under the folder at another indent (no wrap of it)",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n       \u2514-output\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "notice-in-the-folder-place",
+   "cleared": false,
+   "why": "a notice where the folder goes",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     Notice: previous conversation restored.\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "update-in-the-folder-place",
+   "cleared": false,
+   "why": "an update line where the folder goes",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     Update available: 0.172.1\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "tip-in-the-folder-place",
+   "cleared": false,
+   "why": "a tip where the folder goes",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     Tip: open the workspace menu.\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "working-in-the-folder-place",
+   "cleared": false,
+   "why": "a working row where the folder goes",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     Working (2s \u2022 esc to interrupt)\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n"
+  },
+  {
+   "name": "six-status-rows",
+   "cleared": false,
+   "why": "six indented rows under the box (more than a status wraps to)",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol\n  medium \u00b7 /tmp/\n  work/sample\n  \u2190 for agents\n  \u26a0 7 warnings\n  \u00b7 f2 to view\n"
+  },
+  {
+   "name": "status-without-separator",
+   "cleared": false,
+   "why": "indented rows under the box with no separator in them",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium\n  /tmp/work/sample\n"
+  },
+  {
+   "name": "running-hint-split-between-words",
+   "cleared": false,
+   "why": "a running turn's hint split across two status rows between its words",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  Working (3s \u2022 esc to\n  interrupt)\n"
+  },
+  {
+   "name": "running-hint-split-inside-a-word",
+   "cleared": false,
+   "why": "a running turn's hint split across two status rows inside a word",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  Working (3s \u2022 esc to inter\n  rupt)\n"
+  },
+  {
+   "name": "question-footer-under-the-box",
+   "cleared": false,
+   "why": "a question card's footer under an empty-looking box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  Enter to select \u00b7 Esc to cancel\n  Approval required\n"
+  },
+  {
+   "name": "picker-footer-under-the-box",
+   "cleared": false,
+   "why": "a picker's footer under an empty-looking box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\u203a Ask Codex to do anything\n\n  Model \u00b7 effort\n  Press Enter to confirm\n"
+  },
+  {
+   "name": "logo-under-the-banner",
+   "cleared": true,
+   "why": "a pane 60 cells wide and 40 rows tall after the Return of /clear, as recorded: the banner, blank rows, the logo (rows of braille pattern characters), blank rows, the empty box, the status rows",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n                      \u28c0\u28e4\u28f4\u28f6\u28f6\u28f6\u28f6\u28e4\u28c0\n                    \u28a0\u28fe\u28ff\u28ff\u283f\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28f7\u28e6\u2840\n                   \u2880\u28ff\u28ff\u285f\u2801\u2880\u28e0\u28f4\u28ff\u28ff\u287f\u281f\u281b\u2809\u2809\u2809\u281b\u28bf\u28ff\u28ff\u28e6\n                \u2880\u28f4\u28fe\u28ff\u28ff\u28ff \u28b0\u28ff\u28ff\u283f\u281b\u2809\u28c0\u28e4\u28fe\u28ff\u28f7\u28e6\u28c4\u2840\u2839\u28ff\u28ff\u2846\n               \u28f0\u28ff\u28ff\u287f\u28bb\u28ff\u28ff \u28b8\u28ff\u28c7\u28e0\u28f4\u28ff\u28ff\u28ff\u285f\u281b\u283b\u28bf\u28ff\u28ff\u28f7\u28ff\u28ff\u2847\n              \u28b0\u28ff\u28ff\u284f \u28b8\u28ff\u28ff \u28b8\u28ff\u28ff\u28ff\u283f\u281b\u283f\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u281b\u283f\u28ff\u28ff\u28f7\u2844\n              \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28c0\u28b8\u28ff\u284f     \u28b9\u28ff\u28ff\u28ff\u28ff\u28e6\u28c4\u2808\u28bb\u28ff\u28ff\u2846\n               \u28bf\u28ff\u28f7\u2844\u2818\u283b\u28bf\u28ff\u28ff\u28ff\u28c7     \u28f8\u28ff\u2847\u2808\u28bb\u28ff\u28ff  \u28ff\u28ff\u28e7\n               \u2808\u28bb\u28ff\u28ff\u28f6\u28e4\u28c0\u2809\u283b\u28bf\u28ff\u28ff\u28f6\u28e4\u28f6\u28ff\u28ff\u28ff\u28c7 \u28b8\u28ff\u28ff \u28a0\u28ff\u28ff\u284f\n                \u28b8\u28ff\u28ff\u287f\u28ff\u28ff\u28f7\u28e6\u28e4\u28fc\u28ff\u28ff\u28ff\u283f\u281b\u28b9\u28ff\u28ff \u28b8\u28ff\u28ff\u28f0\u28ff\u28ff\u287f\u2801\n                \u2818\u28ff\u28ff\u28e7 \u2819\u283b\u28bf\u28ff\u287f\u281f\u2809\u2881\u28e0\u28f4\u28ff\u28ff\u287f \u28b8\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                 \u2819\u28ff\u28ff\u28f7\u28e6\u28c0\u28c0\u28c0\u28e0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b\u2801\u28a0\u28ff\u28ff\u285f\u2809\n                  \u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ef\u28c5\u28c0\u28e0\u28e4\u28f6\u28ff\u28ff\u281f\u2801\n                        \u2808 \u2819\u283f\u28bf\u28ff\u28ff\u28ff\u28ff\u287f\u281b\u2809\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "logo-without-the-banner",
+   "cleared": true,
+   "why": "a wide pane read long after its /clear, as recorded: no banner in the read, the logo at the right, blank rows, the empty box, the status rows",
+   "text": "\n                                                                                               \u28c0\u28e4\u28e4\u28e4\u28c0\u28c0\n                                                                                            \u28e0\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28e6\u28e4\u28e4\u28e4\u28e4\u28e4\u28e4\u2840\n                                                                                          \u2880\u28fe\u28ff\u28ff\u283f\u280b\u2809\u2809\u2889\u28ed\u28ff\u28ff\u28ff\u28ff\u28ff\u283f\u28ff\u28ff\u28ff\u28ff\u28f7\u28c4\n                                                                                         \u28c0\u28fe\u28ff\u28ff\u2803 \u28c0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b \u28c0\u2840 \u2808\u2819\u28bf\u28ff\u28ff\u28e7\n                                                                                      \u28c0\u28f6\u28ff\u28ff\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u287f\u281b\u2809\u2880\u28e0\u28f4\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u28bb\u28ff\u28ff\u2847\n                                                                                     \u28f0\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ee\u28ff\u28ff\u2877\n                                                                                    \u28b0\u28ff\u28ff\u285f\u2801\u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28ff\u28ff\u283f\u283f\u28ff\u28ff\u28ff\u28e6\u28c4\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28e7\u2840\n                                                                                    \u28fe\u28ff\u28ff\u2803 \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u280b\u2801  \u2808\u2819\u28bb\u28ff\u28ff\u28ff\u28f6\u28e4\u2840 \u2839\u28bf\u28ff\u28f7\u2844\n                                                                                    \u28b8\u28ff\u28ff\u28c7 \u2838\u28ff\u28ff\u28f7\u28e6\u28fc\u28ff\u28ff      \u28b8\u28ff\u28ff\u283b\u28bf\u28ff\u28ff\u2847 \u2818\u28ff\u28ff\u28ff\n                                                                                    \u2808\u28bf\u28ff\u28ff\u28e6\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28c4\u2840  \u2880\u28e0\u28fc\u28ff\u28ff  \u28ff\u28ff\u2847  \u28ff\u28ff\u28ff\u2807\n                                                                                      \u28bb\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u2819\u283b\u28ff\u28ff\u28ff\u28f6\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff  \u28ff\u28ff\u2847 \u28e0\u28ff\u28ff\u28ff\n                                                                                      \u28b8\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u28ff\u28e6\u28e0\u28f4\u28ff\u28ff\u28ff\u287f\u281f\u280b\u28b8\u28ff\u28ff  \u28ff\u28ff\u28f7\u28f4\u28ff\u28ff\u28ff\u2803\n                                                                                      \u2818\u28ff\u28ff\u28f7 \u2808\u281b\u28bf\u28ff\u28ff\u28ff\u283f\u280b\u2809 \u28e0\u28f4\u28ff\u28ff\u28ff  \u28ff\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                                                                                       \u283b\u28ff\u28ff\u28ff\u28e4\u28c0 \u2808\u2809 \u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u283f\u281f\u2801 \u28f0\u28ff\u28ff\u285f\u280b\u2801\n                                                                                        \u2808\u283f\u28ff\u28ff\u28ff\u28ff\u28f6\u28fe\u28ff\u28ff\u28ff\u28ff\u281f\u280b\u2801  \u28e0\u28fc\u28ff\u28ff\u285f\n                                                                                           \u2819\u281b\u281b\u281b\u283b\u281b\u28bf\u28ff\u28ff\u28ff\u28ff\u28f7\u28fe\u28ff\u28ff\u28ff\u287f\u280f\n                                                                                                  \u2808\u2819\u281b\u283f\u283f\u283f\u283f\u281b\u2809\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol xhigh \u00b7 /tmp/work/sample-project\n  \u2190 for agents \u00b7 ? for shortcuts                                                                                                                                               \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "logo-of-one-row",
+   "cleared": true,
+   "why": "the banner and a logo of one row above the empty box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n              \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28c0\u28b8\u28ff\u284f     \u28b9\u28ff\u28ff\u28ff\u28ff\u28e6\u28c4\u2808\u28bb\u28ff\u28ff\u2846\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "logo-of-forty-rows",
+   "cleared": true,
+   "why": "no banner, a logo of 40 rows (the most a logo takes) above the empty box",
+   "text": "\n                                                                                               \u28c0\u28e4\u28e4\u28e4\u28c0\u28c0\n                                                                                            \u28e0\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28e6\u28e4\u28e4\u28e4\u28e4\u28e4\u28e4\u2840\n                                                                                          \u2880\u28fe\u28ff\u28ff\u283f\u280b\u2809\u2809\u2889\u28ed\u28ff\u28ff\u28ff\u28ff\u28ff\u283f\u28ff\u28ff\u28ff\u28ff\u28f7\u28c4\n                                                                                         \u28c0\u28fe\u28ff\u28ff\u2803 \u28c0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b \u28c0\u2840 \u2808\u2819\u28bf\u28ff\u28ff\u28e7\n                                                                                      \u28c0\u28f6\u28ff\u28ff\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u287f\u281b\u2809\u2880\u28e0\u28f4\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u28bb\u28ff\u28ff\u2847\n                                                                                     \u28f0\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ee\u28ff\u28ff\u2877\n                                                                                    \u28b0\u28ff\u28ff\u285f\u2801\u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28ff\u28ff\u283f\u283f\u28ff\u28ff\u28ff\u28e6\u28c4\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28e7\u2840\n                                                                                    \u28fe\u28ff\u28ff\u2803 \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u280b\u2801  \u2808\u2819\u28bb\u28ff\u28ff\u28ff\u28f6\u28e4\u2840 \u2839\u28bf\u28ff\u28f7\u2844\n                                                                                    \u28b8\u28ff\u28ff\u28c7 \u2838\u28ff\u28ff\u28f7\u28e6\u28fc\u28ff\u28ff      \u28b8\u28ff\u28ff\u283b\u28bf\u28ff\u28ff\u2847 \u2818\u28ff\u28ff\u28ff\n                                                                                    \u2808\u28bf\u28ff\u28ff\u28e6\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28c4\u2840  \u2880\u28e0\u28fc\u28ff\u28ff  \u28ff\u28ff\u2847  \u28ff\u28ff\u28ff\u2807\n                                                                                      \u28bb\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u2819\u283b\u28ff\u28ff\u28ff\u28f6\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff  \u28ff\u28ff\u2847 \u28e0\u28ff\u28ff\u28ff\n                                                                                      \u28b8\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u28ff\u28e6\u28e0\u28f4\u28ff\u28ff\u28ff\u287f\u281f\u280b\u28b8\u28ff\u28ff  \u28ff\u28ff\u28f7\u28f4\u28ff\u28ff\u28ff\u2803\n                                                                                      \u2818\u28ff\u28ff\u28f7 \u2808\u281b\u28bf\u28ff\u28ff\u28ff\u283f\u280b\u2809 \u28e0\u28f4\u28ff\u28ff\u28ff  \u28ff\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                                                                                       \u283b\u28ff\u28ff\u28ff\u28e4\u28c0 \u2808\u2809 \u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u283f\u281f\u2801 \u28f0\u28ff\u28ff\u285f\u280b\u2801\n                                                                                        \u2808\u283f\u28ff\u28ff\u28ff\u28ff\u28f6\u28fe\u28ff\u28ff\u28ff\u28ff\u281f\u280b\u2801  \u28e0\u28fc\u28ff\u28ff\u285f\n                                                                                           \u2819\u281b\u281b\u281b\u283b\u281b\u28bf\u28ff\u28ff\u28ff\u28ff\u28f7\u28fe\u28ff\u28ff\u28ff\u287f\u280f\n                                                                                                  \u2808\u2819\u281b\u283f\u283f\u283f\u283f\u281b\u2809\n                                                                                               \u28c0\u28e4\u28e4\u28e4\u28c0\u28c0\n                                                                                            \u28e0\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28e6\u28e4\u28e4\u28e4\u28e4\u28e4\u28e4\u2840\n                                                                                          \u2880\u28fe\u28ff\u28ff\u283f\u280b\u2809\u2809\u2889\u28ed\u28ff\u28ff\u28ff\u28ff\u28ff\u283f\u28ff\u28ff\u28ff\u28ff\u28f7\u28c4\n                                                                                         \u28c0\u28fe\u28ff\u28ff\u2803 \u28c0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b \u28c0\u2840 \u2808\u2819\u28bf\u28ff\u28ff\u28e7\n                                                                                      \u28c0\u28f6\u28ff\u28ff\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u287f\u281b\u2809\u2880\u28e0\u28f4\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u28bb\u28ff\u28ff\u2847\n                                                                                     \u28f0\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ee\u28ff\u28ff\u2877\n                                                                                    \u28b0\u28ff\u28ff\u285f\u2801\u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28ff\u28ff\u283f\u283f\u28ff\u28ff\u28ff\u28e6\u28c4\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28e7\u2840\n                                                                                    \u28fe\u28ff\u28ff\u2803 \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u280b\u2801  \u2808\u2819\u28bb\u28ff\u28ff\u28ff\u28f6\u28e4\u2840 \u2839\u28bf\u28ff\u28f7\u2844\n                                                                                    \u28b8\u28ff\u28ff\u28c7 \u2838\u28ff\u28ff\u28f7\u28e6\u28fc\u28ff\u28ff      \u28b8\u28ff\u28ff\u283b\u28bf\u28ff\u28ff\u2847 \u2818\u28ff\u28ff\u28ff\n                                                                                    \u2808\u28bf\u28ff\u28ff\u28e6\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28c4\u2840  \u2880\u28e0\u28fc\u28ff\u28ff  \u28ff\u28ff\u2847  \u28ff\u28ff\u28ff\u2807\n                                                                                      \u28bb\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u2819\u283b\u28ff\u28ff\u28ff\u28f6\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff  \u28ff\u28ff\u2847 \u28e0\u28ff\u28ff\u28ff\n                                                                                      \u28b8\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u28ff\u28e6\u28e0\u28f4\u28ff\u28ff\u28ff\u287f\u281f\u280b\u28b8\u28ff\u28ff  \u28ff\u28ff\u28f7\u28f4\u28ff\u28ff\u28ff\u2803\n                                                                                      \u2818\u28ff\u28ff\u28f7 \u2808\u281b\u28bf\u28ff\u28ff\u28ff\u283f\u280b\u2809 \u28e0\u28f4\u28ff\u28ff\u28ff  \u28ff\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                                                                                       \u283b\u28ff\u28ff\u28ff\u28e4\u28c0 \u2808\u2809 \u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u283f\u281f\u2801 \u28f0\u28ff\u28ff\u285f\u280b\u2801\n                                                                                        \u2808\u283f\u28ff\u28ff\u28ff\u28ff\u28f6\u28fe\u28ff\u28ff\u28ff\u28ff\u281f\u280b\u2801  \u28e0\u28fc\u28ff\u28ff\u285f\n                                                                                           \u2819\u281b\u281b\u281b\u283b\u281b\u28bf\u28ff\u28ff\u28ff\u28ff\u28f7\u28fe\u28ff\u28ff\u28ff\u287f\u280f\n                                                                                                  \u2808\u2819\u281b\u283f\u283f\u283f\u283f\u281b\u2809\n                                                                                               \u28c0\u28e4\u28e4\u28e4\u28c0\u28c0\n                                                                                            \u28e0\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28e6\u28e4\u28e4\u28e4\u28e4\u28e4\u28e4\u2840\n                                                                                          \u2880\u28fe\u28ff\u28ff\u283f\u280b\u2809\u2809\u2889\u28ed\u28ff\u28ff\u28ff\u28ff\u28ff\u283f\u28ff\u28ff\u28ff\u28ff\u28f7\u28c4\n                                                                                         \u28c0\u28fe\u28ff\u28ff\u2803 \u28c0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b \u28c0\u2840 \u2808\u2819\u28bf\u28ff\u28ff\u28e7\n                                                                                      \u28c0\u28f6\u28ff\u28ff\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u287f\u281b\u2809\u2880\u28e0\u28f4\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u28bb\u28ff\u28ff\u2847\n                                                                                     \u28f0\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ee\u28ff\u28ff\u2877\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol xhigh \u00b7 /tmp/work/sample-project\n  \u2190 for agents \u00b7 ? for shortcuts                                                                                                                                               \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "logo-of-forty-one-rows",
+   "cleared": false,
+   "why": "no banner, 41 rows of braille pattern characters above the empty box (more than a logo takes)",
+   "text": "\n                                                                                               \u28c0\u28e4\u28e4\u28e4\u28c0\u28c0\n                                                                                            \u28e0\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28e6\u28e4\u28e4\u28e4\u28e4\u28e4\u28e4\u2840\n                                                                                          \u2880\u28fe\u28ff\u28ff\u283f\u280b\u2809\u2809\u2889\u28ed\u28ff\u28ff\u28ff\u28ff\u28ff\u283f\u28ff\u28ff\u28ff\u28ff\u28f7\u28c4\n                                                                                         \u28c0\u28fe\u28ff\u28ff\u2803 \u28c0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b \u28c0\u2840 \u2808\u2819\u28bf\u28ff\u28ff\u28e7\n                                                                                      \u28c0\u28f6\u28ff\u28ff\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u287f\u281b\u2809\u2880\u28e0\u28f4\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u28bb\u28ff\u28ff\u2847\n                                                                                     \u28f0\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ee\u28ff\u28ff\u2877\n                                                                                    \u28b0\u28ff\u28ff\u285f\u2801\u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28ff\u28ff\u283f\u283f\u28ff\u28ff\u28ff\u28e6\u28c4\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28e7\u2840\n                                                                                    \u28fe\u28ff\u28ff\u2803 \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u280b\u2801  \u2808\u2819\u28bb\u28ff\u28ff\u28ff\u28f6\u28e4\u2840 \u2839\u28bf\u28ff\u28f7\u2844\n                                                                                    \u28b8\u28ff\u28ff\u28c7 \u2838\u28ff\u28ff\u28f7\u28e6\u28fc\u28ff\u28ff      \u28b8\u28ff\u28ff\u283b\u28bf\u28ff\u28ff\u2847 \u2818\u28ff\u28ff\u28ff\n                                                                                    \u2808\u28bf\u28ff\u28ff\u28e6\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28c4\u2840  \u2880\u28e0\u28fc\u28ff\u28ff  \u28ff\u28ff\u2847  \u28ff\u28ff\u28ff\u2807\n                                                                                      \u28bb\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u2819\u283b\u28ff\u28ff\u28ff\u28f6\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff  \u28ff\u28ff\u2847 \u28e0\u28ff\u28ff\u28ff\n                                                                                      \u28b8\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u28ff\u28e6\u28e0\u28f4\u28ff\u28ff\u28ff\u287f\u281f\u280b\u28b8\u28ff\u28ff  \u28ff\u28ff\u28f7\u28f4\u28ff\u28ff\u28ff\u2803\n                                                                                      \u2818\u28ff\u28ff\u28f7 \u2808\u281b\u28bf\u28ff\u28ff\u28ff\u283f\u280b\u2809 \u28e0\u28f4\u28ff\u28ff\u28ff  \u28ff\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                                                                                       \u283b\u28ff\u28ff\u28ff\u28e4\u28c0 \u2808\u2809 \u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u283f\u281f\u2801 \u28f0\u28ff\u28ff\u285f\u280b\u2801\n                                                                                        \u2808\u283f\u28ff\u28ff\u28ff\u28ff\u28f6\u28fe\u28ff\u28ff\u28ff\u28ff\u281f\u280b\u2801  \u28e0\u28fc\u28ff\u28ff\u285f\n                                                                                           \u2819\u281b\u281b\u281b\u283b\u281b\u28bf\u28ff\u28ff\u28ff\u28ff\u28f7\u28fe\u28ff\u28ff\u28ff\u287f\u280f\n                                                                                                  \u2808\u2819\u281b\u283f\u283f\u283f\u283f\u281b\u2809\n                                                                                               \u28c0\u28e4\u28e4\u28e4\u28c0\u28c0\n                                                                                            \u28e0\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28e6\u28e4\u28e4\u28e4\u28e4\u28e4\u28e4\u2840\n                                                                                          \u2880\u28fe\u28ff\u28ff\u283f\u280b\u2809\u2809\u2889\u28ed\u28ff\u28ff\u28ff\u28ff\u28ff\u283f\u28ff\u28ff\u28ff\u28ff\u28f7\u28c4\n                                                                                         \u28c0\u28fe\u28ff\u28ff\u2803 \u28c0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b \u28c0\u2840 \u2808\u2819\u28bf\u28ff\u28ff\u28e7\n                                                                                      \u28c0\u28f6\u28ff\u28ff\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u287f\u281b\u2809\u2880\u28e0\u28f4\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u28bb\u28ff\u28ff\u2847\n                                                                                     \u28f0\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ee\u28ff\u28ff\u2877\n                                                                                    \u28b0\u28ff\u28ff\u285f\u2801\u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28ff\u28ff\u283f\u283f\u28ff\u28ff\u28ff\u28e6\u28c4\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28e7\u2840\n                                                                                    \u28fe\u28ff\u28ff\u2803 \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u280b\u2801  \u2808\u2819\u28bb\u28ff\u28ff\u28ff\u28f6\u28e4\u2840 \u2839\u28bf\u28ff\u28f7\u2844\n                                                                                    \u28b8\u28ff\u28ff\u28c7 \u2838\u28ff\u28ff\u28f7\u28e6\u28fc\u28ff\u28ff      \u28b8\u28ff\u28ff\u283b\u28bf\u28ff\u28ff\u2847 \u2818\u28ff\u28ff\u28ff\n                                                                                    \u2808\u28bf\u28ff\u28ff\u28e6\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28c4\u2840  \u2880\u28e0\u28fc\u28ff\u28ff  \u28ff\u28ff\u2847  \u28ff\u28ff\u28ff\u2807\n                                                                                      \u28bb\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u2819\u283b\u28ff\u28ff\u28ff\u28f6\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff  \u28ff\u28ff\u2847 \u28e0\u28ff\u28ff\u28ff\n                                                                                      \u28b8\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u28ff\u28e6\u28e0\u28f4\u28ff\u28ff\u28ff\u287f\u281f\u280b\u28b8\u28ff\u28ff  \u28ff\u28ff\u28f7\u28f4\u28ff\u28ff\u28ff\u2803\n                                                                                      \u2818\u28ff\u28ff\u28f7 \u2808\u281b\u28bf\u28ff\u28ff\u28ff\u283f\u280b\u2809 \u28e0\u28f4\u28ff\u28ff\u28ff  \u28ff\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                                                                                       \u283b\u28ff\u28ff\u28ff\u28e4\u28c0 \u2808\u2809 \u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u283f\u281f\u2801 \u28f0\u28ff\u28ff\u285f\u280b\u2801\n                                                                                        \u2808\u283f\u28ff\u28ff\u28ff\u28ff\u28f6\u28fe\u28ff\u28ff\u28ff\u28ff\u281f\u280b\u2801  \u28e0\u28fc\u28ff\u28ff\u285f\n                                                                                           \u2819\u281b\u281b\u281b\u283b\u281b\u28bf\u28ff\u28ff\u28ff\u28ff\u28f7\u28fe\u28ff\u28ff\u28ff\u287f\u280f\n                                                                                                  \u2808\u2819\u281b\u283f\u283f\u283f\u283f\u281b\u2809\n                                                                                               \u28c0\u28e4\u28e4\u28e4\u28c0\u28c0\n                                                                                            \u28e0\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28e6\u28e4\u28e4\u28e4\u28e4\u28e4\u28e4\u2840\n                                                                                          \u2880\u28fe\u28ff\u28ff\u283f\u280b\u2809\u2809\u2889\u28ed\u28ff\u28ff\u28ff\u28ff\u28ff\u283f\u28ff\u28ff\u28ff\u28ff\u28f7\u28c4\n                                                                                         \u28c0\u28fe\u28ff\u28ff\u2803 \u28c0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b \u28c0\u2840 \u2808\u2819\u28bf\u28ff\u28ff\u28e7\n                                                                                      \u28c0\u28f6\u28ff\u28ff\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u287f\u281b\u2809\u2880\u28e0\u28f4\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u28bb\u28ff\u28ff\u2847\n                                                                                     \u28f0\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ee\u28ff\u28ff\u2877\n                                                                                    \u28b0\u28ff\u28ff\u285f\u2801\u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28ff\u28ff\u283f\u283f\u28ff\u28ff\u28ff\u28e6\u28c4\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28e7\u2840\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol xhigh \u00b7 /tmp/work/sample-project\n  \u2190 for agents \u00b7 ? for shortcuts                                                                                                                                               \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "reply-between-the-logo-and-the-box",
+   "cleared": false,
+   "why": "a reply between the logo and the box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n                      \u28c0\u28e4\u28f4\u28f6\u28f6\u28f6\u28f6\u28e4\u28c0\n                    \u28a0\u28fe\u28ff\u28ff\u283f\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28f7\u28e6\u2840\n                   \u2880\u28ff\u28ff\u285f\u2801\u2880\u28e0\u28f4\u28ff\u28ff\u287f\u281f\u281b\u2809\u2809\u2809\u281b\u28bf\u28ff\u28ff\u28e6\n                \u2880\u28f4\u28fe\u28ff\u28ff\u28ff \u28b0\u28ff\u28ff\u283f\u281b\u2809\u28c0\u28e4\u28fe\u28ff\u28f7\u28e6\u28c4\u2840\u2839\u28ff\u28ff\u2846\n               \u28f0\u28ff\u28ff\u287f\u28bb\u28ff\u28ff \u28b8\u28ff\u28c7\u28e0\u28f4\u28ff\u28ff\u28ff\u285f\u281b\u283b\u28bf\u28ff\u28ff\u28f7\u28ff\u28ff\u2847\n              \u28b0\u28ff\u28ff\u284f \u28b8\u28ff\u28ff \u28b8\u28ff\u28ff\u28ff\u283f\u281b\u283f\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u281b\u283f\u28ff\u28ff\u28f7\u2844\n              \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28c0\u28b8\u28ff\u284f     \u28b9\u28ff\u28ff\u28ff\u28ff\u28e6\u28c4\u2808\u28bb\u28ff\u28ff\u2846\n               \u28bf\u28ff\u28f7\u2844\u2818\u283b\u28bf\u28ff\u28ff\u28ff\u28c7     \u28f8\u28ff\u2847\u2808\u28bb\u28ff\u28ff  \u28ff\u28ff\u28e7\n               \u2808\u28bb\u28ff\u28ff\u28f6\u28e4\u28c0\u2809\u283b\u28bf\u28ff\u28ff\u28f6\u28e4\u28f6\u28ff\u28ff\u28ff\u28c7 \u28b8\u28ff\u28ff \u28a0\u28ff\u28ff\u284f\n                \u28b8\u28ff\u28ff\u287f\u28ff\u28ff\u28f7\u28e6\u28e4\u28fc\u28ff\u28ff\u28ff\u283f\u281b\u28b9\u28ff\u28ff \u28b8\u28ff\u28ff\u28f0\u28ff\u28ff\u287f\u2801\n                \u2818\u28ff\u28ff\u28e7 \u2819\u283b\u28bf\u28ff\u287f\u281f\u2809\u2881\u28e0\u28f4\u28ff\u28ff\u287f \u28b8\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                 \u2819\u28ff\u28ff\u28f7\u28e6\u28c0\u28c0\u28c0\u28e0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b\u2801\u28a0\u28ff\u28ff\u285f\u2809\n                  \u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ef\u28c5\u28c0\u28e0\u28e4\u28f6\u28ff\u28ff\u281f\u2801\n                        \u2808 \u2819\u283f\u28bf\u28ff\u28ff\u28ff\u28ff\u287f\u281b\u2809\n\n\n\n\n\n\n\u2022 Started.\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "message-above-the-banner-and-the-logo",
+   "cleared": false,
+   "why": "a message of yours above the banner, the logo under it",
+   "text": "\u203a Say hi back, nothing else.\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n                      \u28c0\u28e4\u28f4\u28f6\u28f6\u28f6\u28f6\u28e4\u28c0\n                    \u28a0\u28fe\u28ff\u28ff\u283f\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28f7\u28e6\u2840\n                   \u2880\u28ff\u28ff\u285f\u2801\u2880\u28e0\u28f4\u28ff\u28ff\u287f\u281f\u281b\u2809\u2809\u2809\u281b\u28bf\u28ff\u28ff\u28e6\n                \u2880\u28f4\u28fe\u28ff\u28ff\u28ff \u28b0\u28ff\u28ff\u283f\u281b\u2809\u28c0\u28e4\u28fe\u28ff\u28f7\u28e6\u28c4\u2840\u2839\u28ff\u28ff\u2846\n               \u28f0\u28ff\u28ff\u287f\u28bb\u28ff\u28ff \u28b8\u28ff\u28c7\u28e0\u28f4\u28ff\u28ff\u28ff\u285f\u281b\u283b\u28bf\u28ff\u28ff\u28f7\u28ff\u28ff\u2847\n              \u28b0\u28ff\u28ff\u284f \u28b8\u28ff\u28ff \u28b8\u28ff\u28ff\u28ff\u283f\u281b\u283f\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u281b\u283f\u28ff\u28ff\u28f7\u2844\n              \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28c0\u28b8\u28ff\u284f     \u28b9\u28ff\u28ff\u28ff\u28ff\u28e6\u28c4\u2808\u28bb\u28ff\u28ff\u2846\n               \u28bf\u28ff\u28f7\u2844\u2818\u283b\u28bf\u28ff\u28ff\u28ff\u28c7     \u28f8\u28ff\u2847\u2808\u28bb\u28ff\u28ff  \u28ff\u28ff\u28e7\n               \u2808\u28bb\u28ff\u28ff\u28f6\u28e4\u28c0\u2809\u283b\u28bf\u28ff\u28ff\u28f6\u28e4\u28f6\u28ff\u28ff\u28ff\u28c7 \u28b8\u28ff\u28ff \u28a0\u28ff\u28ff\u284f\n                \u28b8\u28ff\u28ff\u287f\u28ff\u28ff\u28f7\u28e6\u28e4\u28fc\u28ff\u28ff\u28ff\u283f\u281b\u28b9\u28ff\u28ff \u28b8\u28ff\u28ff\u28f0\u28ff\u28ff\u287f\u2801\n                \u2818\u28ff\u28ff\u28e7 \u2819\u283b\u28bf\u28ff\u287f\u281f\u2809\u2881\u28e0\u28f4\u28ff\u28ff\u287f \u28b8\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                 \u2819\u28ff\u28ff\u28f7\u28e6\u28c0\u28c0\u28c0\u28e0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b\u2801\u28a0\u28ff\u28ff\u285f\u2809\n                  \u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ef\u28c5\u28c0\u28e0\u28e4\u28f6\u28ff\u28ff\u281f\u2801\n                        \u2808 \u2819\u283f\u28bf\u28ff\u28ff\u28ff\u28ff\u287f\u281b\u2809\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "turn-above-the-logo",
+   "cleared": false,
+   "why": "a turn's rows (your message, its reply, the worked line) above the logo, no banner",
+   "text": "\n\u203a Say hi back, nothing else.\n\n\u2022 Hi!\n\n  Worked for 2s \u2022 12:53 PM\n\n                                                                                               \u28c0\u28e4\u28e4\u28e4\u28c0\u28c0\n                                                                                            \u28e0\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28e6\u28e4\u28e4\u28e4\u28e4\u28e4\u28e4\u2840\n                                                                                          \u2880\u28fe\u28ff\u28ff\u283f\u280b\u2809\u2809\u2889\u28ed\u28ff\u28ff\u28ff\u28ff\u28ff\u283f\u28ff\u28ff\u28ff\u28ff\u28f7\u28c4\n                                                                                         \u28c0\u28fe\u28ff\u28ff\u2803 \u28c0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b \u28c0\u2840 \u2808\u2819\u28bf\u28ff\u28ff\u28e7\n                                                                                      \u28c0\u28f6\u28ff\u28ff\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u287f\u281b\u2809\u2880\u28e0\u28f4\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u28bb\u28ff\u28ff\u2847\n                                                                                     \u28f0\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ee\u28ff\u28ff\u2877\n                                                                                    \u28b0\u28ff\u28ff\u285f\u2801\u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28ff\u28ff\u283f\u283f\u28ff\u28ff\u28ff\u28e6\u28c4\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28e7\u2840\n                                                                                    \u28fe\u28ff\u28ff\u2803 \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u280b\u2801  \u2808\u2819\u28bb\u28ff\u28ff\u28ff\u28f6\u28e4\u2840 \u2839\u28bf\u28ff\u28f7\u2844\n                                                                                    \u28b8\u28ff\u28ff\u28c7 \u2838\u28ff\u28ff\u28f7\u28e6\u28fc\u28ff\u28ff      \u28b8\u28ff\u28ff\u283b\u28bf\u28ff\u28ff\u2847 \u2818\u28ff\u28ff\u28ff\n                                                                                    \u2808\u28bf\u28ff\u28ff\u28e6\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28c4\u2840  \u2880\u28e0\u28fc\u28ff\u28ff  \u28ff\u28ff\u2847  \u28ff\u28ff\u28ff\u2807\n                                                                                      \u28bb\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u2819\u283b\u28ff\u28ff\u28ff\u28f6\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff  \u28ff\u28ff\u2847 \u28e0\u28ff\u28ff\u28ff\n                                                                                      \u28b8\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u28ff\u28e6\u28e0\u28f4\u28ff\u28ff\u28ff\u287f\u281f\u280b\u28b8\u28ff\u28ff  \u28ff\u28ff\u28f7\u28f4\u28ff\u28ff\u28ff\u2803\n                                                                                      \u2818\u28ff\u28ff\u28f7 \u2808\u281b\u28bf\u28ff\u28ff\u28ff\u283f\u280b\u2809 \u28e0\u28f4\u28ff\u28ff\u28ff  \u28ff\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                                                                                       \u283b\u28ff\u28ff\u28ff\u28e4\u28c0 \u2808\u2809 \u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u283f\u281f\u2801 \u28f0\u28ff\u28ff\u285f\u280b\u2801\n                                                                                        \u2808\u283f\u28ff\u28ff\u28ff\u28ff\u28f6\u28fe\u28ff\u28ff\u28ff\u28ff\u281f\u280b\u2801  \u28e0\u28fc\u28ff\u28ff\u285f\n                                                                                           \u2819\u281b\u281b\u281b\u283b\u281b\u28bf\u28ff\u28ff\u28ff\u28ff\u28f7\u28fe\u28ff\u28ff\u28ff\u287f\u280f\n                                                                                                  \u2808\u2819\u281b\u283f\u283f\u283f\u283f\u281b\u2809\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol xhigh \u00b7 /tmp/work/sample-project\n  \u2190 for agents \u00b7 ? for shortcuts                                                                                                                                               \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "words-inside-the-logo",
+   "cleared": false,
+   "why": "a row of words inside the logo, parting it in two",
+   "text": "\n                                                                                               \u28c0\u28e4\u28e4\u28e4\u28c0\u28c0\n                                                                                            \u28e0\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28e6\u28e4\u28e4\u28e4\u28e4\u28e4\u28e4\u2840\n                                                                                          \u2880\u28fe\u28ff\u28ff\u283f\u280b\u2809\u2809\u2889\u28ed\u28ff\u28ff\u28ff\u28ff\u28ff\u283f\u28ff\u28ff\u28ff\u28ff\u28f7\u28c4\n                                                                                         \u28c0\u28fe\u28ff\u28ff\u2803 \u28c0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b \u28c0\u2840 \u2808\u2819\u28bf\u28ff\u28ff\u28e7\n                                                                                      \u28c0\u28f6\u28ff\u28ff\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u287f\u281b\u2809\u2880\u28e0\u28f4\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u28bb\u28ff\u28ff\u2847\n                                                                                     \u28f0\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ee\u28ff\u28ff\u2877\n                                                                                    \u28b0\u28ff\u28ff\u285f\u2801\u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28ff\u28ff\u283f\u283f\u28ff\u28ff\u28ff\u28e6\u28c4\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28e7\u2840\n                                                                                    \u28fe\u28ff\u28ff\u2803 \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u280b\u2801  \u2808\u2819\u28bb\u28ff\u28ff\u28ff\u28f6\u28e4\u2840 \u2839\u28bf\u28ff\u28f7\u2844\n                                                                                    Tip: run /init to describe this project\n                                                                                    \u2808\u28bf\u28ff\u28ff\u28e6\u2840\u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28c4\u2840  \u2880\u28e0\u28fc\u28ff\u28ff  \u28ff\u28ff\u2847  \u28ff\u28ff\u28ff\u2807\n                                                                                      \u28bb\u28ff\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u2819\u283b\u28ff\u28ff\u28ff\u28f6\u28f6\u28ff\u28ff\u28ff\u28ff\u28ff  \u28ff\u28ff\u2847 \u28e0\u28ff\u28ff\u28ff\n                                                                                      \u28b8\u28ff\u28ff\u287f\u28bf\u28ff\u28ff\u28ff\u28e6\u28e0\u28f4\u28ff\u28ff\u28ff\u287f\u281f\u280b\u28b8\u28ff\u28ff  \u28ff\u28ff\u28f7\u28f4\u28ff\u28ff\u28ff\u2803\n                                                                                      \u2818\u28ff\u28ff\u28f7 \u2808\u281b\u28bf\u28ff\u28ff\u28ff\u283f\u280b\u2809 \u28e0\u28f4\u28ff\u28ff\u28ff  \u28ff\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                                                                                       \u283b\u28ff\u28ff\u28ff\u28e4\u28c0 \u2808\u2809 \u2880\u28e4\u28f6\u28ff\u28ff\u28ff\u283f\u281f\u2801 \u28f0\u28ff\u28ff\u285f\u280b\u2801\n                                                                                        \u2808\u283f\u28ff\u28ff\u28ff\u28ff\u28f6\u28fe\u28ff\u28ff\u28ff\u28ff\u281f\u280b\u2801  \u28e0\u28fc\u28ff\u28ff\u285f\n                                                                                           \u2819\u281b\u281b\u281b\u283b\u281b\u28bf\u28ff\u28ff\u28ff\u28ff\u28f7\u28fe\u28ff\u28ff\u28ff\u287f\u280f\n                                                                                                  \u2808\u2819\u281b\u283f\u283f\u283f\u283f\u281b\u2809\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol xhigh \u00b7 /tmp/work/sample-project\n  \u2190 for agents \u00b7 ? for shortcuts                                                                                                                                               \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "logo-and-a-running-turn-in-the-status",
+   "cleared": false,
+   "why": "the banner and the logo above the box, a running turn's hint in the status rows",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n                      \u28c0\u28e4\u28f4\u28f6\u28f6\u28f6\u28f6\u28e4\u28c0\n                    \u28a0\u28fe\u28ff\u28ff\u283f\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28f7\u28e6\u2840\n                   \u2880\u28ff\u28ff\u285f\u2801\u2880\u28e0\u28f4\u28ff\u28ff\u287f\u281f\u281b\u2809\u2809\u2809\u281b\u28bf\u28ff\u28ff\u28e6\n                \u2880\u28f4\u28fe\u28ff\u28ff\u28ff \u28b0\u28ff\u28ff\u283f\u281b\u2809\u28c0\u28e4\u28fe\u28ff\u28f7\u28e6\u28c4\u2840\u2839\u28ff\u28ff\u2846\n               \u28f0\u28ff\u28ff\u287f\u28bb\u28ff\u28ff \u28b8\u28ff\u28c7\u28e0\u28f4\u28ff\u28ff\u28ff\u285f\u281b\u283b\u28bf\u28ff\u28ff\u28f7\u28ff\u28ff\u2847\n              \u28b0\u28ff\u28ff\u284f \u28b8\u28ff\u28ff \u28b8\u28ff\u28ff\u28ff\u283f\u281b\u283f\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u281b\u283f\u28ff\u28ff\u28f7\u2844\n              \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28c0\u28b8\u28ff\u284f     \u28b9\u28ff\u28ff\u28ff\u28ff\u28e6\u28c4\u2808\u28bb\u28ff\u28ff\u2846\n               \u28bf\u28ff\u28f7\u2844\u2818\u283b\u28bf\u28ff\u28ff\u28ff\u28c7     \u28f8\u28ff\u2847\u2808\u28bb\u28ff\u28ff  \u28ff\u28ff\u28e7\n               \u2808\u28bb\u28ff\u28ff\u28f6\u28e4\u28c0\u2809\u283b\u28bf\u28ff\u28ff\u28f6\u28e4\u28f6\u28ff\u28ff\u28ff\u28c7 \u28b8\u28ff\u28ff \u28a0\u28ff\u28ff\u284f\n                \u28b8\u28ff\u28ff\u287f\u28ff\u28ff\u28f7\u28e6\u28e4\u28fc\u28ff\u28ff\u28ff\u283f\u281b\u28b9\u28ff\u28ff \u28b8\u28ff\u28ff\u28f0\u28ff\u28ff\u287f\u2801\n                \u2818\u28ff\u28ff\u28e7 \u2819\u283b\u28bf\u28ff\u287f\u281f\u2809\u2881\u28e0\u28f4\u28ff\u28ff\u287f \u28b8\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                 \u2819\u28ff\u28ff\u28f7\u28e6\u28c0\u28c0\u28c0\u28e0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b\u2801\u28a0\u28ff\u28ff\u285f\u2809\n                  \u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ef\u28c5\u28c0\u28e0\u28e4\u28f6\u28ff\u28ff\u281f\u2801\n                        \u2808 \u2819\u283f\u28bf\u28ff\u28ff\u28ff\u28ff\u287f\u281b\u2809\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  Working (3s \u2022 esc to interrupt)\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "logo-and-a-draft-in-the-box",
+   "cleared": false,
+   "why": "the banner and the logo above a draft in the box",
+   "text": "\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n                      \u28c0\u28e4\u28f4\u28f6\u28f6\u28f6\u28f6\u28e4\u28c0\n                    \u28a0\u28fe\u28ff\u28ff\u283f\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28f7\u28e6\u2840\n                   \u2880\u28ff\u28ff\u285f\u2801\u2880\u28e0\u28f4\u28ff\u28ff\u287f\u281f\u281b\u2809\u2809\u2809\u281b\u28bf\u28ff\u28ff\u28e6\n                \u2880\u28f4\u28fe\u28ff\u28ff\u28ff \u28b0\u28ff\u28ff\u283f\u281b\u2809\u28c0\u28e4\u28fe\u28ff\u28f7\u28e6\u28c4\u2840\u2839\u28ff\u28ff\u2846\n               \u28f0\u28ff\u28ff\u287f\u28bb\u28ff\u28ff \u28b8\u28ff\u28c7\u28e0\u28f4\u28ff\u28ff\u28ff\u285f\u281b\u283b\u28bf\u28ff\u28ff\u28f7\u28ff\u28ff\u2847\n              \u28b0\u28ff\u28ff\u284f \u28b8\u28ff\u28ff \u28b8\u28ff\u28ff\u28ff\u283f\u281b\u283f\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u281b\u283f\u28ff\u28ff\u28f7\u2844\n              \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28c0\u28b8\u28ff\u284f     \u28b9\u28ff\u28ff\u28ff\u28ff\u28e6\u28c4\u2808\u28bb\u28ff\u28ff\u2846\n               \u28bf\u28ff\u28f7\u2844\u2818\u283b\u28bf\u28ff\u28ff\u28ff\u28c7     \u28f8\u28ff\u2847\u2808\u28bb\u28ff\u28ff  \u28ff\u28ff\u28e7\n               \u2808\u28bb\u28ff\u28ff\u28f6\u28e4\u28c0\u2809\u283b\u28bf\u28ff\u28ff\u28f6\u28e4\u28f6\u28ff\u28ff\u28ff\u28c7 \u28b8\u28ff\u28ff \u28a0\u28ff\u28ff\u284f\n                \u28b8\u28ff\u28ff\u287f\u28ff\u28ff\u28f7\u28e6\u28e4\u28fc\u28ff\u28ff\u28ff\u283f\u281b\u28b9\u28ff\u28ff \u28b8\u28ff\u28ff\u28f0\u28ff\u28ff\u287f\u2801\n                \u2818\u28ff\u28ff\u28e7 \u2819\u283b\u28bf\u28ff\u287f\u281f\u2809\u2881\u28e0\u28f4\u28ff\u28ff\u287f \u28b8\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                 \u2819\u28ff\u28ff\u28f7\u28e6\u28c0\u28c0\u28c0\u28e0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b\u2801\u28a0\u28ff\u28ff\u285f\u2809\n                  \u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ef\u28c5\u28c0\u28e0\u28e4\u28f6\u28ff\u28ff\u281f\u2801\n                        \u2808 \u2819\u283f\u28bf\u28ff\u28ff\u28ff\u28ff\u287f\u281b\u2809\n\n\n\n\n\n\n\n\n\u203a Say hi back\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "neither-banner-nor-logo",
+   "cleared": false,
+   "why": "only blank rows above the empty box: neither the banner nor the logo",
+   "text": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  },
+  {
+   "name": "banner-under-the-logo",
+   "cleared": false,
+   "why": "the logo above the banner's title (the logo stands under the banner)",
+   "text": "\n                      \u28c0\u28e4\u28f4\u28f6\u28f6\u28f6\u28f6\u28e4\u28c0\n                    \u28a0\u28fe\u28ff\u28ff\u283f\u281f\u281b\u283b\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28f7\u28e6\u2840\n                   \u2880\u28ff\u28ff\u285f\u2801\u2880\u28e0\u28f4\u28ff\u28ff\u287f\u281f\u281b\u2809\u2809\u2809\u281b\u28bf\u28ff\u28ff\u28e6\n                \u2880\u28f4\u28fe\u28ff\u28ff\u28ff \u28b0\u28ff\u28ff\u283f\u281b\u2809\u28c0\u28e4\u28fe\u28ff\u28f7\u28e6\u28c4\u2840\u2839\u28ff\u28ff\u2846\n               \u28f0\u28ff\u28ff\u287f\u28bb\u28ff\u28ff \u28b8\u28ff\u28c7\u28e0\u28f4\u28ff\u28ff\u28ff\u285f\u281b\u283b\u28bf\u28ff\u28ff\u28f7\u28ff\u28ff\u2847\n              \u28b0\u28ff\u28ff\u284f \u28b8\u28ff\u28ff \u28b8\u28ff\u28ff\u28ff\u283f\u281b\u283f\u28ff\u28ff\u28f7\u28e6\u28c0\u2808\u281b\u283f\u28ff\u28ff\u28f7\u2844\n              \u28b8\u28ff\u28ff\u2847 \u28b8\u28ff\u28ff\u28c0\u28b8\u28ff\u284f     \u28b9\u28ff\u28ff\u28ff\u28ff\u28e6\u28c4\u2808\u28bb\u28ff\u28ff\u2846\n               \u28bf\u28ff\u28f7\u2844\u2818\u283b\u28bf\u28ff\u28ff\u28ff\u28c7     \u28f8\u28ff\u2847\u2808\u28bb\u28ff\u28ff  \u28ff\u28ff\u28e7\n               \u2808\u28bb\u28ff\u28ff\u28f6\u28e4\u28c0\u2809\u283b\u28bf\u28ff\u28ff\u28f6\u28e4\u28f6\u28ff\u28ff\u28ff\u28c7 \u28b8\u28ff\u28ff \u28a0\u28ff\u28ff\u284f\n                \u28b8\u28ff\u28ff\u287f\u28ff\u28ff\u28f7\u28e6\u28e4\u28fc\u28ff\u28ff\u28ff\u283f\u281b\u28b9\u28ff\u28ff \u28b8\u28ff\u28ff\u28f0\u28ff\u28ff\u287f\u2801\n                \u2818\u28ff\u28ff\u28e7 \u2819\u283b\u28bf\u28ff\u287f\u281f\u2809\u2881\u28e0\u28f4\u28ff\u28ff\u287f \u28b8\u28ff\u28ff\u28ff\u28ff\u281f\u2801\n                 \u2819\u28ff\u28ff\u28f7\u28e6\u28c0\u28c0\u28c0\u28e0\u28f4\u28fe\u28ff\u28ff\u287f\u281f\u280b\u2801\u28a0\u28ff\u28ff\u285f\u2809\n                  \u2808\u281b\u283f\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ff\u28ef\u28c5\u28c0\u28e0\u28e4\u28f6\u28ff\u28ff\u281f\u2801\n                        \u2808 \u2819\u283f\u28bf\u28ff\u28ff\u28ff\u28ff\u287f\u281b\u2809\n\n  >_ OpenAI Codex (v0.172.0)\n     /tmp/work/sample\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6.2-Sol medium \u00b7 /tmp/work/sample\n  \u2190 for agents                 \u26a0 7 warnings \u00b7 f2 to view\n\n"
+  }
+ ]
+}

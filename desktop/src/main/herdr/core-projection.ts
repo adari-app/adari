@@ -113,6 +113,15 @@ export const CoreAgentKind = {
         });
         if (id === undefined || !isGrokSessionID(id)) return undefined;
         break;
+      case "agy":
+      case "antigravity":
+        // `agy --conversation <id>` / `--conversation=<id>` (a UUID); `-c` and `--continue` name none.
+        argv.forEach((word, index) => {
+          if (word === "--conversation" && index + 1 < argv.length) id = argv[index + 1];
+          else if (word.startsWith("--conversation=")) id = word.slice("--conversation=".length);
+        });
+        if (id === undefined || !isGrokSessionID(id)) return undefined;
+        return { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: id };
       default:
         return undefined;
     }

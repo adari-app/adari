@@ -129,7 +129,7 @@ describe("the same question at another width: the key goes once", () => {
         ).toBe(hasCard(question.name, width));
       }
     }
-    expect(Object.keys(noCard).sort()).toEqual(["agy-create", "agy-edit"]);
+    expect(Object.keys(noCard).sort()).toEqual([]);
   });
 
   it("main's last reading at a third width is still the card's question (the `shown` place passes)", async () => {

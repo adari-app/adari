@@ -387,8 +387,8 @@ export function App() {
     drawers.prune(next);
     setHosts(next);
     setSeenDone((seen) => reconcileSeenDone(seen, next));
-    const { scopes, covers } = pendingScopes(next, restartHolds.held(next, Date.now()));
-    pendingMessages.reconcile(scopes, covers);
+    const { scopes, covers, kinds } = pendingScopes(next, restartHolds.held(next, Date.now()));
+    pendingMessages.reconcile(scopes, covers, kinds);
     // A Model or Effort pick held for its pane's next turn goes, or is dropped, by this snapshot.
     agentPicks.syncHosts(next);
   }, [views, drawers]);

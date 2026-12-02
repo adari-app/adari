@@ -290,7 +290,10 @@ export class LiveReads {
     if (io === undefined) return;
     watch.serial += 1;
     const serial = watch.serial;
-    void this.gate.reading(paneReadKey(hostId, paneId), () => io.paneRead(paneId, ChatLiveScreen.readLines)).then(
+    const read = (): Promise<string> => io.paneRead(paneId, ChatLiveScreen.readLines);
+    // Antigravity's footer only feeds the chips. A send's question check can read while the footer is in flight.
+    const pending = watch.kind === "agy" ? read() : this.gate.reading(paneReadKey(hostId, paneId), read);
+    void pending.then(
       (screen) => {
         if (watch.serial === serial) this.footerSeen(key, watch, screen);
         this.idleAgain(key, watch);
@@ -327,7 +330,10 @@ export class LiveReads {
    */
   noteScreen(hostId: string, paneId: string, screen: string): void {
     for (const [key, watch] of Array.from(this.footers)) {
-      if (watch.chat.hostId === hostId && watch.chat.paneId === paneId) this.footerSeen(key, watch, screen);
+      if (watch.chat.hostId !== hostId || watch.chat.paneId !== paneId) continue;
+      // An older Antigravity footer request can finish after this screen arrives.
+      if (watch.kind === "agy" && readAgyStatusRow(screen) !== null) watch.serial += 1;
+      this.footerSeen(key, watch, screen);
     }
   }
 

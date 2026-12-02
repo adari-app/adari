@@ -26,6 +26,10 @@ import {
   agyFolder,
   claudeAskWords,
   claudeBash,
+  claudeCountdown,
+  claudeCountdownPieces,
+  countdownNotice,
+  drawClaudeCountdown,
   claudeEdit,
   codexCommand,
   codexForm,
@@ -76,16 +80,21 @@ export const undecided: Readonly<Record<string, { readonly widths: readonly numb
     widths: [80],
     why: "the edge cut falls on the blank after `|`, one cell short of the rule, and agy's own padding (not seen live) may put its edge there: a cut or a blank; the pane's width is the rule's, so it does not tell the padding either",
   },
+  "agy-create": {
+    widths: [30],
+    why: "the file's row (its path and `+1`, 40 cells) wraps, so at 30 columns it falls back to the generic question reader (keeping line indentation as plain fixed-width rows) while wider drawings read as the known create card",
+  },
+  "agy-edit": {
+    widths: [30, 40],
+    why: "the file's row (its path and `+1 -1`, 45 cells) wraps, so at 30 and 40 columns it falls back to the generic question reader (keeping line indentation / leaving the wrapped subject row undecided) while wider drawings read as the known edit card",
+  },
 };
 
 /**
- * The widths where a question's reader gives no card at all (its matcher's own rules, unchanged by this round): the
- * person answers in the Terminal there. The redraw table has no reading at these widths and pairs none with them.
+ * The widths where a question's reader gives no card at all (the person answers in the Terminal there).
+ * Empty now that wrapped known agy file questions fall back to the generic question card by shape.
  */
-export const noCard: Readonly<Record<string, { readonly widths: readonly number[]; readonly why: string }>> = {
-  "agy-create": { widths: [30], why: "the file's row (its path and `+1`, 40 cells) wraps, and agy's reader takes a file row only whole" },
-  "agy-edit": { widths: [30, 40], why: "the file's row (its path and `+1 -1`, 45 cells) wraps, and agy's reader takes a file row only whole" },
-};
+export const noCard: Readonly<Record<string, { readonly widths: readonly number[]; readonly why: string }>> = {};
 
 /** Whether `question`'s reader gives a card at `width`. */
 export function hasCard(question: string, width: number): boolean {
@@ -483,6 +492,157 @@ function reviewPairs(): Pair[] {
   return list.map(([name, a, b, same, part]) => ({ name: `review: ${name}`, a, b, same, part }));
 }
 
+/** The recorded countdown screens (Tests/Fixtures/claude-countdown-screens.json): A to D the question, E after it. */
+export const countdownScreens = JSON.parse(readFileSync(path.join(repoRoot, "Tests/Fixtures/claude-countdown-screens.json"), "utf8")) as {
+  readonly columns: number;
+  readonly screens: readonly { readonly name: string; readonly time: string | null; readonly rows: readonly string[] }[];
+};
+
+/** A recorded countdown screen's text. */
+export const countdownScreen = (name: string): string => countdownScreens.screens.find((screen) => screen.name === name)!.rows.join("\n");
+
+/** Two screens of Claude Code's countdown question and whether they are one question (if not, the part). */
+export interface CountdownCase {
+  readonly name: string;
+  readonly a: string;
+  readonly b: string;
+  readonly same: boolean;
+  readonly part: Part | null;
+}
+
+/**
+ * Claude Code's countdown question, each case two screens: the recorded ones (A to D, 57 cells), screen A with only
+ * the rows named changed, and the same changes drawn at 120 cells (the notice on one row) and 40 (on three), and at
+ * 62 (a time of two digits wraps the notice otherwise than one). The notice's time is never compared; anything else
+ * about it is.
+ */
+export function countdownCases(): CountdownCase[] {
+  const a = countdownScreen("A");
+  const recorded = countdownScreens.screens.filter((screen) => screen.time !== null && screen.name !== "A");
+  // Screen A with one run of rows put in another's place.
+  const swap = (from: readonly string[], to: readonly string[]): string => {
+    const text = a.replace(from.join("\n"), to.join("\n"));
+    if (text === a) throw new Error(`not in screen A: ${from.join(" / ")}`);
+    return text;
+  };
+  const noticeRows = [" ⚠ Claude Code will automatically block this request in", " 1:53, to avoid holding up an unattended session"];
+  const atTime = (time: string): string[] => [noticeRows[0]!, ` ${time}, to avoid holding up an unattended session`];
+  // The command's row under its dashed rule (the rows above the frame hold its words too).
+  const rule = "╌".repeat(countdownScreens.columns);
+  const command = [rule, ' args=(${(f)"$(cat a.txt)"}); echo "${#args} args"'];
+  const lastNote = " │ can't tell what it does.";
+  const cases: CountdownCase[] = recorded.map((screen) => ({ name: `recorded screens A (1:53) and ${screen.name} (${screen.time})`, a, b: countdownScreen(screen.name), same: true, part: null }));
+  cases.push(
+    { name: "screen A at 10:00 and at 9:59", a: swap(noticeRows, atTime("10:00")), b: swap(noticeRows, atTime("9:59")), same: true, part: null },
+    { name: "screen A and another command, the same notice", a, b: swap(command, [rule, " wc -l a.txt"]), same: false, part: "body" },
+    { name: "screen A and its notice with another word (allow for block)", a, b: swap(noticeRows, [noticeRows[0]!.replace("block", "allow"), noticeRows[1]!]), same: false, part: "body" },
+    { name: "screen A and its notice with a time of three digits before the colon", a, b: swap(noticeRows, atTime("100:00")), same: false, part: "body" },
+    { name: "screen A and its notice with another sign (the emoji form)", a, b: swap(noticeRows, [noticeRows[0]!.replace("⚠", "⚠️"), noticeRows[1]!]), same: false, part: "body" },
+    { name: "screen A and screen A without its notice", a, b: swap([lastNote, ...noticeRows], [lastNote]), same: false, part: "body" },
+    {
+      name: "the sentence inside the command's segment at two times, the notice the same",
+      a: swap(command, [...command, ...atTime("1:53")]),
+      b: swap(command, [...command, ...atTime("1:52")]),
+      same: false,
+      part: "body",
+    },
+    {
+      name: "the sentence as a paragraph that is not the last of its segment, at two times",
+      a: swap(noticeRows, [...atTime("1:53"), "", " Esc twice to go back"]),
+      b: swap(noticeRows, [...atTime("1:52"), "", " Esc twice to go back"]),
+      same: false,
+      part: "body",
+    },
+  );
+  // The same at other widths, drawn by the frame's wrap rule.
+  const draw = (width: number, change: Partial<typeof claudeCountdown> = {}): string => drawClaudeCountdown(width, { ...claudeCountdown, ...change });
+  const at = (time: string): Partial<typeof claudeCountdown> => ({ notice: countdownNotice(time) });
+  cases.push({ name: "at 62 cells: 10:00 (the time on the second row) and 9:59 (on the first)", a: draw(62, at("10:00")), b: draw(62, at("9:59")), same: true, part: null });
+  // Widths where the notice's widest row is the frame's widest at one time and not at the other: the rest of the body
+  // is joined at the frame found without the notice, so it reads the same at both.
+  for (const width of countdownEdgeWidths) {
+    for (const [first, second] of countdownSweepTimes) {
+      cases.push({ name: `at ${width} cells: ${first} and ${second}`, a: draw(width, at(first)), b: draw(width, at(second)), same: true, part: null });
+    }
+    cases.push({ name: `at ${width} cells: 10:00 and another command at 9:59`, a: draw(width, at("10:00")), b: draw(width, { ...at("9:59"), command: countdownSweepCommand }), same: false, part: "body" });
+  }
+  for (const width of [120, 40]) {
+    const tag = `at ${width} cells`;
+    cases.push(
+      { name: `${tag}: 1:53 and 1:52`, a: draw(width), b: draw(width, at("1:52")), same: true, part: null },
+      { name: `${tag}: 1:53 and 0:00`, a: draw(width), b: draw(width, at("0:00")), same: true, part: null },
+      { name: `${tag}: 10:00 and 9:59`, a: draw(width, at("10:00")), b: draw(width, at("9:59")), same: true, part: null },
+      { name: `${tag}: another command, the same notice`, a: draw(width), b: draw(width, { command: "wc -l a.txt" }), same: false, part: "body" },
+      { name: `${tag}: the notice with another word`, a: draw(width), b: draw(width, { notice: countdownNotice("1:53").replace("block", "allow") }), same: false, part: "body" },
+      { name: `${tag}: the notice in one reading only`, a: draw(width), b: draw(width, { notice: null }), same: false, part: "body" },
+      {
+        name: `${tag}: the sentence inside the command's segment at two times`,
+        a: draw(width, { command: `${claudeCountdown.command}\n${countdownNotice("1:53")}` }),
+        b: draw(width, { command: `${claudeCountdown.command}\n${countdownNotice("1:52")}` }),
+        same: false,
+        part: "body",
+      },
+      {
+        name: `${tag}: the sentence as a paragraph that is not the last, at two times`,
+        a: draw(width, { ...at("1:53"), after: ["", " Esc twice to go back"] }),
+        b: draw(width, { ...at("1:52"), after: ["", " Esc twice to go back"] }),
+        same: false,
+        part: "body",
+      },
+    );
+  }
+  return cases;
+}
+
+/** The pairs of times every width is swept with: a minute's digit lost, a second's tick, a minute's tick, the longest time against the shortest. */
+export const countdownSweepTimes = [
+  ["10:00", "9:59"],
+  ["1:53", "1:52"],
+  ["1:00", "0:59"],
+  ["99:59", "0:00"],
+] as const;
+
+/** Another command, for the sweep's pairs that are another question. */
+export const countdownSweepCommand = "wc -l a.txt";
+
+/** Widths at which the notice's widest row once moved the frame's edge for the rest of the body between two times. */
+export const countdownEdgeWidths = [52, 63, 64, 71, 81, 82, 85, 96] as const;
+
+/** The widths swept. */
+export const countdownSweepWidths = Array.from({ length: 161 }, (_, index) => 40 + index);
+
+/**
+ * The countdown question at every swept width, in its runs of rows (redraw.ts `claudeCountdownPieces`): the
+ * command's rows as recorded and as another command, and the notice's rows at each time. A screen is the prefix, a
+ * command, the middle, a notice and the suffix, joined by line breaks.
+ */
+export function countdownSweep(): unknown {
+  const times = [...new Set(countdownSweepTimes.flat())];
+  return {
+    note: "Claude Code's countdown question at every width from 40 to 200 cells, in runs of rows: a screen is prefix + commands[name] + middle + notices[time] + suffix, joined by line breaks. Each pair of times in `pairs` is one question; the same pair with the command `other` in the second screen is another (body). Built by desktop/test/support/card-words-fixtures.ts.",
+    pairs: countdownSweepTimes,
+    widths: countdownSweepWidths.map((width) => {
+      const base = claudeCountdownPieces(width);
+      return {
+        columns: width,
+        prefix: base.prefix,
+        commands: { recorded: base.command, other: claudeCountdownPieces(width, { ...claudeCountdown, command: countdownSweepCommand }).command },
+        middle: base.middle,
+        notices: Object.fromEntries(times.map((time) => [time, claudeCountdownPieces(width, { ...claudeCountdown, notice: countdownNotice(time) }).notice])),
+        suffix: base.suffix,
+      };
+    }),
+  };
+}
+
+/** The countdown cases with the Mac's reading of each screen (Tests/Fixtures/prompt-countdown-cases.json): the phone reads them the same. */
+export function countdownFixture(): unknown {
+  return {
+    note: "Claude Code's countdown question: pairs of screens, the Mac's reading of each, and whether they are one question (part: where they first differ). Built by desktop/test/support/card-words-fixtures.ts from Tests/Fixtures/claude-countdown-screens.json; the same pairs are in prompt-same-question-pairs.json.",
+    cases: countdownCases().map((entry) => ({ ...entry, readingA: read(entry.a, "claude"), readingB: read(entry.b, "claude") })),
+  };
+}
+
 /** The pair table: point 2 (one question), point 3 (another), the review's pairs and screens, each reader's cut word against a blank, the rule's edges. */
 export function pairsFixture(): unknown {
   const pairs: Pair[] = [];
@@ -632,6 +792,8 @@ export function pairsFixture(): unknown {
   const spaced = `/tmp/demo/sample-folder/${"deep/".repeat(3)}de ep/work2`;
   pairs.push({ name: "agy trust: two folders that differ by a blank inside the name", a: trustAt(200, spaced), b: trustAt(200, spaced.replace("de ep", "deep")), same: false, part: "body" });
   pairs.push({ name: "agy trust: another folder", a: trustAt(80, agyFolder), b: trustAt(140, agyFolder.replace("work2", "work3")), same: false, part: "body" });
+  // Claude Code's countdown question: its notice's time is never compared, anything else is.
+  for (const entry of countdownCases()) pairs.push({ name: `claude countdown: ${entry.name}`, a: read(entry.a, "claude"), b: read(entry.b, "claude"), same: entry.same, part: entry.part });
   return {
     note: "Pairs of fingerprints and whether they are one question (part: where they first differ, in the order pane, question, body, options). Built by desktop/test/support/card-words-fixtures.ts; both apps run every pair both ways.",
     pairs,

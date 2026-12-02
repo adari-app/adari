@@ -26,10 +26,12 @@ import { ChatView } from "../chat/ChatView";
 import { RunningStrip } from "../chat/RunningStrip";
 import { chatSends, chatUpdates, pendingMessages, sendWithPending, subscribePending } from "../chat/chat-state";
 import { withoutTakenBack, type PendingMessage } from "../../shared/chat/pending";
-import { sendCommandRow } from "../chat/command-rows";
-import { isSlashCommand, takesCommands } from "../../shared/slash-command";
+import { commandRows, sendCommandRow } from "../chat/command-rows";
+import { readsReady, sendsAsCommand } from "../../shared/slash-command";
+import { useSlashMenu } from "./SlashMenu";
+import { scopeKey } from "../chat/slash-menu-entries";
 import { RemoteTerminalPort } from "../terminal/remote-port";
-import { sendTimes, TerminalTimes } from "../speed-watches";
+import { commandAnswerWord, sendTimes, TerminalTimes } from "../speed-watches";
 import { TerminalView } from "../terminal/TerminalView";
 import { TerminalDrawer, type DrawerView } from "../terminal/TerminalDrawer";
 import { AgentGlyph, agentName, agentOwnName, agentScreenTitle, ChatEarlyBadge } from "./agent-kind";
@@ -309,6 +311,41 @@ export function Composer({
   const prompt = asking ? needsCards.forPane(host.id, row.paneID) : null;
   const promptCard = needsCards.card(host.id, row.paneID);
   const boxAnswering = boxAnswer({ asking, reading: prompt?.reading ?? null, kind: row.kind, busy: promptCard.busy || promptCard.sent !== null });
+  // The menu of the agent's own commands and skills above the box ("/", and "$" for Codex's skills). A pick
+  // only puts its text in the box.
+  const slashBinding = bindingOf(host.topology, row.paneID, row.isAgent);
+  const slashPane = host.topology?.panes.find((pane) => pane.paneID === row.paneID) ?? null;
+  const slashAgent = host.topology?.agents.find((agent) => agent.paneID === row.paneID) ?? null;
+  // A pick in the middle of a message puts the caret right after it, once the box shows the new text.
+  const pickCaret = useRef<number | null>(null);
+  useEffect(() => {
+    const at = pickCaret.current;
+    if (at === null) return;
+    pickCaret.current = null;
+    box.current?.setSelectionRange?.(at, at);
+  }, [text]);
+  const slashMenu = useSlashMenu({
+    hostId: host.id,
+    paneId: row.paneID,
+    scope: scopeKey({
+      connection: host.run?.connection ?? 0,
+      kind: slashBinding.kind ?? row.kind ?? null,
+      session: slashBinding.session,
+      arrival: host.run?.arrivals[row.paneID] ?? 0,
+      folder: slashAgent?.cwd ?? slashPane?.cwd ?? null,
+    }),
+    kind: slashBinding.kind ?? row.kind,
+    isAgent: row.isAgent,
+    attachments: chips.length,
+    blocked: boxAnswering !== null,
+    text,
+    put: (next, caret) => {
+      // Set before the edit: the box shows the new text (and the caret goes there) on the render it brings.
+      pickCaret.current = caret ?? null;
+      composerDrafts.edit(key, next);
+      box.current?.focus();
+    },
+  });
   // Bound to the pane as shown when you pressed Send: main sends only while it still is.
   const send = (): void => {
     // Send makes a recalled prompt shown in the box the person's own, then sends it as any message.
@@ -340,19 +377,42 @@ export function Composer({
     if (held !== null && agentPicks.holdTypedCompact(held, text)) return;
     const binding = bindingOf(host.topology, row.paneID, row.isAgent);
     const bridge = window.herdrDesktop;
-    // A command line for Claude Code or Codex shows as a command row, not your bubble.
-    const command = (t: string): boolean => row.isAgent && takesCommands(binding.kind ?? row.kind) && isSlashCommand(t);
-    // It carries the connection and the pane's run shown, as the chips' picks do (send.ts refuses one without).
-    const commandBinding = runBindingOf(host, row.paneID, row.isAgent);
+    // A command line for Claude Code or Codex shows as a command row, not your bubble; for Grok only one typed into
+    // its idle pane with nothing attached and no tab (sendsAsCommand: the same rule decides the route).
+    const commandKind = binding.kind ?? row.kind;
+    const paneNow = host.topology?.panes.find((pane) => pane.paneID === row.paneID) ?? null;
+    const agentNow = host.topology?.agents.find((agent) => agent.paneID === row.paneID) ?? null;
+    const grokReady = commandKind === "grok" && readsReady(paneNow?.agentStatus, agentNow);
+    const attached = chips.length;
+    const command = (t: string): boolean => row.isAgent && sendsAsCommand(commandKind, t, attached, grokReady);
+    // It carries the connection and the pane's run shown, as the chips' picks do (send.ts refuses one without); a
+    // Grok line also says it was typed here, so main types it only into Grok's box read empty, else sends it as a message.
+    const runBinding = runBindingOf(host, row.paneID, row.isAgent);
+    const commandBinding = commandKind === "grok" ? { ...runBinding, typedLine: true } : runBinding;
     sendDraft(
       composerDrafts,
       (h, p, t) =>
         command(t)
-          ? sendCommandRow((hh, pp, tt) => sendTimes.command(binding.kind ?? row.kind, () => bridge.sendToPane(hh, pp, tt, commandBinding)).then(() => undefined), h, p, t)
+          ? sendCommandRow(
+              (hh, pp, tt) =>
+                sendTimes.command(
+                  binding.kind ?? row.kind,
+                  () => bridge.sendToPane(hh, pp, tt, commandBinding),
+                  // A Codex command's timing keeps its answer's word (shown, or why none showed).
+                  commandKind?.toLowerCase() === "codex" ? commandAnswerWord(bridge.onCommandAnswer?.bind(bridge), hh, pp) : undefined,
+                ),
+              h,
+              p,
+              t,
+            )
           : sendWithPending(
               // The pane's bubbles the transcript has not settled go along only when there are some.
               (hh, pp, tt, unsettled) =>
-                unsettled.length === 0 ? bridge.sendToPane(hh, pp, tt, binding) : bridge.sendToPane(hh, pp, tt, binding, unsettled),
+                (unsettled.length === 0 ? bridge.sendToPane(hh, pp, tt, binding) : bridge.sendToPane(hh, pp, tt, binding, unsettled)).then((receipt) => {
+                  // The message was accepted: the pane's command chips go with their answers.
+                  commandRows.clearAnswers(`${hh}/${pp}`);
+                  return receipt;
+                }),
               h,
               p,
               t,
@@ -852,6 +912,7 @@ export function Composer({
             )}
           </div>
         )}
+        {slashMenu.view}
         <textarea
           ref={box}
           rows={1}
@@ -859,6 +920,10 @@ export function Composer({
           value={text}
           autoFocus={overlay}
           onChange={(event) => {
+            // Typing "/" (or Codex's "$") first into the empty box opens the menu, or at the start of a word in a
+            // message its skills; typing on filters it. A paste, a drop or an input method's text opens nothing there.
+            const input = (event.nativeEvent as { inputType?: string; isComposing?: boolean } | undefined) ?? {};
+            slashMenu.edited(text, event.target.value, event.target.selectionStart ?? event.target.value.length, input.isComposing !== true && (input.inputType === undefined || input.inputType === "insertText"));
             // Any edit ends a recall: the text is yours now, kept as any draft (composerDrafts.edit).
             composerDrafts.edit(key, event.target.value);
             fit();
@@ -881,6 +946,13 @@ export function Composer({
           onKeyDown={(event) => {
             // Off the Mac, Paste and Match Style is the editor's own Ctrl+Shift+V: its paste comes inside this keydown.
             if (!macKeys && matchStyleKeys(event)) pasteStyle.mark(event.currentTarget, 0);
+            // While the menu shows rows, Up, Down, Return, Tab and Esc are its own.
+            // A held repeat of the Return or Tab that made a pick is taken too (it never sends the picked text).
+            if (slashMenu.keyDown({ key: event.key, shiftKey: event.shiftKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, isComposing: event.nativeEvent.isComposing, repeat: event.repeat })) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
             if (event.key === "Escape" && overlay && onDismiss !== undefined) {
               event.preventDefault();
               onDismiss();
@@ -920,6 +992,9 @@ export function Composer({
               send();
             }
           }}
+          onKeyUp={(event) => slashMenu.keyUp(event.key)}
+          onSelect={(event) => slashMenu.moved(event.currentTarget.selectionStart, event.currentTarget.selectionEnd)}
+          onBlur={() => slashMenu.blur()}
         />
         <div className="cmp-bar">
           <span className="chip agent" title={row.isAgent ? `The agent: ${agentName(row.kind)}` : "A shell"}>

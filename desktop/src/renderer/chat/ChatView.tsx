@@ -13,6 +13,7 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactElement } from "react";
+import { agentSessionKey } from "../../shared/changes/content";
 
 import type { ChatViewState, HostView } from "../../shared/ipc-contract";
 import {
@@ -36,6 +37,7 @@ import {
   type ChatTurn,
 } from "../../shared/chat/model";
 import { droppedText, pendingLabel, placePending, withoutTakenBack, type PendingMessage } from "../../shared/chat/pending";
+import { clearedText } from "../../shared/chat/cleared";
 import { putBackInBox } from "./esc-back";
 import { ChatAttachmentText } from "../../shared/chat/tools";
 import type { HandoffKind, HandoffSource } from "../../shared/handoff";
@@ -50,7 +52,8 @@ import { selectionHandoffKind } from "../handoff/selection";
 import { chatSends, chatUpdates, pendingBackstop, pendingMessages, subscribePending } from "./chat-state";
 import { shownTimeline } from "./running-strip";
 import { agentPicks, turnAnchor } from "../components/agent-picks";
-import { commandRows } from "./command-rows";
+import { commandAnswerCall, commandRows, commandShowsTerminal, showsUnavailableCommands, unansweredCommands } from "./command-rows";
+import { agyViewStillOpenText } from "../../shared/agy-input";
 import { Markdown, type SendCode } from "./Markdown";
 import { revealRequests, useReveal } from "../search/reveal";
 import { openTimes, sendTimes } from "../speed-watches";
@@ -573,7 +576,7 @@ export function ItemRow({ item, onCopy, onMenu, onSendCode, turn, place = null, 
     case "toolCall":
       return (
         <div onContextMenu={menu}>
-          <ToolRow call={item.value} />
+          <ToolRow call={item.value} chat={fold} />
         </div>
       );
     case "notice":
@@ -887,9 +890,38 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
   useEffect(() => {
     if (pickLines !== "") agentPicks.markShown(key, pickAnchor, pickView.current!);
   }, [key, pickAnchor, pickLines]);
-  // The command lines you typed, as small rows.
-  useSyncExternalStore(commandRows.subscribe, commandRows.version);
-  const commands = commandRows.forPane(key);
+  // The command lines you typed, as small rows; one goes once the transcript shows what it printed or recorded.
+  const isAgy = row.kind?.toLowerCase() === "agy";
+  const commandsVersion = useSyncExternalStore(commandRows.subscribe, commandRows.version);
+  useEffect(() => commandRows.observeTimeline(key, raw), [key, raw]);
+  useEffect(() => {
+    const epoch = commandRows.openChat(key);
+    const detach = bridge.onCommandAnswer?.((event) => {
+      if (event.hostId === host.id && event.paneId === row.paneID) {
+        commandRows.applyAnswer(key, event.answerId, event.answer);
+      }
+    });
+    return () => {
+      detach?.();
+      commandRows.closeChat(key, epoch);
+    };
+  }, [bridge, host.id, key, row.paneID]);
+  // The pane's session as the sidebar has it: a change retires the chips sent under the one before.
+  const paneSession = agentSessionKey(host.topology, row.paneID);
+  useEffect(() => commandRows.observeSession(key, paneSession), [key, paneSession]);
+  // A Codex conversation shown cleared after `/clear` from the box: the line is that command's answer; its chip goes
+  // (also when it turns "Command sent" after the line showed).
+  const clearedShown = row.kind?.toLowerCase() === "codex" ? (mine?.cleared ?? null) : null;
+  useEffect(() => commandRows.observeCleared(key, clearedShown), [key, clearedShown, commandsVersion]);
+  const commands =unansweredCommands(commandRows.forPane(key), raw, Date.now(), isAgy);
+  // Drawn again when the next chip's time ends (30 s for one with no answer, ten minutes for one with its answer).
+  const [, commandTick] = useState(0);
+  const commandEnd = commandRows.nextEnd(key);
+  useEffect(() => {
+    if (commandEnd === null) return;
+    const timer = setTimeout(() => commandTick((n) => n + 1), Math.max(0, commandEnd - Date.now()) + 1);
+    return () => clearTimeout(timer);
+  }, [commandEnd]);
   // A half-second clock while a send is unconfirmed, so "Sending…" shows at 1.5 s.
   const now = useNow(working || pending.length > 0, pending.some((message) => message.state === "sending") ? 500 : 1_000);
 
@@ -1217,12 +1249,26 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
   const sent = (
     <>
       {dropped > 0 ? <div className="chat-quiet">{droppedText(dropped)}</div> : null}
-      {commands.map((command) => (
-        <div key={command.id} className="cmd-row" title={command.state === "sent" ? "Sent as a command" : "Sending…"}>
-          <span className="cmd">{command.text}</span>
-          <span className="st">{command.state === "sent" ? "Command sent" : "Sending…"}</span>
-        </div>
-      ))}
+      {commands.map((command) => {
+        const answerCall = commandAnswerCall(command);
+        const stillOpen = command.answer?.kind === "view" && command.answer.stillOpen;
+        const showTerminal = commandShowsTerminal(command, row.kind);
+        return (
+          <div key={command.id} className="cmd-entry">
+            <div className="cmd-row" title={command.state === "sent" ? "Sent as a command" : "Sending…"}>
+              <span className="cmd">{command.text}</span>
+              <span className="st">{command.state === "sent" ? "Command sent" : "Sending…"}</span>
+              {stillOpen ? <span className="cmd-note">{agyViewStillOpenText}</span> : null}
+              {showTerminal ? (
+                <button type="button" className="pst-take" title="Shows this pane's terminal" onClick={onShowTerminal}>
+                  Show the terminal
+                </button>
+              ) : null}
+            </div>
+            {answerCall === null ? null : <ToolRow call={answerCall} chat={foldChat} />}
+          </div>
+        );
+      })}
       {confirmedPicks.map((line) => (
         <div key={line} className="chat-quiet pick-line">
           {line}
@@ -1282,7 +1328,7 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
         {reason}
       </>
     );
-    if (pending.length === 0 && dropped === 0 && (card === null || !needsCardShown(row, needsCards.forPane(host.id, row.paneID)))) {
+    if (pending.length === 0 && !showsUnavailableCommands(row.kind, commands.length) && dropped === 0 && (card === null || !needsCardShown(row, needsCards.forPane(host.id, row.paneID)))) {
       return (
         <div className="chat" onDragOver={dragOverFiles} onDrop={(event) => dropFiles(key, event)}>
           <div className="chat-empty">{explanation}</div>
@@ -1319,7 +1365,9 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
           {/* The chat as it was last time, until the first read lands. */}
           {mine?.catchingUp === true ? <div className="chat-quiet">Catching up…</div> : null}
           {loading && timeline.turns.length === 0 ? <div className="chat-note">Reading the transcript…</div> : null}
-          {!loading && timeline.turns.length === 0 && pending.length === 0 && liveText === null ? <div className="chat-note">No messages yet.</div> : null}
+          {/* The conversation cleared from the box (`/clear`) while its session is still named: one quiet line in its place. */}
+          {mine?.cleared !== undefined ? <div className="chat-note chat-cleared">{clearedText}</div> : null}
+          {!loading && mine?.cleared === undefined && timeline.turns.length === 0 && pending.length === 0 && liveText === null ? <div className="chat-note">No messages yet.</div> : null}
           {turnRows}
           {timeline.turns.length === 0 && liveText !== null ? <LiveRow text={liveText} onCopy={copy} onSendCode={sendCode} /> : null}
           {sent}

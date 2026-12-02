@@ -4,9 +4,10 @@
 // own window does (no column cap, no centring, Ghostty's 2-point padding);
 // every size change, and every text size change (⌘+ / ⌘- / ⌘0), is passed on
 // so the remote PTY follows. The wheel, ⌘C, a paste and a drop go through
-// terminal-input.ts, by Ghostty's rules. A press, a drag and a release go to a
-// program that asked for the mouse, Shift held keeping them the app's, as in
-// Ghostty (terminal-mouse.ts). What you
+// terminal-input.ts, by Ghostty's rules. A click goes to a program that asked
+// for the mouse, Shift held keeping it the app's, as in Ghostty; a drag is
+// always the app's own selection, unless Option held at the press hands it to
+// the program (terminal-mouse.ts). What you
 // select is copied as the selection ends (terminal-copy.ts), with a "Copied" note in the tile's corner;
 // a program's own copy (an OSC 52 write) only right after your own key,
 // press, or release of a press that went to the program, in the tile on show
@@ -248,7 +249,8 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
         clipboardFiles: () => bridge.clipboardFiles?.() ?? Promise.resolve(noClipboardFiles),
         prepareImage,
       });
-      // A press, a drag and a release to a program that asked for the mouse; ghostty-web's selection keeps the rest.
+      // A click, and a drag handed over with Option, to a program that asked for the mouse; ghostty-web's selection
+      // keeps the rest, a drag held back from it included.
       if (canvas !== undefined) {
         const mouseSurface = mouseSurfaceOf(term, canvas);
         const close = installTerminalMouse({
@@ -278,6 +280,8 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
           },
           // The release of a press the program took is your own action: its copy (OSC 52) as the drag ends is honoured.
           released: () => programCopy.action(),
+          // A held-back drag that left its cell: the app's own selection, copied as it ends (terminal-copy.ts).
+          selection: selectionCopy ?? undefined,
         });
         // The view going away (a tab switch, the drawer hidden, the tile or the port replaced) finishes a press the
         // program holds: when the port is disposed, before it closes, whichever of the two goes first.

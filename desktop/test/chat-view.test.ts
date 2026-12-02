@@ -348,3 +348,31 @@ describe("Working with only background agents left", () => {
   });
 });
 
+
+describe("a conversation cleared from the box (/clear on an Antigravity CLI pane)", () => {
+  it("shows the cleared line in the timeline's place, never No messages yet; a message sent then starts the new conversation", () => {
+    pendingMessages.clear();
+    const c = chat();
+    unmount = () => c.view.unmount();
+    c.send({ hostId: "host", paneId: "w1:p1", state: { status: "live" }, timeline: emptyTimeline, caughtUp: true, cleared: "s-1" });
+    c.view.render();
+    expect(byClass(c.view.tree, "chat-note chat-cleared")?.props["children"]).toBe("Conversation cleared. Your next message starts a new one.");
+    expect(elements(c.view.tree).some((element) => element.props["children"] === "No messages yet.")).toBe(false);
+    // The bubble sent now belongs to the conversation it starts: the next session named is its own.
+    pendingMessages.reconcile(new Map([[key, { terminalID: "term", session: "s-1" }]]), () => true);
+    pendingMessages.add(key, "start the new one", Date.now(), { terminalID: "term", session: "s-1" }, false, "agy");
+    pendingMessages.reconcile(new Map([[key, { terminalID: "term", session: "s-2" }]]), () => true, new Map([[key, "agy"]]));
+    expect(pendingMessages.forPane(key).map((item) => [item.text, item.scope?.session])).toEqual([["start the new one", "s-2"]]);
+    expect(pendingMessages.droppedFor(key)).toBe(0);
+  });
+
+  it("an update with no cleared session shows the pane as usual", () => {
+    pendingMessages.clear();
+    const c = chat();
+    unmount = () => c.view.unmount();
+    c.send({ hostId: "host", paneId: "w1:p1", state: { status: "live" }, timeline: emptyTimeline, caughtUp: true });
+    c.view.render();
+    expect(byClass(c.view.tree, "chat-note chat-cleared")).toBeUndefined();
+    expect(elements(c.view.tree).some((element) => element.props["children"] === "No messages yet.")).toBe(true);
+  });
+});

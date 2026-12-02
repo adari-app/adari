@@ -90,6 +90,7 @@ function setup(program: string, withMouse = true, width = 640, cols = 80) {
         },
         onLink: () => false,
         released: () => state.releases++,
+        selection: copier ?? undefined,
       })
     : () => {};
   const fire = (type: string, x = 4, y = 8, extra = {}, target = canvas) => {
@@ -115,21 +116,21 @@ function setup(program: string, withMouse = true, width = 640, cols = 80) {
 describe("a release the app only inferred", () => {
   it("still reaches the program once, but is not your action; the mouseup seen later changes nothing", () => {
     const t = setup("\x1b[?1002;1006h");
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     vi.advanceTimersByTime(60_000);
     t.fire("mousemove", 20, 8, { buttons: 0 }, t.outside);
     t.fire("mousemove", 28, 8, { buttons: 0 }, t.outside);
     t.fire("mouseup", 28, 8, { buttons: 0 });
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;3;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<0;3;1m"]);
     expect(t.state.releases).toBe(0);
     t.dispose();
   });
 
   it("inferred from the next press shows the button up: the release goes, not as your action, the new press is the program's", () => {
     const t = setup("\x1b[?1000;1006h");
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.fire("mousedown", 20, 8, { button: 2, buttons: 2 });
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;3;1m", "\x1b[<2;3;1M"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<0;3;1m", "\x1b[<2;3;1M"]);
     expect(t.state.releases).toBe(0);
     t.fire("mouseup", 20, 8, { button: 2, buttons: 0 });
     expect(t.state.releases).toBe(1);
@@ -173,7 +174,8 @@ describe("only a press whose bytes went is the program's", () => {
 
   it("does nothing else either: no selection, no copy, the press kept from ghostty-web, the keyboard given", () => {
     const t = setup("\x1b[?1000h", true, 2400, 300);
-    const press = t.fire("mousedown", 223 * 8 + 4, 8, { buttons: 1 });
+    // Handed over with Option (a plain drag from it would be the app's selection).
+    const press = t.fire("mousedown", 223 * 8 + 4, 8, { buttons: 1, altKey: true });
     t.fire("mousemove", 230 * 8, 8, { buttons: 1 });
     t.fire("mouseup", 230 * 8, 8, { buttons: 0 });
     expect(press.defaultPrevented).toBe(true);
@@ -204,10 +206,10 @@ describe("only a press whose bytes went is the program's", () => {
 describe("the view going away mid-press", () => {
   it("CONTRACT: closing or switching the view mid-drag must settle the reported press", () => {
     const t = setup("\x1b[?1002;1006h");
-    t.fire("mousedown", 4, 8, { buttons: 1 });
+    t.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     t.close();
     t.fire("mouseup", 20, 8, { buttons: 0 }, t.outside);
-    expect(t.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;1;1m"]);
+    expect(t.sent).toEqual(["\x1b[<8;1;1M", "\x1b[<8;1;1m"]);
     t.dispose();
   });
 
@@ -250,10 +252,10 @@ describe("the view going away mid-press", () => {
     expect(done.sent).toEqual(["\x1b[<0;1;1M", "\x1b[<0;1;1m"]);
     done.dispose();
     const off = setup("\x1b[?1002;1006h");
-    off.fire("mousedown", 4, 8, { buttons: 1 });
+    off.fire("mousedown", 4, 8, { buttons: 1, altKey: true });
     off.write("\x1b[?1002l");
     off.close();
-    expect(off.sent).toEqual(["\x1b[<0;1;1M"]);
+    expect(off.sent).toEqual(["\x1b[<8;1;1M"]);
     off.dispose();
   });
 

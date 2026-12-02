@@ -33,6 +33,7 @@ import {
 } from "./chat/feed";
 import type { ContextLimits } from "./context-meter";
 import { grokSummaryPath, maxGrokSummaryBytes } from "./chat/locator";
+import { GrokSlashCommands } from "./slash-menu";
 import { isPiFormat, type PiFormat } from "./chat/agents/pi-locator";
 import { isOpenCodeFormat, type OpenCodeFormat } from "./chat/agents/opencode-locate";
 import { isGeminiFamilyFormat, type GeminiFamilyFormat } from "./chat/agents/gemini-family";
@@ -304,6 +305,8 @@ export class AgentSettingsReader {
   private modeAt = -1;
   /** The transcript the reads are of (the tap says), for the settings beside it. */
   file: string | null = null;
+  /** A Grok session's commands for the menu above the box: its newest `available_commands_update` line's. */
+  readonly slashCommands = new GrokSlashCommands();
 
   /** A Grok feed's reader reads nothing from its lines (its chips are not built yet); nor a Cursor feed's. */
   // Nor a Gemini CLI, Qwen Code or Antigravity feed's (GeminiFamilyFormat).
@@ -375,10 +378,13 @@ export class AgentSettingsReader {
     this.compactFailedAt = null;
     this.mode = null;
     this.modeAt = -1;
+    this.slashCommands.reset();
   }
 
   /** One whole line at `offset`; true when a value changed. */
   line(text: string, offset: number): boolean {
+    // Grok's command list is kept for the menu; no chip value comes from its lines.
+    if (this.format === "grok") this.slashCommands.line(text, offset);
     if (this.format === "grok" || this.format === "cursor") return false;
     if (isPiFormat(this.format)) return false; // Pi's and omp's chips are not built yet.
     if (isOpenCodeFormat(this.format)) return false; // OpenCode's and Kilo's chips are not built yet.

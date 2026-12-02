@@ -28,6 +28,7 @@ const { IPC } = await import("../src/shared/ipc-contract");
 const { agyBuiltIn, agySshSignInLine, parseCatalog } = await import("../src/shared/model-catalog");
 const { notAtPromptText } = await import("../src/shared/send-binding");
 const { typedCommandLeftText } = await import("../src/main/herdr/send");
+const { agyTypedRead } = await import("../src/shared/agy-input");
 const { agyRowId, liveModelPick, modelPickCommand } = await import("../src/shared/model-choices");
 
 const event = { senderFrame: { url: APP_ORIGIN }, sender: { id: 1 } };
@@ -63,6 +64,10 @@ interface Pane {
   level: string | null;
   /** The screen read instead of the drawn one while set (a question, a working turn). */
   shown: string | null;
+  /** The initial idle screen shown before anything is typed or submitted. */
+  initialIdleScreen: string | null;
+  /** An open-list screen drawn while a draft is in the box (receives draft and read count). */
+  openList: ((draft: string, readCount: number) => string) | null;
   /** Reads fail. */
   failing: boolean;
   /** Return does not change the model (its row stays). */
@@ -97,6 +102,8 @@ function pane(): Pane {
     model: "Gemini 4 Hydrogen",
     level: "low",
     shown: null,
+    initialIdleScreen: null,
+    openList: null,
     failing: false,
     deaf: false,
     joins: "",
@@ -114,6 +121,8 @@ function pane(): Pane {
   const screen = (): string => {
     if (p.failing) throw new Error("pane.read failed");
     if (p.shown !== null) return p.shown;
+    if (p.draft !== "" && p.openList !== null) return p.openList(p.draft, p.reads);
+    if (p.draft === "" && p.submitted.length === 0 && p.initialIdleScreen !== null) return p.initialIdleScreen;
     // idle-after-reply.txt: the box `>` alone between two rules, "? for shortcuts" and the mode line under it.
     const rows = idle("idle-after-reply").replace(/\n+$/u, "").split("\n");
     const right = [p.mode, p.model, p.level].filter((part) => part !== null).join(" · ");
@@ -463,5 +472,245 @@ describe("Antigravity CLI: a Send and a pick on one pane never interleave", () =
     expect(message).toBe(0);
     expect(command).toBeGreaterThan(message);
     expect(order[command + 1]).toBe(JSON.stringify(["keys", ["Enter"]]));
+  });
+});
+
+describe("Antigravity CLI 1.5.20: open one-row list under typed /model <id>", () => {
+  const wideRule = "─".repeat(201);
+  const wideLastRow = (left: string, right = "auto · Gemini 4 Neon · high"): string =>
+    left + " ".repeat(Math.max(2, 201 - left.length - right.length)) + right;
+
+  const idleNotice1520 = [
+    "| A notice from the CLI (invented text).",
+    "| Its second line.",
+    "  esc to dismiss",
+    wideRule,
+    ">",
+    wideRule,
+    wideLastRow("? for shortcuts"),
+  ].join("\n") + "\n";
+
+  const modelTypedSample1520 = [
+    "| A notice from the CLI (invented text).",
+    "| Its second line.",
+    "  esc to dismiss",
+    wideRule,
+    "> /model gemini-4-hydrogen-high",
+    wideRule,
+    "> Gemini 4 Hydrogen (High)    gemini-4-hydrogen-high",
+    "",
+    "  ↑/↓ Navigate · enter Select · tab Complete",
+    wideLastRow("esc to cancel"),
+  ].join("\n") + "\n";
+
+  const modelTypedSample1520NoEsc = [
+    "| A notice from the CLI (invented text).",
+    "| Its second line.",
+    "  esc to dismiss",
+    wideRule,
+    "> /model gemini-4-neon-medium",
+    wideRule,
+    "> Gemini 4 Neon (Medium)      gemini-4-neon-medium",
+    "",
+    "  ↑/↓ Navigate · enter Select · tab Complete",
+    wideLastRow(""),
+  ].join("\n") + "\n";
+
+  function openListScreen(options: {
+    typed: string;
+    listRows: readonly string[];
+    width?: number;
+    left?: string;
+    right?: string;
+    upperWidth?: number;
+  }): string {
+    const width = options.width ?? 201;
+    const upperWidth = options.upperWidth ?? width;
+    const left = options.left ?? "esc to cancel";
+    const right = options.right ?? "auto · Gemini 4 Neon · high";
+    const row = left + " ".repeat(Math.max(2, width - left.length - right.length)) + right;
+    return [
+      "| A notice from the CLI (invented text).",
+      "| Its second line.",
+      "  esc to dismiss",
+      "─".repeat(upperWidth),
+      `> ${options.typed}`,
+      "─".repeat(width),
+      ...options.listRows,
+      "  ↑/↓ Navigate · enter Select · tab Complete",
+      row,
+    ].join("\n") + "\n";
+  }
+
+  function closedBoxWithDraft(draft: string): string {
+    const rows = idle("idle-after-reply").replace(/\n+$/u, "").split("\n");
+    rows[rows.length - 3] = `> ${draft}`;
+    rows[rows.length - 1] = lastRow("", "auto · Gemini 4 Neon · high");
+    return `${rows.join("\n")}\n`;
+  }
+
+  it("both 1.5.20 samples read as shows and full Model and Effort picks press one Return", async () => {
+    expect(agyTypedRead(modelTypedSample1520, "/model gemini-4-hydrogen-high")).toBe("shows");
+    expect(agyTypedRead(modelTypedSample1520NoEsc, "/model gemini-4-neon-medium")).toBe("shows");
+
+    const modelPane = pane();
+    modelPane.model = "Gemini 4 Neon";
+    modelPane.level = "high";
+    modelPane.initialIdleScreen = idleNotice1520;
+    modelPane.openList = () => modelTypedSample1520;
+    const modelOutcome = await modelPane.pick({ agent: "agy", model: "gemini-4-hydrogen-high", effort: null });
+    expect(modelPane.writes).toEqual(typed("/model gemini-4-hydrogen-high"));
+    expect(modelPane.submitted).toEqual(["/model gemini-4-hydrogen-high"]);
+    expect(modelOutcome).toEqual({ type: "agy", confirmed: true, row: { mode: "auto", model: "Gemini 4 Hydrogen", level: "high" } });
+
+    // Effort chip pick: level is part of the row id, served by the same read-back.
+    const effortPick = liveModelPick("agy", sampleList(), "gemini-4-neon-high", "medium");
+    expect(effortPick).toEqual({ agent: "agy", model: "gemini-4-neon-medium", effort: null });
+    const effortPane = pane();
+    effortPane.model = "Gemini 4 Neon";
+    effortPane.level = "high";
+    effortPane.initialIdleScreen = idleNotice1520;
+    effortPane.openList = () => modelTypedSample1520NoEsc;
+    const effortOutcome = await effortPane.pick(effortPick);
+    expect(effortPane.writes).toEqual(typed("/model gemini-4-neon-medium"));
+    expect(effortPane.submitted).toEqual(["/model gemini-4-neon-medium"]);
+    expect(effortOutcome).toEqual({ type: "agy", confirmed: true, row: { mode: "auto", model: "Gemini 4 Neon", level: "medium" } });
+  });
+
+  it("two blank rows, zero blank rows, 119 columns and the closed box all read as shows", () => {
+    const command = "/model gemini-4-hydrogen-high";
+    const marked = "> Gemini 4 Hydrogen (High)    gemini-4-hydrogen-high";
+    expect(agyTypedRead(openListScreen({ typed: command, listRows: [marked, "", ""] }), command)).toBe("shows");
+    expect(agyTypedRead(openListScreen({ typed: command, listRows: [marked] }), command)).toBe("shows");
+    expect(agyTypedRead(openListScreen({ typed: command, listRows: ["", marked] }), command)).toBe("shows");
+    expect(agyTypedRead(openListScreen({ typed: command, listRows: [marked, ""], width: 119 }), command)).toBe("shows");
+    expect(agyTypedRead(openListScreen({ typed: command, listRows: [marked, ""], width: 119, left: "" }), command)).toBe("shows");
+    expect(agyTypedRead(openListScreen({ typed: command, listRows: [marked, ""], width: 119, left: "", right: "Gemini 4 Neon · high" }), command)).toBe("shows");
+    expect(agyTypedRead(closedBoxWithDraft(command), command)).toBe("shows");
+  });
+
+  it("two rows, another id, a longer prefix-matching id, an unmarked row or an extra non-blank row answer differs and press no Return", async () => {
+    const hydrogenCmd = "/model gemini-4-hydrogen-high";
+    const neonCmd = "/model gemini-4-neon-high";
+    expect(agyTypedRead(modelTypedSample1520, hydrogenCmd)).toBe("shows");
+
+    const rejected: readonly { readonly name: string; readonly model: string; readonly command: string; readonly screen: string }[] = [
+      {
+        name: "two rows",
+        model: "gemini-4-hydrogen-high",
+        command: hydrogenCmd,
+        screen: openListScreen({
+          typed: hydrogenCmd,
+          listRows: [
+            "> Gemini 4 Hydrogen (High)    gemini-4-hydrogen-high",
+            "  Gemini 4 Hydrogen (XHigh)   gemini-4-hydrogen-xhigh",
+            "",
+          ],
+        }),
+      },
+      {
+        name: "marked row with another id",
+        model: "gemini-4-hydrogen-high",
+        command: hydrogenCmd,
+        screen: openListScreen({
+          typed: hydrogenCmd,
+          listRows: ["> Gemini 4 Argon (High)       gemini-4-argon-high", ""],
+        }),
+      },
+      {
+        name: "id that only starts with the typed id",
+        model: "gemini-4-neon-high",
+        command: neonCmd,
+        screen: openListScreen({
+          typed: neonCmd,
+          listRows: ["> Gemini 4 Neon (Higher)      gemini-4-neon-higher", ""],
+        }),
+      },
+      {
+        name: "unmarked row",
+        model: "gemini-4-hydrogen-high",
+        command: hydrogenCmd,
+        screen: openListScreen({
+          typed: hydrogenCmd,
+          listRows: ["  Gemini 4 Hydrogen (High)    gemini-4-hydrogen-high", ""],
+        }),
+      },
+      {
+        name: "second non-blank row after blank row",
+        model: "gemini-4-hydrogen-high",
+        command: hydrogenCmd,
+        screen: openListScreen({
+          typed: hydrogenCmd,
+          listRows: ["> Gemini 4 Hydrogen (High)    gemini-4-hydrogen-high", "", "  ↓ 1 more"],
+        }),
+      },
+      {
+        name: "only blank rows",
+        model: "gemini-4-hydrogen-high",
+        command: hydrogenCmd,
+        screen: openListScreen({ typed: hydrogenCmd, listRows: ["", ""] }),
+      },
+      {
+        name: "shortcuts left text instead of esc to cancel or blank",
+        model: "gemini-4-hydrogen-high",
+        command: hydrogenCmd,
+        screen: openListScreen({
+          typed: hydrogenCmd,
+          listRows: ["> Gemini 4 Hydrogen (High)    gemini-4-hydrogen-high", ""],
+          left: "? for shortcuts",
+        }),
+      },
+      {
+        name: "mismatched rule widths",
+        model: "gemini-4-hydrogen-high",
+        command: hydrogenCmd,
+        screen: openListScreen({
+          typed: hydrogenCmd,
+          listRows: ["> Gemini 4 Hydrogen (High)    gemini-4-hydrogen-high", ""],
+          upperWidth: 119,
+        }),
+      },
+    ];
+
+    for (const testCase of rejected) {
+      expect(agyTypedRead(testCase.screen, testCase.command), testCase.name).toBe("differs");
+      const p = pane();
+      p.initialIdleScreen = idleNotice1520;
+      p.openList = () => testCase.screen;
+      await expect(p.pick({ agent: "agy", model: testCase.model, effort: null }), testCase.name).rejects.toThrow(
+        typedCommandLeftText("Antigravity CLI", testCase.command, false),
+      );
+      expect(p.writes, testCase.name).toEqual([["text", testCase.command]]);
+      expect(p.submitted, testCase.name).toEqual([]);
+    }
+  });
+
+  it("a beginning of the command with the list open settles until ready; other text answers differs", async () => {
+    const command = "/model gemini-4-hydrogen-high";
+    const multiRows = [
+      "> Gemini 4 Hydrogen (High)    gemini-4-hydrogen-high",
+      "  Gemini 4 Hydrogen (XHigh)   gemini-4-hydrogen-xhigh",
+      "  Gemini 4 Hydrogen (Medium)  gemini-4-hydrogen-medium",
+      "",
+    ];
+    for (const prefix of ["/", "/mod", "/model", "/model ", "/model gemini-4-hydrogen"]) {
+      expect(agyTypedRead(openListScreen({ typed: prefix, listRows: multiRows }), command), prefix).toBe("settling");
+      expect(agyTypedRead(openListScreen({ typed: prefix, listRows: multiRows, left: "" }), command), `${prefix} no-esc`).toBe("settling");
+    }
+    for (const other of ["/model gemini-4-hydrogen-high extra", "/model gemini-4-argon-high", "hello"]) {
+      expect(agyTypedRead(openListScreen({ typed: other, listRows: multiRows }), command), other).toBe("differs");
+    }
+
+    // Full pick settles across a prefix read with an open list, then presses one Return when the full command lands.
+    const p = pane();
+    p.model = "Gemini 4 Neon";
+    p.level = "high";
+    p.initialIdleScreen = idleNotice1520;
+    p.openList = (_draft, readCount) =>
+      readCount === 2 ? openListScreen({ typed: "/model gemini-4-", listRows: multiRows }) : modelTypedSample1520;
+    const outcome = await p.pick({ agent: "agy", model: "gemini-4-hydrogen-high", effort: null });
+    expect(p.writes).toEqual(typed(command));
+    expect(p.submitted).toEqual([command]);
+    expect(outcome).toEqual({ type: "agy", confirmed: true, row: { mode: "auto", model: "Gemini 4 Hydrogen", level: "high" } });
   });
 });

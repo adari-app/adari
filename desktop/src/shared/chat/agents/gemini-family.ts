@@ -96,6 +96,11 @@ export class GeminiFamilyParser {
   parse(line: string): TranscriptLineResult {
     return this.parser.parse(line);
   }
+
+  /** The underlying Antigravity parser when this instance reads `antigravity`, else null. */
+  get antigravity(): AntigravityTranscriptParser | null {
+    return this.parser instanceof AntigravityTranscriptParser ? this.parser : null;
+  }
 }
 
 // MARK: - finding the transcript

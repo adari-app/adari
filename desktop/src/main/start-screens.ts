@@ -123,7 +123,7 @@ export interface StartScreenGuard {
    * connection as it was, and shows no start screen for an agent of `kind` (the pane's terminal `terminalID`);
    * false when it shows one, failed, or the connection changed meanwhile.
    */
-  read(kind: string, terminalID: string): Promise<boolean>;
+  read(kind: string, terminalID: string, observe?: (text: string) => void): Promise<boolean>;
   /**
    * Right before a write, nothing awaited: the read said none, and the newest read of the pane asked for since (any)
    * answered and still does (one still out, failed or unverified is not clear).
@@ -250,7 +250,7 @@ export class StartScreenService {
       return ownShown;
     };
     return {
-      read: async (kind, terminalID) => {
+      read: async (kind, terminalID, observe) => {
         none = false;
         ownShown = null;
         const backend = this.hosts.backend(hostId);
@@ -274,6 +274,7 @@ export class StartScreenService {
           finish();
           return false;
         }
+        observe?.(text);
         const seen = state;
         ownShown = seen;
         this.answered(mine, "answered", seen);

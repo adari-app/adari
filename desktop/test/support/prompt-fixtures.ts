@@ -365,6 +365,85 @@ export const S = {
   after: claudeSwitchModel("after"),
 } as const;
 
+const claudeBackgroundWorkFolder = path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/ClaudeBackgroundWork");
+
+/**
+ * Whether the "Background work is running" screens are in the tree (checked once). Where their folder is absent (a
+ * copy of the tree that does not carry it), `W` holds empty screens and the cases that read them are skipped.
+ */
+export const hasClaudeBackgroundWork = existsSync(claudeBackgroundWorkFolder);
+
+function claudeBackgroundWork(name: string): string {
+  if (!hasClaudeBackgroundWork) return "";
+  return readFileSync(path.join(claudeBackgroundWorkFolder, `drawn-background-work-${name}.txt`), "utf8");
+}
+
+/**
+ * CompanionClaudeBackgroundWorkFixtures, Claude Code's "Background work is running" question on exit. The `recorded`
+ * screens hold the frame as recorded as text from a Claude Code 2.1.333 pane 57 cells wide (the read this app makes),
+ * its rows byte for byte: the rule over the title of `▔`, two spaces before each row, one blank row after the footer;
+ * the conversation over it and the task's words invented; the `recorded-` variants change one thing in it. Every other
+ * screen is drawn by hand from a picture of the question in a wide pane (its title, the row under it, its three
+ * choices and its footer as the picture shows them; the rule over it, the blank rows, the padding, the cut at 80 cells
+ * and the narrow pane are not seen). Each file in Tests/HerdrCompanionTests/Fixtures/ClaudeBackgroundWork, which the
+ * Swift tests read too.
+ */
+export const W = {
+  wide: claudeBackgroundWork("wide"),
+  wideThree: claudeBackgroundWork("wide-three"),
+  eighty: claudeBackgroundWork("eighty"),
+  eightyThree: claudeBackgroundWork("eighty-three"),
+  eightyWide: claudeBackgroundWork("eighty-wide"),
+  narrowNamed: claudeBackgroundWork("narrow-named"),
+  narrowNamedThree: claudeBackgroundWork("narrow-named-three"),
+  marked2: claudeBackgroundWork("marked-2"),
+  marked3: claudeBackgroundWork("marked-3"),
+  pad1: claudeBackgroundWork("pad-1"),
+  noRule: claudeBackgroundWork("no-rule"),
+  tight: claudeBackgroundWork("tight"),
+  groups: claudeBackgroundWork("groups"),
+  twoChoices: claudeBackgroundWork("two-choices"),
+  otherTitle: claudeBackgroundWork("other-title"),
+  fourthRow: claudeBackgroundWork("fourth-row"),
+  from2: claudeBackgroundWork("from-2"),
+  gap: claudeBackgroundWork("gap"),
+  twoMarks: claudeBackgroundWork("two-marks"),
+  noMark: claudeBackgroundWork("no-mark"),
+  fiveChoices: claudeBackgroundWork("five-choices"),
+  stayTwice: claudeBackgroundWork("stay-twice"),
+  twoBlanks: claudeBackgroundWork("two-blanks"),
+  otherFooter: claudeBackgroundWork("other-footer"),
+  noFooter: claudeBackgroundWork("no-footer"),
+  quoted: claudeBackgroundWork("quoted"),
+  inReply: claudeBackgroundWork("in-reply"),
+  afterStay: claudeBackgroundWork("after-stay"),
+  afterExit: claudeBackgroundWork("after-exit"),
+  frameOverTrust: claudeBackgroundWork("frame-over-trust"),
+  listUnderTitle: claudeBackgroundWork("list-under-title"),
+  footerInside: claudeBackgroundWork("footer-inside"),
+  ruleInTasks: claudeBackgroundWork("rule-in-tasks"),
+  choiceInTasks: claudeBackgroundWork("choice-in-tasks"),
+  replyInTasks: claudeBackgroundWork("reply-in-tasks"),
+  unshapedTask: claudeBackgroundWork("unshaped-task"),
+  choiceOverTitle: claudeBackgroundWork("choice-over-title"),
+  footerOverTitle: claudeBackgroundWork("footer-over-title"),
+  replyTail: claudeBackgroundWork("reply-tail"),
+  // As recorded: three choices; asked a second time (after Esc), your `/exit` over it; right after a cleared
+  // conversation, two choices only.
+  recorded: claudeBackgroundWork("recorded"),
+  recordedAgain: claudeBackgroundWork("recorded-again"),
+  recordedCleared: claudeBackgroundWork("recorded-cleared"),
+  // The recorded frame with one thing changed: Claude's input box under it; another title; a second rule of `▔`
+  // between the task row and the choices; the rule over the title mixing `▔` and `─`; the folder trust question or the
+  // model switch confirmation under the rule of `▔` in its place.
+  recordedInputBox: claudeBackgroundWork("recorded-input-box"),
+  recordedOtherTitle: claudeBackgroundWork("recorded-other-title"),
+  recordedSecondRule: claudeBackgroundWork("recorded-second-rule"),
+  recordedMixedRule: claudeBackgroundWork("recorded-mixed-rule"),
+  recordedRuleOverTrust: claudeBackgroundWork("recorded-rule-over-trust"),
+  recordedRuleOverSwitchModel: claudeBackgroundWork("recorded-rule-over-switch-model"),
+} as const;
+
 function overlay(name: string): string {
   return readFileSync(path.join(codexFolder, `codex-0.166.0-overlay-${name}.txt`), "utf8");
 }

@@ -104,12 +104,14 @@ describe("a typed / command and a chip's hidden pick in the transcript", () => {
     ...command("effort", "high", "Set effort level to high (this session only)", 3),
   ];
 
-  it("never shows as the user's bubbles or as agents", () => {
+  it("never shows as the user's bubbles or as agents: what each printed is its command's row", () => {
     const { timeline } = timelineOf(lines);
     const rows = shown(timeline);
     expect(rows.filter((text) => text.startsWith("user:"))).toEqual(["user:Check the banner"]);
+    // Each command's output is its own row, titled with the command; no row shows their tags.
+    expect(rows.filter((text) => /\/model|\/effort|Set model|Set effort/.test(text))).toEqual(["tool:/model opus", "tool:/effort high"]);
     for (const text of rows) {
-      expect(text).not.toMatch(/\/model|\/effort|Set model|Set effort|command-name|local-command/);
+      expect(text).not.toMatch(/command-name|local-command/);
     }
     // The one running subagent is the Agent call; the commands add none.
     expect(rows.filter((text) => text.startsWith("agents:"))).toEqual(["agents:Read the banner"]);

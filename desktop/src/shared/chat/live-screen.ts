@@ -338,7 +338,7 @@ function codexKind(line: string): Kind {
 }
 
 /** Codex's input box: "› " and your draft or its placeholder (an approval's "› 1. Yes, proceed" is no box). */
-function isCodexBox(line: string): boolean {
+export function isCodexBox(line: string): boolean {
   const chars = characters(line);
   if (chars[0] !== codexPrompt || (chars.length > 1 && chars[1] !== " ")) return false;
   return !/^\u{203A} \d+[.)] /u.test(line);

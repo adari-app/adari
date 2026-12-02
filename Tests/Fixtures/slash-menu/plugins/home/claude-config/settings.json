@@ -1,0 +1,7 @@
+{
+  "theme": "dark",
+  "enabledPlugins": {
+    "acme@tools-market": true,
+    "quiet@tools-market": false
+  }
+}

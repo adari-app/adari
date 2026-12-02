@@ -2,11 +2,15 @@
 // turns 90° as the row opens), drawn by chat.css's
 // `.tr`, `.tg`, `.tblock` and `.dcard`: one line per call (what, on what, its result), opening to the
 // diff, the command and its last lines, the files found, or the plan. A
-// finished turn's calls fold into one "Ran 3 commands" line that opens.
+// finished turn's calls fold into one "Ran 3 commands" line that opens. What a
+// slash command printed (`/context`) is a `!` command's row titled with the
+// command, open, its output whole at fixed width and folded as your long
+// message is (bubble-fold.ts: past 8 rows, its first 8 and Show all).
 
-import { useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 
-import { diffCountsText, type ChatFoldedCalls, type ChatToolCall, type ChatToolDetail } from "../../shared/chat/model";
+import { diffCountsText, isCommandRow, type ChatFoldedCalls, type ChatToolCall, type ChatToolDetail } from "../../shared/chat/model";
+import { bubbleFolds, foldRows, preFoldHides, showAllText, showLessText } from "./bubble-fold";
 import {
   AgentIcon,
   ChevronRightIcon,
@@ -27,6 +31,7 @@ const baseName = (path: string): string => {
 
 function verb(call: ChatToolCall): { icon: ReactNode; label: string; target: string } {
   const kind = call.kind;
+  if (isCommandRow(call)) return { icon: <PromptIcon size={14} />, label: commandRowLabel, target: call.target };
   if (call.isUserShell) return { icon: <PromptIcon size={14} />, label: "Shell", target: call.target };
   switch (kind) {
     case "read":
@@ -48,6 +53,44 @@ function verb(call: ChatToolCall): { icon: ReactNode; label: string; target: str
   }
 }
 
+/** The verb of a slash command's output row, before its command (`/context`). */
+export const commandRowLabel = "Command";
+
+/**
+ * What a slash command printed, as a `!` command's output shows (`.tblock`: fixed width, one row per line, never
+ * wrapped), whole: past `foldRows` lines its first ones and Show all, opened all of it and Show less (your long
+ * message's rule; which are open is kept per Chat as your messages' are, bubbleFolds). Its type shrinks to fit the
+ * widest line in the column, down to 9 px; wider than that, it scrolls sideways. A stderr output is red as a failed
+ * `!` command's lines are.
+ */
+export function CommandOutput({ call, text, chat }: { call: ChatToolCall; text: string; chat: string }) {
+  const open = useSyncExternalStore(
+    bubbleFolds.subscribe,
+    () => bubbleFolds.isOpen(chat, call.id),
+    () => false,
+  );
+  const lines = text.split("\n");
+  const hides = preFoldHides(text);
+  const folded = hides && !open;
+  // A loop, not one call with every line as an argument: an output of many lines would overflow the stack.
+  let columns = 1;
+  for (const line of lines) columns = Math.max(columns, Array.from(line).length);
+  return (
+    <div className="cmd-out-w">
+      <div className={call.state === "failed" ? "tblock cmd-out err" : "tblock cmd-out"} style={{ "--cols": columns } as React.CSSProperties}>
+        <div className={folded ? "cmd-out-t folded" : "cmd-out-t"} style={folded ? { maxHeight: `${foldRows}lh` } : undefined}>
+          {text}
+        </div>
+      </div>
+      {hides ? (
+        <button type="button" className="bubble-more cmd-more" aria-expanded={open} onClick={() => bubbleFolds.setOpen(chat, call.id, !open)}>
+          {open ? showLessText : showAllText}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function hasDetail(detail: ChatToolDetail): boolean {
   switch (detail.type) {
     case "none":
@@ -65,8 +108,9 @@ function hasDetail(detail: ChatToolDetail): boolean {
   }
 }
 
-function Detail({ call }: { call: ChatToolCall }) {
+function Detail({ call, chat }: { call: ChatToolCall; chat: string }) {
   const detail = call.detail;
+  if (isCommandRow(call) && detail.type === "text") return <CommandOutput call={call} text={detail.text} chat={chat} />;
   switch (detail.type) {
     case "none":
       return null;
@@ -136,10 +180,13 @@ function Detail({ call }: { call: ChatToolCall }) {
   }
 }
 
-/** One call: a line that opens to its detail. A failed call shows its detail open. */
-export function ToolRow({ call }: { call: ChatToolCall }) {
+/**
+ * One call: a line that opens to its detail. A failed call shows its detail open, and so does a slash command's
+ * output. `chat`: the Chat it shows in (bubbleFolds.chatKey), where an output's fold is kept.
+ */
+export function ToolRow({ call, chat = "" }: { call: ChatToolCall; chat?: string }) {
   const openable = hasDetail(call.detail);
-  const [open, setOpen] = useState(call.state === "failed");
+  const [open, setOpen] = useState(call.state === "failed" || isCommandRow(call));
   const { icon, label, target } = verb(call);
   const diff = call.detail.type === "diff" ? call.detail.diff : null;
   const meta =
@@ -180,7 +227,7 @@ export function ToolRow({ call }: { call: ChatToolCall }) {
           </span>
         ) : null}
       </button>
-      {open && openable ? <Detail call={call} /> : null}
+      {open && openable ? <Detail call={call} chat={chat} /> : null}
     </div>
   );
 }

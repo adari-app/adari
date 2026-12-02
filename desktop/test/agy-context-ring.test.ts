@@ -66,6 +66,44 @@ function compactMenuScreen(typed = "/compact", menuRows?: readonly string[]): st
   ].join("\n") + "\n";
 }
 
+const wideRule = "─".repeat(201);
+const wideStatusLine = (left: string, right = "auto · Gemini 4 Neon · high"): string =>
+  left + " ".repeat(Math.max(2, 201 - left.length - right.length)) + right;
+
+/** Empty idle screen at 201 columns with a dismissible notice above the box (1.5.20 shape). */
+function idleNoticeScreen1520(): string {
+  return [
+    "| A notice from the CLI (invented text).",
+    "| Its second line.",
+    "  esc to dismiss",
+    wideRule,
+    ">",
+    wideRule,
+    wideStatusLine("? for shortcuts"),
+  ].join("\n") + "\n";
+}
+
+/** Screen after typing `/compact` in Antigravity CLI 1.5.20: 201 columns, notice above the box, blank row above the hint. */
+function compactMenuScreen1520(
+  typed = "/compact",
+  menuRows: readonly string[] = [
+    "> /compact  Compact the conversation now (summarize history to free up the context window).",
+    "",
+  ],
+): string {
+  return [
+    "| A notice from the CLI (invented text).",
+    "| Its second line.",
+    "  esc to dismiss",
+    wideRule,
+    `> ${typed}`,
+    wideRule,
+    ...menuRows,
+    "  ↑/↓ Navigate · enter Select · tab Complete",
+    wideStatusLine("esc to cancel"),
+  ].join("\n") + "\n";
+}
+
 /** Screen with `/` command list open (multiple rows and a `↓ N more` footer). */
 function slashListScreen(): string {
   return compactMenuScreen("/", [
@@ -404,6 +442,88 @@ describe("Antigravity CLI screen checks for Compact", () => {
     expect(agyCompactTypedRead(compactWorkingScreen())).toBe("differs");
     expect(agyCompactTypedRead(idleFixture("idle-typed"))).toBe("differs");
   });
+
+  it("accepts the 1.5.20 screen with a blank row above the hint, a notice above the box, and multiple or leading blank rows", () => {
+    expect(agyBoxEmpty(idleNoticeScreen1520())).toBe(true);
+    expect(agyCompactTypedRead(compactMenuScreen1520())).toBe("shows");
+    expect(
+      agyCompactTypedRead(
+        compactMenuScreen("/compact", [
+          "> /compact  Compact the conversation now (summarize history to free up the context window).",
+          "",
+        ]),
+      ),
+    ).toBe("shows");
+    expect(
+      agyCompactTypedRead(
+        compactMenuScreen1520("/compact", [
+          "> /compact  Compact the conversation now (summarize history to free up the context window).",
+          "",
+          "",
+        ]),
+      ),
+    ).toBe("shows");
+    expect(
+      agyCompactTypedRead(
+        compactMenuScreen1520("/compact", [
+          "",
+          "> /compact  Compact the conversation now (summarize history to free up the context window).",
+        ]),
+      ),
+    ).toBe("shows");
+    expect(
+      agyCompactTypedRead(
+        compactMenuScreen1520("/compact", [
+          "   ",
+          "> /compact  Compact the conversation now (summarize history to free up the context window).",
+          "\t  ",
+        ]),
+      ),
+    ).toBe("shows");
+    // 1.5.18 layout and prefix cases still hold.
+    expect(agyCompactTypedRead(compactMenuScreen())).toBe("shows");
+    expect(agyCompactTypedRead(compactMenuScreen1520("/com"))).toBe("settling");
+    expect(agyCompactTypedRead(compactMenuScreen("/com"))).toBe("settling");
+  });
+
+  it("refuses a blank row paired with another non-blank row, a wrong marked row, a wrapped row, or only blank rows", () => {
+    expect(agyCompactTypedRead(compactMenuScreen1520())).toBe("shows");
+    expect(
+      agyCompactTypedRead(
+        compactMenuScreen1520("/compact", [
+          "> /compact  Compact the conversation now.",
+          "",
+          "  /context  Show context usage",
+        ]),
+      ),
+    ).toBe("differs");
+    expect(
+      agyCompactTypedRead(
+        compactMenuScreen1520("/compact", [
+          "> /context  Show context usage",
+          "",
+        ]),
+      ),
+    ).toBe("differs");
+    expect(
+      agyCompactTypedRead(
+        compactMenuScreen1520("/compact", [
+          "  /compact  Compact the conversation now.",
+          "",
+        ]),
+      ),
+    ).toBe("differs");
+    expect(
+      agyCompactTypedRead(
+        compactMenuScreen1520("/compact", [
+          "> /compact  Compact the conversation now",
+          "  (summarize history to free up the context window).",
+          "",
+        ]),
+      ),
+    ).toBe("differs");
+    expect(agyCompactTypedRead(compactMenuScreen1520("/compact", ["", ""]))).toBe("differs");
+  });
 });
 
 describe("Antigravity CLI Compact through IPC.paneSend against a fake pane", () => {
@@ -423,6 +543,8 @@ describe("Antigravity CLI Compact through IPC.paneSend against a fake pane", () 
     inputPending: boolean;
     draft: string;
     shown: string | null;
+    initialIdleScreen: string | null;
+    compactMenu: ((draft: string) => string) | null;
     failing: boolean;
     joins: string;
     closeMenuOnCompact: boolean;
@@ -440,6 +562,8 @@ describe("Antigravity CLI Compact through IPC.paneSend against a fake pane", () 
       inputPending: false,
       draft: "",
       shown: null,
+      initialIdleScreen: null,
+      compactMenu: null,
       failing: false,
       joins: "",
       closeMenuOnCompact: false,
@@ -454,9 +578,11 @@ describe("Antigravity CLI Compact through IPC.paneSend against a fake pane", () 
       if (p.failing) throw new Error("pane.read failed");
       if (p.shown !== null) return p.shown;
       if (!p.closeMenuOnCompact && p.draft.startsWith("/")) {
+        if (p.compactMenu !== null) return p.compactMenu(p.draft);
         if (p.draft === "/compact") return compactMenuScreen("/compact");
         return compactMenuScreen(p.draft, ["> /compact  Compact the conversation now.", "  /clear    Clear the conversation"]);
       }
+      if (p.draft === "" && p.initialIdleScreen !== null) return p.initialIdleScreen;
       const rows = idleFixture("idle-after-reply").replace(/\n+$/u, "").split("\n");
       rows[rows.length - 1] = statusLine(p.draft === "" ? "? for shortcuts" : "");
       if (p.draft !== "") {
@@ -575,6 +701,46 @@ describe("Antigravity CLI Compact through IPC.paneSend against a fake pane", () 
     await expect(p.compact()).rejects.toThrow(typedCommandLeftText("Antigravity CLI", "/compact", false));
     expect(p.writes).toEqual([["text", "/compact"]]);
     expect(p.submitted).toEqual([]);
+  });
+
+  it("types `/compact` and presses one Return on the 1.5.20 screen with a blank row above the hint and a notice above the box", async () => {
+    const p = makePane();
+    p.initialIdleScreen = idleNoticeScreen1520();
+    p.compactMenu = (draft) => compactMenuScreen1520(draft);
+    await p.compact();
+    expect(p.writes).toEqual([["text", "/compact"], ["keys", ["Enter"]]]);
+    expect(p.submitted).toEqual(["/compact"]);
+  });
+
+  it("withholds Return when a 1.5.20 blank-row menu also holds another non-blank row or marks another command", async () => {
+    const clean = makePane();
+    clean.initialIdleScreen = idleNoticeScreen1520();
+    clean.compactMenu = (draft) => compactMenuScreen1520(draft);
+    await clean.compact();
+    expect(clean.submitted).toEqual(["/compact"]);
+
+    const extraRow = makePane();
+    extraRow.initialIdleScreen = idleNoticeScreen1520();
+    extraRow.compactMenu = (draft) =>
+      compactMenuScreen1520(draft, [
+        "> /compact  Compact the conversation now.",
+        "",
+        "  /context  Show context usage",
+      ]);
+    await expect(extraRow.compact()).rejects.toThrow(typedCommandLeftText("Antigravity CLI", "/compact", false));
+    expect(extraRow.writes).toEqual([["text", "/compact"]]);
+    expect(extraRow.submitted).toEqual([]);
+
+    const wrongMark = makePane();
+    wrongMark.initialIdleScreen = idleNoticeScreen1520();
+    wrongMark.compactMenu = (draft) =>
+      compactMenuScreen1520(draft, [
+        "> /context  Show context usage",
+        "",
+      ]);
+    await expect(wrongMark.compact()).rejects.toThrow(typedCommandLeftText("Antigravity CLI", "/compact", false));
+    expect(wrongMark.writes).toEqual([["text", "/compact"]]);
+    expect(wrongMark.submitted).toEqual([]);
   });
 });
 

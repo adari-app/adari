@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.4
+
+- Type / in the message box and a menu above it lists the agent's own commands and skills: Claude Code's (including commands and skills from its switched-on plugins as well as skills behind links), Antigravity CLI's and Codex's commands. On a Codex pane, $ lists its skills, including those in the shared .agents/skills folders.
+- A skill can also be picked in the middle of a message on Claude Code and Codex. The menu shows its rows the first time it opens and never holds up a send.
+- On a Grok Build pane, / lists Grok's own commands, and a / line sent to its idle, empty box goes as a command.
+- What a slash command prints now shows in Chat under the command, for Claude Code, Codex (for example /status) and Antigravity CLI (for example /context). The command's chip goes within a minute when no answer shows.
+- After /clear on Codex and Antigravity CLI, Chat shows "Conversation cleared. Your next message starts a new one." instead of keeping the old conversation until the next message. On Claude Code it follows the new conversation within seconds.
+- Claude Code's "Background work is running" question, asked when you exit or restart it with a task still running, is a card with its choices. No choice is selected when the card opens, because the first one stops running work.
+- A Claude Code approval question with a countdown ("will automatically block this request in ...") can be answered from its card. Before, the answer came back "Not sent: the question changed" because the time kept ticking.
+- More of Antigravity CLI's questions arrive as cards: Adari now reads a question by its shape, not from a list of known wordings.
+- The Resume chip and Restart work for Antigravity CLI. The Model and Effort chips also set when the CLI keeps a one-row list open under the typed line, and Compact no longer stops at a blank row in the CLI's list.
+- A message to Antigravity CLI is sent sooner. When Adari could not read the pane's screen first, it says "Not sent: the app could not read the agent's screen in time. The text is kept, send it again."
+- On a connection that stalls, Chat reads again by itself instead of staying on "Loading earlier messages…", and one late answer no longer shows the machine as Offline.
+- Sending to Antigravity CLI and Codex is faster: reads that only refresh the display no longer hold up a send.
+- In the Terminal view, a drag always selects text with Adari and copies to this Mac (in 0.1.2 and 0.1.3 you had to hold Shift to select when a program asked for the mouse). A click still reaches a program that asks for the mouse, and holding Option hands the drag to the program.
+- A message with a picture no longer comes back as a second "Sent" bubble.
+
+Claude Code's "Switch model?" confirmation can still arrive as "Answer in Terminal" instead of a card.
+
 ## 0.1.3
 
 - Antigravity CLI now has what Claude Code and Codex have in Chat for context: a context ring showing how full the context is against the model's window (1M for Gemini 4 Hydrogen, Neon, Argon and Gemini 3.8 Flash) and a Compact button that types the CLI's own /compact for you. While the agent works, Compact reads "Compact after this turn", and a compaction shows in Chat as one line, "Conversation compacted".

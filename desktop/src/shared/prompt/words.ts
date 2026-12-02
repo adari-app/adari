@@ -356,6 +356,99 @@ export function partText(sections: readonly WrapSection[], frame: WrapFrame, set
   return texts.join("\n");
 }
 
+// Claude Code's countdown notice (Swift: PromptWords.countdown). In auto mode Claude Code draws, as the last paragraph
+// of its approval frame's body, "⚠ Claude Code will automatically block this request in 1:53, to avoid holding up an
+// unattended session", and redraws it each second until 0:00, when it blocks the request and the question is gone.
+// The reader (matcher.ts `claudeCountdown`) finds it only there; a fingerprint keeps how many rows it takes
+// (`FingerprintWords.countdown`) and its body text leaves it out, so two readings whose notices differ in the time
+// alone are one question. Everything here is compared character for character, the sign too.
+
+/** The notice's words before its time, from its sign. */
+const countdownHead = "⚠ Claude Code will automatically block this request in ";
+/** The notice's words after its time. */
+const countdownTail = ", to avoid holding up an unattended session";
+/** The most rows the notice is read over (a frame about 16 cells wide); more is no notice. */
+export const countdownRowLimit = 8;
+/** Stand-ins for the sign, one cell and two: a terminal may draw `⚠` either way, so the notice's rows are joined at both. */
+const signStandIns = ["!", "＃"] as const;
+
+/** Whether `time` is one or two ASCII digits, a colon and two ASCII digits. */
+function isCountdownTime(time: string): boolean {
+  if (time.length !== 4 && time.length !== 5) return false;
+  for (let at = 0; at < time.length; at += 1) {
+    const code = time.charCodeAt(at);
+    if (at === time.length - 3 ? code !== 0x3a : code < 0x30 || code > 0x39) return false;
+  }
+  return true;
+}
+
+/** Whether `text` is the notice exactly, with any time. */
+export function isCountdownText(text: string): boolean {
+  const time = text.length - countdownHead.length - countdownTail.length;
+  return time >= 4 && text.startsWith(countdownHead) && text.endsWith(countdownTail) && isCountdownTime(text.slice(countdownHead.length, countdownHead.length + time));
+}
+
+/**
+ * Whether `section` (rows with no blank row among them, its first `next` cells in with the sign, the rest `next`
+ * cells in) is the notice. Ink may measure the sign one cell wide or two, and the reader's frame follows its rows
+ * (`frameAt`): at each width, every text a wrap could draw these rows from; a width where none could is not how they
+ * were drawn. The notice where exactly one text is left, over both widths, and it is the notice with a time.
+ */
+export function isCountdownSection(section: WrapSection, frameAt: (rows: readonly string[]) => WrapFrame): boolean {
+  const first = section.rows[0];
+  if (first === undefined || section.rows.length > countdownRowLimit || section.lines || section.rows.some(isBlankRow)) return false;
+  if (leadingBlanks(first) !== section.next || !first.startsWith(countdownHead.slice(0, 2), section.next)) return false;
+  // A row's end stands for one blank or nothing, or both: every text fits under this limit, so none is cut off.
+  const limit = 2 ** (section.rows.length - 1);
+  const texts = new Set<string>();
+  for (const sign of signStandIns) {
+    const rows = [first.slice(0, section.next) + sign + first.slice(section.next + 1), ...section.rows.slice(1)];
+    for (const text of sectionTexts({ ...section, rows }, frameAt(rows), limit)) {
+      if (!text.startsWith(sign)) return false;
+      texts.add(text.slice(sign.length));
+    }
+  }
+  const [text] = [...texts];
+  return texts.size === 1 && isCountdownText(`⚠${text!}`);
+}
+
+/** The notice's characters other than blanks, before and after its time. */
+const countdownLettersHead = countdownHead.replaceAll(" ", "");
+const countdownLettersTail = countdownTail.replaceAll(" ", "");
+
+/**
+ * Whether `rows` hold the notice's characters other than blanks, with a time, and nothing else: what the rows a
+ * fingerprint's `countdown` names must hold, however they wrap.
+ */
+export function countdownLetters(rows: readonly string[]): boolean {
+  const letters = rows.join("").replaceAll(" ", "");
+  const time = letters.length - countdownLettersHead.length - countdownLettersTail.length;
+  return (
+    time >= 4 &&
+    letters.startsWith(countdownLettersHead) &&
+    letters.endsWith(countdownLettersTail) &&
+    isCountdownTime(letters.slice(countdownLettersHead.length, countdownLettersHead.length + time))
+  );
+}
+
+/**
+ * The body's rows without the notice: `count` (a fingerprint's `countdown`) rows with more than blanks at its end, none
+ * but blank rows after them and no blank row among them, holding the notice (`countdownLetters`). Absent `count`: the
+ * rows as they are. Null where the rows do not hold it so, or `count` is more than the reader's row limit for the
+ * notice (a fingerprint no reader made).
+ */
+export function rowsWithoutCountdown(rows: readonly string[], count: number | undefined): readonly string[] | null {
+  if (count === undefined) return rows;
+  // More rows than the reader ever counts as the notice: refused before any row is joined.
+  if (!Number.isInteger(count) || count < 1 || count > countdownRowLimit) return null;
+  let end = rows.length;
+  while (end > 0 && isBlankRow(rows[end - 1]!)) end -= 1;
+  const start = end - count;
+  if (start < 0) return null;
+  const notice = rows.slice(start, end);
+  return notice.some(isBlankRow) || !countdownLetters(notice) ? null : rows.slice(0, start);
+}
+
 /** The widest of `rows` in cells, each without its end blanks. */
 export function widest(rows: readonly string[]): number {
   return rows.reduce((most, row) => Math.max(most, cells(trimEnd(row))), 0);

@@ -34,7 +34,7 @@ const grokID = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 /**
  * The table: Claude `cl --resume <id>` (with `{"claude": "cl"}`, the same as
  * the Resume chip), Codex `codex resume <id> --no-daemon`, Grok `grok --resume <id>` (only
- * where Herdr reports its session id).
+ * where Herdr reports its session id), and Antigravity CLI `agy --conversation <id>`.
  */
 export const restartKinds: Readonly<Record<string, RestartKind>> = {
   claude: { executable: "claude", resume: (start, id) => `${start} --resume ${id}`, sessionID: resumeSessionID },
@@ -45,6 +45,7 @@ export const restartKinds: Readonly<Record<string, RestartKind>> = {
     resume: (start, id) => `${start} --resume ${id}`,
     sessionID: (session) => (session !== null && session.kind === "id" && grokID.test(session.value) ? session.value : null),
   },
+  agy: { executable: "agy", resume: (start, id) => `${start} --conversation ${id}`, sessionID: resumeSessionID },
 };
 
 /** The start command for `kind`: the configured plain one, the executable when none is configured; null while not known or refused. */

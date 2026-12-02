@@ -52,6 +52,16 @@
 // answered in the Terminal: nothing is sent). Then the same reads: the frame
 // gone, it took; anything else is "unsettled" and nothing more is sent.
 //
+// Claude Code's "Background work is running" question on exit (kind
+// `claudeBackgroundWork`) the same way: read again with Claude's reader, the
+// fingerprint (the row under the title, the task rows, the choices with the
+// mark, as drawn) must match and the choice must still be offered with a key,
+// the gate must allow it, then the choice's key once: Return for the marked
+// choice, Esc for "Stay" when the mark is not on it, never a digit or an
+// arrow (any other choice is answered in the Terminal: nothing is sent). Then
+// the same reads: neither its title nor the row under it left, it took;
+// anything else is "unsettled" and nothing more is sent.
+//
 // Antigravity CLI's questions are read again with agy's reader. Its permission
 // questions (kind `agyAsk`) are answered as a menu is: the fingerprint must
 // match and the option must still be offered, then the digit once, no reads
@@ -93,6 +103,8 @@ import {
   agyTrust,
   claudeAsk,
   claudeAskTrace,
+  claudeBackgroundWork,
+  claudeBackgroundWorkTrace,
   claudeSwitchModel,
   claudeSwitchModelTrace,
   codexForm,
@@ -183,14 +195,15 @@ export const grokSettleMs = 300;
 /** The reads after Grok's digit (or Codex's form's), at most, for its frame to go. */
 export const grokSettleReads = 5;
 
-/** The prompts answered by their digit alone (Claude's model switch confirmation: Return or Esc) and then read until they go. */
-type Settling = "grok" | "codexForm" | "codexQuestion" | "codexPlan" | "claudeAsk" | "claudeSwitchModel";
+/**
+ * The prompts answered by their digit alone (Claude's model switch confirmation and its background work question:
+ * Return or Esc) and then read until they go.
+ */
+type Settling = "grok" | "codexForm" | "codexQuestion" | "codexPlan" | "claudeAsk" | "claudeSwitchModel" | "claudeBackgroundWork";
 
 /** `kind`, when its answer is one key and then reads; null for every other. */
 function settlingReader(kind: PromptKind): Settling | null {
-  return kind === "grok" || kind === "codexForm" || kind === "codexQuestion" || kind === "codexPlan" || kind === "claudeAsk" || kind === "claudeSwitchModel"
-    ? kind
-    : null;
+  return Object.hasOwn(settlers, kind) ? (kind as Settling) : null;
 }
 
 /** One settling prompt: the agent whose reader reads it, its whole frame and any part of it, and what else proves its answer took. */
@@ -209,6 +222,7 @@ const settlers: Readonly<Record<Settling, Settler>> = {
   codexPlan: { agent: "codex", frame: codexPlan, trace: codexPlanTrace },
   claudeAsk: { agent: "claude", frame: claudeAsk, trace: claudeAskTrace },
   claudeSwitchModel: { agent: "claude", frame: claudeSwitchModel, trace: claudeSwitchModelTrace },
+  claudeBackgroundWork: { agent: "claude", frame: claudeBackgroundWork, trace: claudeBackgroundWorkTrace },
 };
 
 /** The agent whose reader reads `kind`'s screens again (Codex's update question too, agy's questions); null: the general one. */
