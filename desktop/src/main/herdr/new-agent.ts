@@ -1,7 +1,7 @@
 // New agent (Sources/HerdrKit/WorkspaceActions.swift newAgent, newPane):
 // a new tab in the workspace at the folder (focus unchanged), then
 //
-// - an agent: `agent.list` (to pick a name no agent has), `tab.create`
+// - an agent: pick a free name from the current topology or `agent.list`, then `tab.create`
 //   labelled with that name, then `agent.start` (Herdr runs the kind's own
 //   executable), or, with a start command for the kind on the Mac
 //   (`~/.adari/agents.json`, the user's `{"claude": "cl"}`), the command
@@ -27,7 +27,7 @@
 // Starting (as Herdr 0.9.5 behaves on a clean home): the folder goes as a whole
 // path (folder-cwd.ts, `~` read as the machine's home); a new pane Herdr put
 // elsewhere is said so; a new shell still in its startup files
-// (`agent_pane_busy`) is asked again every 250 ms for 15 s, the same pane,
+// (`agent_pane_busy`) is retried after 50 ms, 100 ms, then every 200 ms for up to 15 s on the same pane,
 // never a second one; an agent at its own screen (`agent_not_ready`, signing
 // in) keeps its pane and is shown; a shell that says it cannot find the program
 // is named ("… is not installed on …"), read for at most 3 s after Herdr's
@@ -240,17 +240,50 @@ export function errorWords(error: unknown): string {
 
 /** How long a new shell has to reach its prompt (`agent_pane_busy` answered meanwhile), and how often it is asked again. */
 export const paneBusyTimeoutMs = 15_000;
-export const paneBusyRetryMs = 250;
+export const paneBusyRetryMs = 200;
+/** Progressive `agent_pane_busy` retry backoff: 50 -> 100 -> 200 ms. */
+export const paneBusyRetryStepsMs: readonly number[] = [50, 100, paneBusyRetryMs];
 /** How long the new pane's text is read after Herdr's start for a missing program, how often, and how much. */
 export const missingLookMs = 3_000;
 export const missingPollMs = 500;
 export const missingReadLines = 20;
 
 /**
- * The machine New agent starts on: its name (for the lines), its home (for a `~` folder, folder-cwd.ts) and, from the
- * main process's door, its link (machine-link.ts; absent: nothing to check against).
+ * The machine New agent starts on: its name (for the lines), its home (for a `~` folder, folder-cwd.ts), its link
+ * (machine-link.ts; absent: nothing to check against), and optionally the agents already known from topology (when
+ * provided, skips a redundant `agent.list` round-trip before choosing the new agent's name).
  */
-export type NewAgentMachine = FolderMachine & { readonly link?: MachineLink };
+export type NewAgentMachine = FolderMachine & {
+  readonly link?: MachineLink;
+  readonly knownAgents?: readonly AgentInfo[];
+};
+
+/** Per-connection cache for resolved `~` home directory (evicted on failure so transient errors retry). */
+const cachedHomeByHerdr = new WeakMap<object, Promise<string>>();
+
+function machineWithCachedHome(herdr: NewAgentHerdr, machine: NewAgentMachine): NewAgentMachine {
+  const readHome = machine.home;
+  if (readHome === undefined) return machine;
+  return {
+    ...machine,
+    home: () => {
+      const existing = cachedHomeByHerdr.get(herdr);
+      if (existing !== undefined) return existing;
+      const pending = readHome().then(
+        (value) => {
+          if (typeof value !== "string" || !value.startsWith("/")) cachedHomeByHerdr.delete(herdr);
+          return value;
+        },
+        (error) => {
+          cachedHomeByHerdr.delete(herdr);
+          throw error;
+        },
+      );
+      cachedHomeByHerdr.set(herdr, pending);
+      return pending;
+    },
+  };
+}
 
 const unnamedMachine: NewAgentMachine = { name: "the machine" };
 
@@ -365,7 +398,8 @@ export async function newAgent(
   const pending = (step: NewAgentPendingStep): void => quietly(() => steps.pending?.(step));
   // A whole path on the machine, before anything is read or made (a refusal sends nothing). It is
   // read before the creation's check, so nothing is awaited between that check and the creation.
-  const cwd = await resolveFolderCwd(request.folder, machine);
+  // Resolved `~` is cached per connection (`herdr`) so repeated starts skip the extra home lookup.
+  const cwd = await resolveFolderCwd(request.folder, machineWithCachedHome(herdr, machine));
   const where = request.where ?? { type: "tab" };
   const placeWord = where.type === "tab" ? "tab" : "pane";
   // Every request checked against the machine link right before it goes, nothing awaited
@@ -455,14 +489,18 @@ export async function newAgent(
   const notTyped = plan.type === "herdr" ? plan.notTyped : null;
   const startArgs = [...(herdrStartArgs(kind) ?? []), ...flagWords(flags)];
   if (command === null && !startArgs.every(isPlainWord)) throw new Error(newAgentTexts.flagsNotPlain(title));
-  let listed: AgentInfo[];
-  pending("list");
-  try {
-    listed = await timed_("list", () => bound(() => herdr.agentList()));
-  } catch (error) {
-    pending(null);
-    if (error instanceof MachineChanged) throw new Error(newAgentTexts.nothingMade(error.message));
-    throw error;
+  let listed: readonly AgentInfo[];
+  if (machine.knownAgents !== undefined) {
+    listed = machine.knownAgents;
+  } else {
+    pending("list");
+    try {
+      listed = await timed_("list", () => bound(() => herdr.agentList()));
+    } catch (error) {
+      pending(null);
+      if (error instanceof MachineChanged) throw new Error(newAgentTexts.nothingMade(error.message));
+      throw error;
+    }
   }
   const taken = new Set(listed.map((agent) => agent.name?.toLowerCase()).filter((name): name is string => name !== undefined));
   const name = agentName(kind, taken);
@@ -488,7 +526,7 @@ export async function newAgent(
     }
   } else {
     // A new shell still running its startup files answers agent_pane_busy; the same start to the same pane
-    // again every 250 ms, for 15 s from the first try. Only that code is tried again. One deadline, checked
+    // again on the retry schedule for 15 s from the first try. Only that code is tried again. One deadline, checked
     // after each answer and after each wake, so no start goes after it.
     const busyEnd = clock.now() + paneBusyTimeoutMs;
     const gaveUp = (): Promise<AgentStartFailed> => failedStart(close, paneId, newAgentTexts.busy(machine.name, title), placeWord);
@@ -496,6 +534,7 @@ export async function newAgent(
     const args = startArgs.length === 0 ? undefined : startArgs;
     const startFrom = clock.now();
     const startDone = (): void => quietly(() => steps.timer?.add("start", clock.now() - startFrom));
+    let busyAttempt = 0;
     for (;;) {
       try {
         await bound(() => (args === undefined ? herdr.startAgent(name, kind, paneId) : herdr.startAgent(name, kind, paneId, args)));
@@ -509,7 +548,9 @@ export async function newAgent(
             startDone();
             throw await gaveUp();
           }
-          await clock.sleep(Math.min(paneBusyRetryMs, busyEnd - clock.now()));
+          const delay = paneBusyRetryStepsMs[Math.min(busyAttempt, paneBusyRetryStepsMs.length - 1)]!;
+          busyAttempt += 1;
+          await clock.sleep(Math.min(delay, busyEnd - clock.now()));
           // A late wake sends no other start.
           if (clock.now() > busyEnd) {
             startDone();

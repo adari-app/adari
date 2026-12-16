@@ -1,11 +1,11 @@
-/* The window in mac-v1's look (design/mac-v1/mac.css, `.d-mac` metrics in real
-   pixels): sidebar left, the selected pane right. Dark only. */
+@import "./sidebar.css";
 
-.app { position: absolute; inset: 0; display: flex; }
+div.app { --mh: 44px; position: absolute; inset: 0; display: flex; }
 
 /* sidebar */
-.sb { width: var(--sb-w); flex: none; background: var(--bg-side); border-right: 1px solid var(--line); display: flex; flex-direction: column; position: relative; }
-/* T3 Code's rail (SidebarRail): a strip over the sidebar's right border with the resize cursor, its
+/* True black, parted from the main area by one crisp 8% hairline. */
+.sb { width: var(--sb-w); flex: none; background: var(--bg-side); border-right: 1px solid var(--line-edge); display: flex; flex-direction: column; position: relative; contain: layout style; }
+/* The resize rail: a strip over the sidebar's right border with the resize cursor, its
    line on hover; drag it to widen or narrow the sidebar, double-click it for the default width (sidebar-width.ts). */
 .sb-rail { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; z-index: 10; cursor: col-resize; -webkit-app-region: no-drag; touch-action: none; }
 .sb-rail::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background 120ms ease-out; }
@@ -20,32 +20,32 @@
 .ib.on { background: var(--sel); color: var(--ink); }
 .ib.off { color: var(--ink-4); opacity: 0.55; cursor: default; }
 .ib.off:hover { background: transparent; color: var(--ink-4); }
-.app-toast { position: fixed; z-index: 40; left: 50%; bottom: 22px; transform: translateX(-50%); max-width: 520px; padding: 8px 14px; border-radius: 9px; background: color-mix(in srgb, var(--bg-raise-2) 98%, transparent); border: 1px solid var(--line-2); box-shadow: 0 14px 40px rgba(0,0,0,0.55); color: var(--ink); font-size: 13px; line-height: 18px; }
-.sb-top { padding: 0 10px 4px; }
-.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 28px; padding: 2px; border-radius: 8px; background: rgba(255,255,255,0.045); margin: 2px 2px 4px; }
+.app-toast { position: fixed; z-index: 40; left: 50%; bottom: 22px; transform: translateX(-50%); max-width: 520px; padding: 8px 14px; border-radius: 9px; background: var(--bg-raise-2); border: 1px solid var(--line-2); box-shadow: 0 14px 40px rgba(0,0,0,0.55); color: var(--ink); font-size: 13px; line-height: 18px; }
+.sb-top { padding: 4px 8px; }
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 28px; padding: 2px; border-radius: 8px; background: var(--s1); box-shadow: inset 0 0 0 1px var(--l1); margin: 2px 2px 4px; }
 .seg > button { display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 6px; font-size: 12.5px; font-weight: 500; color: var(--ink-3); }
-.seg > button.on { background: var(--bg-raise-2); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.4), inset 0 0 0 0.5px rgba(255,255,255,0.08); }
+.seg > button.on { background: var(--s4); color: var(--ink-1); box-shadow: inset 0 0 0 1px var(--l2); }
 .nyc { display: inline-flex; align-items: center; gap: 4px; color: var(--ny-text); font-size: 11.5px; font-weight: 600; }
 .nyc i { width: 6px; height: 6px; border-radius: 50%; background: var(--ny); }
 .search { margin: 6px 2px 2px; height: 28px; border-radius: 7px; background: var(--bg-sunk); border: 1px solid var(--line-2); display: flex; align-items: center; gap: 7px; padding: 0 8px; color: var(--ink-3); }
 .search input { flex: 1; min-width: 0; background: none; border: 0; outline: none; font-size: 12.5px; color: var(--ink); user-select: text; }
 
-.sb-list { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 2px 10px 24px; scrollbar-width: none; }
+.sb-list { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 2px 8px 16px; scrollbar-width: none; contain: layout style paint; }
 .sb-list::-webkit-scrollbar { display: none; }
 
 .host { margin-top: 12px; }
-.host-h { width: 100%; height: 32px; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-radius: 7px; color: var(--ink); text-align: left; }
+.host-h { width: 100%; height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-radius: 7px; color: var(--ink); text-align: left; }
 button.host-h:hover { background: rgba(255,255,255,0.035); }
 .host-h .pc { font-size: var(--fs-c); color: var(--ink-4); white-space: nowrap; flex: none; }
 .host-h .chev { color: var(--ink-4); display: flex; width: 12px; justify-content: center; flex: none; }
 .host-h .mi { color: var(--ink-3); display: flex; flex: none; }
 /* The machine's name first: whole while the header has room for it alone, cut only then. */
-.host-h .hn { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+.host-h .hn { font-size: 12px; color: var(--ink-3); font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
 /* Its badges in a box after it that takes only what the name leaves. The box lays them out from the right and wraps
    onto a second line it does not show: when it is too narrow for all, the platform (last) goes whole; then the
    status is cut (its ellipsis). The platform sits after the name, the status, dot and count at the right. */
-.host-h .hb { flex: 1 1 0; min-width: 0; height: 32px; display: flex; flex-flow: row-reverse wrap; align-items: center; column-gap: 7px; overflow: hidden; }
-.host-h .hb > * { height: 32px; display: flex; align-items: center; }
+.host-h .hb { flex: 1 1 0; min-width: 0; height: 28px; display: flex; flex-flow: row-reverse wrap; align-items: center; column-gap: 7px; overflow: hidden; }
+.host-h .hb > * { height: 28px; display: flex; align-items: center; }
 .host-h .hg { gap: 7px; min-width: 0; overflow: hidden; }
 .host-h .pf { font-size: var(--fs-c); color: var(--ink-4); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-right: auto; }
 .host-h .hs { font-size: var(--fs-c); color: var(--ink-4); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -60,7 +60,7 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .host-note .nt { color: var(--ink-3); }
 .host-note .hint { color: var(--ink-4); }
 
-/* A project heads its agents (T3 Code's project folders): medium weight at 90% ink, 8 px between projects, its rows a step in. */
+/* A project heads its agents: medium weight at 90% ink, 8 px between projects, its rows a step in. */
 .ws { margin-top: 2px; }
 .ws + .ws { margin-top: 8px; }
 /* A workspace header dragged (workspace-drag.ts): it dims, and a line shows where it lands, in the gap above
@@ -78,26 +78,26 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 /* The "App" tag of a herdr-core space (ink-3, a size under the row's). */
 .ws-h .app { color: var(--ink-3); font-size: var(--fs-s); font-weight: 500; flex: none; }
 .ws-h .app .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.ws-h .c { color: var(--ink-4); font-size: var(--fs-s); font-weight: 400; font-variant-numeric: tabular-nums; }
+.ws-h .c { color: var(--ink-4); font-family: var(--mono); font-size: var(--fs-c); font-weight: 400; font-variant-numeric: tabular-nums; }
 .ws-h .ny { width: 7px; height: 7px; border-radius: 50%; background: var(--approval); flex: none; }
 /* A folded project's count of agents that need you, beside its approval dot. */
-.ws-h .nyn { color: var(--approval-text); font-size: var(--fs-s); font-weight: 500; font-variant-numeric: tabular-nums; margin-left: -3px; }
+.ws-h .nyn { color: var(--approval-text); font-family: var(--mono); font-size: var(--fs-c); font-weight: 500; font-variant-numeric: tabular-nums; margin-left: -3px; }
 .ws-h.dim .n { color: var(--ink-3); }
 
 .grp-h { width: 100%; height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 8px; margin-top: 10px; font-size: var(--fs-s); font-weight: 500; color: var(--ink-3); text-align: left; }
-.grp-h .c { color: var(--ink-4); font-weight: 400; }
+.grp-h .c { color: var(--ink-4); font-family: var(--mono); font-size: var(--fs-c); font-weight: 400; font-variant-numeric: tabular-nums; }
 .grp-h.ny { color: var(--ny-text); }
 .grp-h .sp { flex: 1; }
 .grp-h .chev { color: var(--ink-4); display: flex; }
 
-.row { width: 100%; height: var(--row); display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 8px; font-size: var(--fs-row); white-space: nowrap; position: relative; text-align: left; }
+.row { width: 100%; height: var(--row); display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 8px; font-size: var(--fs-row); white-space: nowrap; position: relative; text-align: left; contain: layout style; }
 .row:hover { background: rgba(255,255,255,0.035); }
 .row .st { width: 15px; flex: none; display: flex; justify-content: center; align-items: center; }
 /* The name first, with no cap of its own: it keeps the row but for the second text's 4ch (a word
    start and an ellipsis; the activity in the tree, where it lives in Needs you and Priority) and gives way only
    when the row runs out. The row's tooltip holds its whole text. */
-.row .nm { color: var(--ink); font-weight: 400; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* T3 Code's recede rule: rows that do not need you stay at normal weight; one that needs you is medium. */
+.row .nm { color: var(--ink); font-weight: 500; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The recede rule: a name is medium in full ink; an idle row recedes by weight (400), never by a dimmer gray. */
 .row.ny .nm { font-weight: 500; }
 .ws .row { padding-left: 18px; }
 /* Rows that show where they live (Needs you, Priority): the name as in the tree, the place takes what is left. */
@@ -110,22 +110,23 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .row.sel .kd, .row:hover .kd { color: var(--ink-3); }
 .row .ws2 { color: var(--ink-3); font-size: var(--fs-s); flex: 1 1 0; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; }
 .row .act { flex: 1 1 0; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); font-size: var(--fs-s); }
-.row .tm { color: var(--ink-4); font-size: var(--fs-c); flex: none; font-variant-numeric: tabular-nums; margin-left: auto; }
-/* T3 Code's status pill on a row that needs you (its dot and its words, no fill): Pending Approval in
-   the approval colour, Awaiting Input in the input colour. It keeps its size; the title gives way (.row.ny .act), the name keeps its own. */
-.row .pill { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 500; line-height: 1; letter-spacing: 0.01em; }
-.row .pill i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
-.row .pill.approval { color: var(--approval-text); }
-.row .pill.approval i { background: var(--approval); }
-.row .pill.input { color: var(--input-text); }
-.row .pill.input i { background: var(--input); }
-/* Beside the pill the title (in the Needs you group, the place) takes what is left; at the default 288px a long name
-   and Pending Approval can leave it a few pixels, so its text goes then rather than show a letter (the app's rule). */
+/* Times and counts in Plex Mono with tabular digits, so they line up down the list. */
+.row .tm { color: var(--ink-4); font-family: var(--mono); font-size: var(--fs-c); flex: none; font-variant-numeric: tabular-nums; margin-left: auto; }
+.row .pill { flex: none; font-size: 11.5px; font-weight: 600; line-height: 16px; color: var(--ny); }
+/* Beside the pill the title (in the Needs you group, the place) takes what is left; at the default 272px a long name
+   and Approve can leave it a few pixels, so its text goes then rather than show a letter (the app's rule). */
 .row.ny .act, .row.ny .ws2 { flex: 1 1 0; min-width: 0; container-type: inline-size; }
 .row.ny .fit { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container (max-width: 4ch) { .row.ny .fit { display: none; } }
+/* Adari's status rail: a crisp 2 px bar at the row's left edge, in the approval colour on a row that needs you and
+   the working colour on one at work. A row that needs you also carries the Halo: a faint yellow glow from its left. */
+.row.ny::before, .row.work::before { content: ""; position: absolute; left: 3px; top: 7px; bottom: 7px; width: 2px; border-radius: 1px; pointer-events: none; }
+.row.ny::before { background: var(--approval); }
+.row.work::before { background: var(--working); }
+.row.ny, .row.ny:hover { background-image: linear-gradient(90deg, var(--ny-glow), transparent 72%); }
+.row.ny:hover { background-color: rgba(255,255,255,0.035); }
 /* The selected row is a card. */
-.row.sel, .row.sel:hover { background: var(--sel-card); border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06), 0 1px 2px rgba(0,0,0,0.35); }
+.row.sel, .row.sel:hover { background-color: var(--s3); border-radius: 7px; box-shadow: inset 0 0 0 1px var(--l1); }
 /* A row's or a workspace header's inline rename (a dark well, a light ring). */
 .rn { position: relative; width: 100%; height: var(--row); display: flex; align-items: center; gap: 6px; padding: 0 8px; margin: 0; border-radius: 6px; background: #0a0a0b; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.36), 0 0 0 3px rgba(255,255,255,0.06); }
 .rn.rn-ws { height: var(--hdr); }
@@ -133,10 +134,10 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .rn.rn-ws .rn-in { color: var(--ink-head); font-weight: 500; }
 .rn .rn-in::selection { background: rgba(120,160,255,0.38); }
 .rn .rn-k { color: var(--ink-4); font-size: var(--fs-c); flex: none; }
-.rn .rn-tip { position: absolute; left: 4px; right: 4px; top: calc(100% + 6px); z-index: 30; white-space: normal; line-height: 1.35; pointer-events: none; padding: 5px 9px; border-radius: 7px; background: color-mix(in srgb, var(--bg-raise-3) 97%, transparent); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12); color: var(--ink-2); font-size: var(--fs-s); }
+.rn .rn-tip { position: absolute; left: 4px; right: 4px; top: calc(100% + 6px); z-index: 30; white-space: normal; line-height: 1.35; pointer-events: none; padding: 5px 9px; border-radius: 7px; background: var(--bg-raise-3); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12); color: var(--ink-2); font-size: var(--fs-s); }
 .row.sel .act { color: var(--ink-2); }
-.row.idle .nm { color: var(--ink-2); }
-.row.idle .act { color: var(--ink-4); }
+.row.idle .nm { color: var(--ink); font-weight: 400; }
+.row.idle .act { color: var(--ink-3); }
 .row.ny .act { color: var(--ink-2); min-width: 0; }
 .row.more { color: var(--ink-3); font-size: var(--fs-s); padding-left: 41px; }
 
@@ -145,19 +146,17 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .g.ny { width: 8px; height: 8px; background: var(--ny); box-shadow: 0 0 0 3px var(--ny-soft); }
 /* In the sidebar's rows the needs-you dot is the approval colour. */
 .row .g.ny { background: var(--approval); box-shadow: 0 0 0 3px var(--approval-soft); }
-.g.work { width: 11px; height: 11px; border: 1.6px solid rgba(255,255,255,0.13); border-top-color: var(--working); border-right-color: var(--working); animation: spin 1s linear infinite; }
+.g.work { width: 11px; height: 11px; border: 1.5px solid color-mix(in srgb, var(--working) 32%, transparent); border-top-color: var(--ink-1); animation: spin 1.1s linear infinite; will-change: transform; }
 .g.done { width: 7px; height: 7px; background: var(--done); }
-.g.idle { width: 8px; height: 8px; border: 1.4px solid var(--ink-4); }
+.g.idle { width: 7px; height: 7px; border: 1.4px solid var(--ink-4); }
 .g.unknown { width: 8px; height: 8px; border: 1.4px dashed var(--ink-4); }
 .g.shell { width: 9px; height: 9px; border-radius: 2px; border: 1.4px solid var(--ink-4); }
-@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .capturing .g.work { animation: none; transform: rotate(-20deg); }
 
-.sb-foot { height: 44px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 9px; padding: 0 18px; color: var(--ink-3); font-size: var(--fs-s); flex: none; }
-.sb-foot .sp { flex: 1; }
-.sb-foot .ag { color: var(--ink-4); }
-.sb-foot .demo { font-size: var(--fs-c); color: var(--ink-4); border: 1px solid var(--line-2); border-radius: 5px; padding: 1px 6px; }
-/* The update pill (components/UpdatePill.tsx; T3's SidebarUpdatePill at its footer's right end): Download, a progress ring, Restart, in the agent count's place while it shows. */
+.sb-foot { height: 44px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 4px; padding: 0 10px; color: var(--ink-3); font-size: var(--fs-s); flex: none; }
+.sb-extras .demo { font-size: var(--fs-c); color: var(--ink-4); border: 1px solid var(--line-2); border-radius: 5px; padding: 1px 6px; }
+/* Download, progress and restart appear just above the footer. */
 .upd-pill { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 24px; padding: 0 9px 0 7px; border-radius: 12px; background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--accent-text); font-size: var(--fs-s); font-weight: 600; white-space: nowrap; }
 .upd-pill:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 28%, transparent); color: var(--ink); }
 .upd-pill:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
@@ -173,8 +172,48 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .mh { height: var(--mh); flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px 0 16px; -webkit-app-region: drag; }
 .platform-win32 .mh, .platform-linux .mh { padding-right: 150px; }
 .mh button { -webkit-app-region: no-drag; }
-/* The quiet header, T3 Code's breadcrumb (chat/ChatHeader.tsx): project / title in 14 px medium, the project muted, no line under it (the chat fades out under it instead: .chat-area::before). */
-.mh .crumb { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; font-size: 14px; }
+/* Equal side columns keep the pane switch centered as the crumb and actions change. */
+.pane > .mh {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  padding-inline: 12px;
+  border-bottom: 1px solid var(--l1);
+  container: pane-header / inline-size;
+}
+.pane > .mh:not(:has(.agent-seg)) { grid-template-columns: minmax(0, 1fr) auto; }
+.pane-title, .pane-actions { display: flex; align-items: center; min-width: 0; gap: 6px; }
+.pane-actions { grid-column: -2; grid-row: 1; justify-content: flex-end; gap: 2px; }
+.pane-status { width: 14px; flex: none; display: flex; justify-content: center; }
+.pane .mh .seg.agent-seg { grid-column: 2; grid-row: 1; height: 26px; gap: 2px; }
+.pane .mh .seg.agent-seg > button { min-width: 0; padding: 0 10px; font-size: 12px; }
+.pane .mh .seg.agent-seg .seg-t { max-width: 112px; }
+.change-counts { display: flex; gap: 5px; color: var(--add); font: 11px var(--mono); }
+.change-counts span + span { color: var(--del); }
+.pane-title .agent-upd { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; gap: 4px; }
+.pane-title .agent-upd.compact .btn { height: 22px; padding: 0 8px; font-size: 11.5px; flex: none; }
+.pane-title .agent-upd-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container pane-header (max-width: 900px) {
+  .mh .pane-title .upd { padding: 0 5px; }
+  .mh .pane-title .upd .upd-t { display: none; }
+  .mh .pane-title .agent-upd-note { display: none; }
+}
+@container pane-header (max-width: 780px) {
+  .pane .mh .seg.agent-seg > button { padding: 0 6px; gap: 4px; }
+  .pane .mh .seg.agent-seg .seg-t { max-width: 78px; }
+  .pane-title .cache-warm, .pane-title .proj, .pane-title .sl { display: none; }
+  .pane-actions .ib { width: 24px; }
+}
+@container pane-header (max-width: 650px) {
+  .pane .agent-seg .change-counts, .pane .agent-seg .early-b { display: none; }
+  .pane .agent-seg > button:not(:nth-child(2)) svg { display: none; }
+  .pane-title:has(.upd-w) .crumb { display: none; }
+  .mh .pane-title .agent-upd.compact .btn { padding: 0 6px; }
+}
+@container pane-header (max-width: 520px) {
+  .mh .pane-title .agent-upd { display: none; }
+}
+:is(.platform-win32, .platform-linux) .pane > .mh { padding-right: 150px; }
+.mh .crumb { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; font-size: 14px; overflow: hidden; }
 .mh .proj { color: var(--ink-3); font-weight: 500; flex: 0 1 auto; min-width: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .mh .sl { color: var(--ink-4); flex: none; }
 .mh .nm { color: var(--ink); font-weight: 500; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -199,12 +238,12 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .term-copied { position: absolute; top: 10px; right: 12px; z-index: 6; font-size: 12px; color: var(--ink-2); background: var(--bg-raise); border: 1px solid var(--line-2); border-radius: 8px; padding: 4px 10px; pointer-events: none; box-shadow: 0 8px 26px rgba(0,0,0,0.45); }
 .term-note .btn.sm { height: 24px; padding: 0 10px; font-size: 12px; flex: none; }
 
-/* The message box, T3 Code's composer (chat/ChatComposer.tsx, ComposerSurface.tsx):
+/* The message box, the composer (chat/ChatComposer.tsx, ComposerSurface.tsx):
    a frosted card, radius 16, in the chat's lane, floating over the bottom of
    the column (the chat scrolls under it), the controls in one row under the
    text. Over the terminal (⇧⌘T) the same card sits on a fade. */
 .chat-area { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
-/* The chat fades out under the header over 24 px (T3 Code's timeline fade), in place of a line. */
+/* The chat fades out under the header over 24 px, in place of a line. */
 .chat-area::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 24px; z-index: 3; background: linear-gradient(var(--bg-main), rgba(0,0,0,0)); pointer-events: none; }
 .cmp-wrap { flex: none; display: flex; flex-direction: column; align-items: center; padding: 10px 24px 16px; }
 .cmp-wrap.float { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 0 24px 16px; pointer-events: none; }
@@ -219,17 +258,21 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
    no backdrop-filter: the blur's render pass was redrawn on every frame the spinners damaged the window (the flicker). */
 .cmp { position: relative; width: min(var(--col), 100%); background: #151618; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 16px; padding: 14px 10px 8px 16px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.03); }
 .cmp textarea { display: block; width: 100%; resize: none; background: none; border: 0; outline: none; padding: 0 6px 0 0; font-size: var(--fs-chat); line-height: var(--lh-chat); color: var(--ink); height: var(--lh-chat); min-height: var(--lh-chat); overflow-y: hidden; user-select: text; }
+.chat-area .cmp { background: var(--s2); border-color: var(--l2); border-radius: 14px; box-shadow: none; }
+.cmp-wrap .cmp:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.cmp .att.img:not(:hover):not(:focus-within) .x { opacity: 0; }
 .cmp textarea::placeholder { color: var(--ink-4); }
 /* The menu of the agent's commands and skills, above the box. */
-.slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 6; max-height: 288px; overflow-y: auto; padding: 4px; border-radius: 12px; background: color-mix(in srgb, var(--bg-raise-2) 98%, transparent); border: 1px solid var(--line-2); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45); }
+.slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 6; max-height: 288px; overflow-y: auto; padding: 4px; border-radius: 12px; background: var(--bg-raise-2); border: 1px solid var(--line-2); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45); }
 .slash-menu .sm-row { display: flex; align-items: baseline; gap: 12px; padding: 5px 10px; border-radius: 7px; cursor: default; min-width: 0; }
+.file-mentions .sm-n, .file-mentions .sm-d { font-family: var(--mono); }
 .slash-menu .sm-row.on { background: var(--sel); }
 .slash-menu .sm-n { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; }
 .slash-menu .sm-d { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: 12.5px; }
 /* Attachments in the box: an image as its thumbnail, a file as its name; x removes. */
 .atts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 9px; }
 .att { position: relative; display: flex; align-items: center; border: 1px solid var(--line-2); border-radius: 10px; background: var(--bg-sunk); color: var(--ink-2); }
-.att.img { width: 64px; height: 64px; overflow: hidden; justify-content: center; }
+.att.img { width: 52px; height: 52px; border-radius: 8px; overflow: hidden; justify-content: center; }
 .att.img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .att.img .ph { color: var(--ink-4); }
 .att.file { height: 32px; padding: 0 28px 0 10px; font-size: 12.5px; max-width: 240px; }
@@ -259,6 +302,29 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .cmp-bar .chip svg { flex: none; }
 .cmp-bar .chip.agent { color: var(--ink-2); flex: none; }
 .cmp-bar .chip + .chip::before { content: ""; position: absolute; left: -1px; top: 7px; bottom: 7px; width: 1px; background: var(--line-2); }
+.chat-area .cmp-bar > .cmp-ib { order: -1; }
+.chat-area .cmp-bar > .chip:not(.agent, .pick) { display: none; }
+.cmp-queue { position: relative; flex: none; }
+.cmp-queue summary {
+  list-style: none; font-size: 12px; color: var(--ink-2); white-space: nowrap;
+  padding: 4px 8px; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--l2);
+}
+.cmp-queue summary::-webkit-details-marker { display: none; }
+.cmp-queue[open] summary, .cmp-queue summary:hover { background: var(--s4); }
+.cmp-queue .queue-list {
+  position: absolute; z-index: 4; right: 0; bottom: calc(100% + 8px);
+  width: min(320px, 65cqw); max-height: min(280px, 40vh); overflow: auto;
+  padding: 12px; background: var(--s2); border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--l2), 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+.queue-list ol { padding-left: 20px; }
+.queue-list li { padding-block: 6px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.queue-list li::marker { font: 11px var(--mono); color: var(--ink-4); }
+@container cmp-bar (max-width: 400px) {
+  .cmp-bar .chip.agent .ct { display: none; }
+  .cmp-bar .chip.agent { padding-inline: 2px; }
+  .cmp-queue summary { padding-inline: 4px; font-size: 11px; }
+}
 /* The Model and Effort chips, each a button opening its menu above it. */
 .cmp-bar .chip.pick { padding: 0 2px; flex: none; }
 .cmp-bar .chip.pick .pick-b { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px; border-radius: 6px; color: var(--ink-3); font-size: 12.5px; }
@@ -281,7 +347,7 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .cmp-bar .chip.pick.model { flex: 0 1000 auto; min-width: 54px; }
 .cmp-bar .chip.pick.effort { flex: 0 1 auto; min-width: 42px; }
 .cmp-bar .chip.agent { flex: 0 0.05 auto; }
-/* The Permissions chip (T3 Code's: the mode's icon and word); at a narrow row only its icon (its word stays in its label and menu), before Model and Effort lose theirs (they never do). */
+/* The Permissions chip (the mode's icon and word); at a narrow row only its icon (its word stays in its label and menu), before Model and Effort lose theirs (they never do). */
 .cmp-bar .chip.pick .mi, .cmp-bar .chip.pick .cv { display: inline-flex; align-items: center; }
 @container cmp-bar (max-width: 620px) {
   .cmp-bar .chip.pick.mode .cv, .cmp-bar .chip.pick.mode .nx, .cmp-bar .chip.pick.mode .ct { display: none; }
@@ -296,10 +362,10 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .ctx.chip-menu { position: absolute; left: 0; bottom: calc(100% + 6px); top: auto; min-width: 150px; z-index: 40; }
 .chip-menu .ctx-i { gap: 6px; padding-left: 6px; }
 .chip-menu .tk { width: 14px; display: inline-flex; justify-content: center; flex: none; }
-/* A Cursor pane's Effort menu has three groups (T3 Code's traits menu): Effort, Context, Fast. */
+/* A Cursor pane's Effort menu has three groups: Effort, Context, Fast. */
 .chip-menu .chip-g { padding: 6px 8px 3px; font-size: 11px; font-weight: 600; color: var(--ink-4); }
 .chip-menu .chip-g:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--line-2, rgba(127, 127, 127, 0.2)); padding-top: 7px; }
-/* The model picker (T3 Code's ModelPickerContent: search, rows, stars, headers), one for the Model chip and New agent. */
+/* The model picker (search, rows, stars, headers), one for the Model chip and New agent. */
 .ctx.model-picker { position: absolute; left: 0; z-index: 45; width: 340px; min-width: 340px; max-width: 340px; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
 .ctx.model-picker.above { bottom: calc(100% + 6px); top: auto; }
 .ctx.model-picker.below { top: calc(100% + 4px); bottom: auto; }
@@ -348,20 +414,32 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .cmp-ib { width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: none; color: var(--ink-3); }
 .cmp-ib:hover { background: var(--sel); color: var(--ink-2); }
 .cmp-ib[aria-disabled="true"], .cmp-ib[aria-disabled="true"]:hover { background: transparent; color: var(--ink-4); }
-.send { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none; margin-left: 4px; }
+.send { width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none; margin-left: 4px; }
 .send.on { background: var(--accent); color: var(--accent-ink); }
 .send.off { background: rgba(255, 255, 255, 0.08); color: var(--ink-4); }
 /* Stop in Send's place, quieter than Send: an outlined ring, a stop square; busy, a turning ring. */
-.send.stop { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line-2); color: var(--ink); }
+.send.stop { background: var(--s4); box-shadow: inset 0 0 0 1.5px var(--line-2); color: var(--ink); }
 .send.stop:hover { background: var(--sel); }
 .send.stop.busy { cursor: default; }
 .send.stop.busy:hover { background: transparent; }
 .send .stop-sq { width: 9px; height: 9px; border-radius: 1.5px; background: currentColor; }
-.send .stop-spin { width: 11px; height: 11px; border-radius: 50%; border: 1.6px solid rgba(255, 255, 255, 0.13); border-top-color: var(--working); border-right-color: var(--working); animation: spin 1s linear infinite; }
+.send .stop-spin { width: 11px; height: 11px; border-radius: 50%; border: 1.6px solid rgba(255, 255, 255, 0.13); border-top-color: var(--working); border-right-color: var(--working); animation: spin 1s linear infinite; will-change: transform; }
 .cmp-wrap.compact .send .stop-sq { width: 7px; height: 7px; }
-
-.chat-ph { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--ink-3); font-size: 13px; }
-.chat-ph h2 { font-size: 17px; font-weight: 500; color: var(--ink-2); }
+/* Keep Stop/Send and the context ring inside narrow split tiles even with queued messages. */
+@container cmp-bar (max-width: 380px) {
+  .cmp-bar .sp { min-width: 0; }
+  .cmp-bar > .chip:not(.pick) { display: none; }
+  .cmp-bar .chip.agent + .chip::before { display: none; }
+  .cmp-bar .chip.pick.model, .cmp-bar .chip.pick.effort { min-width: 0; padding: 0 1px; }
+  .cmp-bar .chip.pick .pick-b { padding: 0 4px; gap: 3px; }
+  .cmp-bar .chip.pick .nx { display: none; }
+  .cmp-bar .cmp-queue { flex: 0 1 auto; min-width: 0; }
+  .cmp-bar .cmp-queue summary { padding: 2px 6px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+  .cmp-bar .cmp-queue summary .q-l { display: none; }
+  .cmp-bar .cmp-queue summary::after { content: "q"; }
+  .cmp-bar .cmp-ib { width: 24px; height: 24px; }
+  .cmp-bar .send { width: 24px; height: 24px; margin-left: 2px; }
+}
 
 /* empty state */
 .empty { flex: 1; position: relative; }
@@ -424,7 +502,7 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .na-kind.on .ic { color: var(--ink); }
 .na-kind .t { font-size: 13px; font-weight: 500; }
 .na-kind .d { font-size: 11.5px; color: var(--ink-4); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The Early badge (T3 Code's "Early Access" badge as the model): small and quiet, beside an early kind's name. */
+/* The Early badge: small and quiet, beside an early kind's name. */
 .early-b { display: inline-flex; align-items: center; height: 15px; padding: 0 5px; margin-left: 6px; border-radius: 4px; border: 1px solid var(--line-2); font-size: 10px; font-weight: 500; line-height: 1; letter-spacing: 0.02em; color: var(--ink-4); vertical-align: 1px; white-space: nowrap; flex: none; }
 .seg > button .early-b { margin-left: 0; }
 .na-sugg { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -487,15 +565,15 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 
 /* The context ring left of the paperclip, and its card. */
 .ctx-ring-w { position: relative; display: inline-flex; flex: none; }
-.cmp-ib.ctx-ring svg circle { fill: none; stroke-width: 2.2; }
-.cmp-ib.ctx-ring .trk { stroke: rgba(255, 255, 255, 0.12); }
-.cmp-ib.ctx-ring .fill { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray 0.3s ease; }
-.cmp-ib.ctx-ring.amber .fill { stroke: var(--ring-warn); }
-.cmp-ib.ctx-ring.red .fill { stroke: var(--ring-danger); }
+.cmp-ib.ctx-ring svg { width: 18px; height: 18px; }
+.cmp-ib.ctx-ring svg circle { fill: none; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.cmp-ib.ctx-ring .trk { stroke: var(--l3); }
+.cmp-ib.ctx-ring .fill { stroke: var(--ink-2); stroke-linecap: round; transition: stroke-dasharray 0.3s ease; }
+.cmp-ib.ctx-ring.red .fill { stroke: var(--danger); }
 /* Only the svg turns, under its own class (Chat's `.spin` in chat.css drew a second ring). */
-.cmp-ib.ctx-ring.compacting svg { animation: ctx-spin 1.1s linear infinite; }
-@keyframes ctx-spin { to { transform: rotate(360deg); } }
-.ctx-card { position: absolute; right: -6px; bottom: calc(100% + 8px); z-index: 40; width: 260px; padding: 12px 12px 10px; display: flex; flex-direction: column; gap: 6px; background: color-mix(in srgb, var(--bg-raise-2) 98%, transparent); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); cursor: default; }
+.cmp-ib.ctx-ring.compacting svg { animation: ctx-spin 1.1s linear infinite; will-change: transform; }
+@keyframes ctx-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.ctx-card { position: absolute; right: -6px; bottom: calc(100% + 8px); z-index: 40; width: 260px; padding: 12px 12px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg-raise-2); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); cursor: default; }
 .ctx-card .cc-t { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); }
 .ctx-card .cc-h { font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .ctx-card .cc-bar { position: relative; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); margin: 2px 0 2px; }
@@ -512,7 +590,7 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .mh .upd-w { position: relative; display: inline-flex; align-self: center; flex: none; }
 .mh .upd { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px 0 5px; border-radius: 6px; color: var(--accent-text); background: var(--accent-soft); font-size: 11.5px; font-weight: 500; }
 .mh .upd:hover, .mh .upd.on { box-shadow: inset 0 0 0 1px var(--accent-line); }
-.mh .upd-card { position: absolute; top: calc(100% + 8px); left: 0; z-index: 40; width: 260px; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; background: color-mix(in srgb, var(--bg-raise-2) 98%, transparent); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); white-space: normal; font-size: 12.5px; line-height: 1.4; cursor: default; -webkit-app-region: no-drag; }
+.mh .upd-card { position: absolute; top: calc(100% + 8px); left: 0; z-index: 40; width: 260px; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; background: var(--bg-raise-2); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); white-space: normal; font-size: 12.5px; line-height: 1.4; cursor: default; -webkit-app-region: no-drag; }
 .mh .upd-h { color: var(--ink); font-weight: 600; }
 .mh .upd-b { color: var(--ink-2); }
 .mh .upd-go { margin-top: 6px; height: 28px; padding: 0 10px; border-radius: 7px; background: var(--accent); color: var(--accent-ink); font-size: 12.5px; font-weight: 600; text-align: center; }
@@ -520,3 +598,16 @@ button.host-h:hover { background: rgba(255,255,255,0.035); }
 .mh .upd-go:disabled { background: var(--line-2); color: var(--ink-3); cursor: default; }
 .mh .upd-why { color: var(--ink-3); font-size: 11.5px; }
 .restart-note { color: var(--ink-2); }
+
+.dlg.machine-dialog { top: 5%; max-height: 90vh; overflow-y: auto; }
+.machine-results { max-height: 130px; overflow: auto; color: var(--ink-3); font-size: var(--fs-s); }
+.machine-results button { display: flex; gap: 8px; align-items: center; width: 100%; padding: 6px; border-radius: 6px; overflow-wrap: anywhere; }
+.machine-results button:not(:disabled):hover { background: var(--line); color: var(--ink); }
+.machine-results button:disabled { opacity: .6; }
+.machine-results button span { margin-left: auto; white-space: nowrap; }
+.row .seat-tag { font-size: var(--fs-c); color: var(--ink-3); border: 1px solid var(--line-2); border-radius: 12px; padding: 1px 5px; max-width: 11ch; overflow: hidden; text-overflow: ellipsis; }
+.pressure { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--ink-4); }
+.pressure.busy { background: var(--approval); }
+.pressure.high { background: var(--danger-text); }
+.cache-warm { font-size: var(--fs-c); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.review-run-changed { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }

@@ -72,7 +72,7 @@ final class ClaudeTranscriptParserTests: XCTestCase {
         XCTAssertEqual(stats.skippedTypes["user/sidechain"], 1)
         XCTAssertEqual(stats.skippedTypes["assistant/sidechain"], 1)
         XCTAssertEqual(stats.skippedTypes["user/meta"], 1)
-        XCTAssertEqual(stats.skippedTypes["assistant/thinking"], 1)
+        XCTAssertNil(stats.skippedTypes["assistant/thinking"])
         XCTAssertEqual(stats.skippedTypes["attachment"], 1)
         XCTAssertEqual(stats.lines, stats.linesWithEvents + stats.skipped + stats.malformed + stats.unknown)
     }
@@ -81,9 +81,11 @@ final class ClaudeTranscriptParserTests: XCTestCase {
         let turn = Self.timeline(Self.session).0.turns[0]
         XCTAssertEqual(turn.userMessage?.text, "What does the follower do?")
         XCTAssertEqual(turn.userMessage?.time, Self.date("2026-11-01T02:00:00.000Z"))
-        guard case .agentText(let reply) = turn.items[1] else { return XCTFail("\(turn.items)") }
+        guard turn.items.count == 3,
+              case .thinking(let thought) = turn.items[1],
+              case .agentText(let reply) = turn.items[2] else { return XCTFail("\(turn.items)") }
+        XCTAssertEqual(thought.text, "Consider the tail.")
         XCTAssertEqual(reply.markdown, "It keeps the **partial** tail between reads.")
-        XCTAssertEqual(turn.items.count, 2, "thinking is not shown")
         XCTAssertTrue(turn.isFinished)
         XCTAssertEqual(turn.footer?.duration, 5)
     }

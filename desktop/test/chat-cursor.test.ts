@@ -380,7 +380,7 @@ describe("cursor: the timeline", () => {
     const written = calls[5]!.detail;
     expect(written.type === "diff" ? [written.diff.added, written.diff.removed] : null).toEqual([3, 0]);
     expect(calls[7]!.target).toBe("fixture-mcp/run_check");
-    expect(first.items.some((item) => item.type === "progress" && item.value.markdown.startsWith("Checking which dynamic tools"))).toBe(true);
+    expect(first.items.some((item) => item.type === "thinking" && item.value.text.startsWith("Checking which dynamic tools"))).toBe(true);
     const second = turns[1]!;
     expect(texts(second)).toEqual(["Bumping it.", "Picking up: bumping the changelog now."]);
     expect(turnToolCalls(second).map((call) => call.kind)).toEqual([{ other: "TodoWrite" }, "bash"]);

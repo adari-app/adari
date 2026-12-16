@@ -51,6 +51,8 @@ export class CodexRolloutParser {
   private serial = 0;
   private offset: number | null = null;
   private idsInLine = 0;
+  /** The last reasoning text emitted in this turn step, to deduplicate event_msg/agent_reasoning vs response_item/reasoning. */
+  private lastReasoningText: string | null = null;
   /** The session's working folder: `session_meta.payload.cwd` (the first line). */
   cwd: string | null = null;
 
@@ -69,6 +71,7 @@ export class CodexRolloutParser {
     copy.serial = this.serial;
     copy.offset = this.offset;
     copy.idsInLine = this.idsInLine;
+    copy.lastReasoningText = this.lastReasoningText;
     copy.cwd = this.cwd;
     return copy;
   }
@@ -90,10 +93,20 @@ export class CodexRolloutParser {
         const event = asString(payload.type) ?? "?";
         switch (event) {
           case "task_started":
+            this.lastReasoningText = null;
             return LineResult.events([{ type: "turnStarted", time }]);
           case "task_complete": {
+            this.lastReasoningText = null;
             const ms = ChatJSON.double(payload.duration_ms);
             return LineResult.events([{ type: "turnCompleted", time, duration: ms === null ? null : ms / 1000 }]);
+          }
+          case "agent_reasoning": {
+            const text = (asString(payload.text) ?? "").trim();
+            if (text.length === 0) return LineResult.skipped("event_msg/agent_reasoning");
+            if (text === this.lastReasoningText) return LineResult.skipped("event_msg/agent_reasoning");
+            this.lastReasoningText = text;
+            const id = ordinal === null ? this.nextID("reasoning") : `codex-${ordinal}`;
+            return LineResult.events([{ type: "agentThinking", thinking: { id, text, time, streaming: false } }]);
           }
           default:
             return LineResult.skipped("event_msg/" + event);
@@ -114,8 +127,16 @@ export class CodexRolloutParser {
     const id = ownID !== null && ownID.length > 0 ? ownID : fallbackID;
     switch (itemType) {
       case "message":
+        this.lastReasoningText = null;
         return CodexRolloutParser.message(payload, id, time);
+      case "reasoning": {
+        const text = CodexRolloutParser.reasoningText(payload);
+        if (text === null || text === this.lastReasoningText) return LineResult.skipped("response_item/reasoning");
+        this.lastReasoningText = text;
+        return LineResult.events([{ type: "agentThinking", thinking: { id, text, time, streaming: false } }]);
+      }
       case "custom_tool_call": {
+        this.lastReasoningText = null;
         const callID = asString(payload.call_id);
         if (callID === null) return LineResult.skipped("custom_tool_call");
         const name = asString(payload.name) ?? "";
@@ -123,6 +144,7 @@ export class CodexRolloutParser {
         return LineResult.events([{ type: "toolStarted", call: CodexRolloutParser.customCall(callID, name, input, time) }]);
       }
       case "function_call": {
+        this.lastReasoningText = null;
         const callID = asString(payload.call_id);
         if (callID === null) return LineResult.skipped("function_call");
         const name = asString(payload.name) ?? "";
@@ -130,6 +152,7 @@ export class CodexRolloutParser {
         return LineResult.events([{ type: "toolStarted", call: CodexRolloutParser.functionCall(callID, name, argumentsText, time) }]);
       }
       case "local_shell_call": {
+        this.lastReasoningText = null;
         const callID = asString(payload.call_id) ?? asString(payload.id);
         if (callID === null) return LineResult.skipped("local_shell_call");
         const action = scriptValueFromJSON(payload.action);
@@ -143,6 +166,7 @@ export class CodexRolloutParser {
         return LineResult.events([{ type: "toolFinished", id: callID, output: CodexRolloutParser.output(payload.output), time }]);
       }
       case "web_search_call": {
+        this.lastReasoningText = null;
         const action = scriptValueFromJSON(payload.action);
         const query = firstString(action, ["query", "q", "url"]) ?? "";
         const events: TranscriptEvent[] = [{ type: "toolStarted", call: toolCall(id, "web", "web_search", query, { time }) }];
@@ -155,6 +179,29 @@ export class CodexRolloutParser {
       default:
         return LineResult.skipped("response_item/" + itemType);
     }
+  }
+
+  /** Extracts summary or reasoning text from a Codex `response_item` with `type: "reasoning"`. */
+  private static reasoningText(payload: JSONObject): string | null {
+    const extract = (value: unknown): string[] => {
+      const items = asArray(value);
+      if (items === null) return [];
+      const parts: string[] = [];
+      for (const item of items) {
+        if (typeof item === "string") {
+          const trimmed = item.trim();
+          if (trimmed.length > 0) parts.push(trimmed);
+        } else if (isObject(item)) {
+          const text = asString(item.text);
+          if (text !== null && text.trim().length > 0) parts.push(text.trim());
+        }
+      }
+      return parts;
+    };
+    const summary = extract(payload.summary);
+    const parts = summary.length > 0 ? summary : extract(payload.content);
+    if (parts.length === 0) return null;
+    return parts.join("\n\n");
   }
 
   private static message(payload: JSONObject, id: string, time: number | null): TranscriptLineResult {
@@ -199,6 +246,9 @@ export class CodexRolloutParser {
           })
           .join("\n\n");
         if (text.trim().length === 0) return LineResult.skipped("message/assistant-empty");
+        if (asString(payload.phase) === "commentary") {
+          return LineResult.events([{ type: "agentProgress", text: { id, markdown: text, time } }]);
+        }
         return LineResult.events([{ type: "agentText", text: { id, markdown: text, time } }]);
       }
       default:

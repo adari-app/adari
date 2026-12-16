@@ -1,14 +1,5 @@
-// An agent that needs the user jumps out from the list on the left, following
-// how T3 Code does it: an agent whose Herdr status is needs-you (blocked)
-// stands out in its own row, as T3 Code's thread status pill (apps/web/src/components/Sidebar.logic.ts
-// resolveThreadStatusPill): its dot turns T3's amber and a short pill reads
-// "Pending Approval" (amber) when the Needs card's matcher reads an approval
-// (an edit, a command, a file to create) or "Awaiting Input" (indigo) for a
-// question or a kind not known. It is never collapsed under "Show N more" or
-// a folded project, whose header shows the amber dot and the count. The pill
-// and the color go the moment Herdr's status leaves needs-you. Working, idle
-// and done rows are as they were. Light and dark both (the window is dark;
-// the tokens carry both). The real Sidebar and App on the small hooks host.
+// The matcher decides which action a waiting pane needs. The row uses the
+// same yellow for both actions and stays reachable in folded groups.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -19,7 +10,7 @@ import { demoAskScreen } from "../src/main/demo/demo-prompts";
 import { decodeSessionTopology } from "../src/main/herdr/wire";
 import { buildDesktopSidebar, rowKey } from "../src/shared/desktop-sidebar";
 import type { AppCommand, HostView } from "../src/shared/ipc-contract";
-import { needsPill, needsPillColors, needsPillKind, needsPillKinds, needsPillLabel, type NeedsPillKind } from "../src/shared/needs-pill";
+import { needsPill, needsPillKind, needsPillKinds, needsPillLabel, type NeedsPillKind } from "../src/shared/needs-pill";
 import { matchPrompt, readingForAgent, readingMatch, type PromptMatch, type PromptReading } from "../src/shared/prompt/matcher";
 import type { PanePrompt } from "../src/shared/prompt/view";
 import {
@@ -195,30 +186,14 @@ describe("the pill's words: the Needs card's matcher decides", () => {
   });
 });
 
-describe("the pill's colors, light and dark", () => {
-  // Dark: Halo's approval and input (Adari's brand colors). Light: Tailwind v4's amber and indigo as T3 uses them
-  // (text-amber-600, bg-amber-500; indigo the same), kept for a later light mode.
-  const approval = "#f5cb45";
-  const input = "#bba7ff";
-
-  it("are Halo's in dark and T3's in light", () => {
-    expect(needsPillColors.approval).toEqual({
-      light: { text: "oklch(66.6% 0.179 58.318)", dot: "oklch(76.9% 0.188 70.08)" },
-      dark: { text: approval, dot: approval },
-    });
-    expect(needsPillColors.input).toEqual({
-      light: { text: "oklch(51.1% 0.262 276.966)", dot: "oklch(58.5% 0.233 277.117)" },
-      dark: { text: input, dot: input },
-    });
-  });
-
-  it("are the window's tokens, each light and dark", () => {
+describe("Halo v2 waiting actions", () => {
+  it("uses the same yellow for approvals and questions", () => {
     const tokens = css("tokens.css");
-    const token = (name: string, light: string, dark: string) => expect(tokens).toContain(`--${name}: light-dark(${light}, ${dark});`);
-    token("approval", needsPillColors.approval.light.dot, needsPillColors.approval.dark.dot);
-    token("approval-text", needsPillColors.approval.light.text, needsPillColors.approval.dark.text);
-    token("input", needsPillColors.input.light.dot, needsPillColors.input.dark.dot);
-    token("input-text", needsPillColors.input.light.text, needsPillColors.input.dark.text);
+    expect(tokens).toMatch(/--ny: #f5cb45;/i);
+    for (const name of ["approval", "approval-text", "input", "input-text"]) {
+      expect(tokens).toContain(`--${name}: var(--ny);`);
+    }
+    expect(css("app.css")).toMatch(/\.row \.pill \{[^}]*color: var\(--ny\)/);
   });
 
   // In the Needs you group and Priority (.row.placed) a name kept at up to 45% that never shrank would push the pill
@@ -241,10 +216,6 @@ describe("the pill's colors, light and dark", () => {
     const app = css("app.css");
     expect(app).toMatch(/\.row \.g\.ny \{[^}]*background: var\(--approval\)/);
     expect(app).toMatch(/\.host-h \.ny \{[^}]*background: var\(--approval\)/);
-    expect(app).toMatch(/\.row \.pill\.approval \{[^}]*color: var\(--approval-text\)/);
-    expect(app).toMatch(/\.row \.pill\.approval i \{[^}]*background: var\(--approval\)/);
-    expect(app).toMatch(/\.row \.pill\.input \{[^}]*color: var\(--input-text\)/);
-    expect(app).toMatch(/\.row \.pill\.input i \{[^}]*background: var\(--input\)/);
     expect(app).toMatch(/\.ws-h \.ny \{[^}]*background: var\(--approval\)/);
     expect(app).toMatch(/\.ws-h \.nyn \{[^}]*color: var\(--approval-text\)/);
     // It fits the sidebar's width: the pill keeps its size, the title gives way first.
@@ -355,7 +326,7 @@ function rows(tree: unknown): Map<string, Element[]> {
 const pillsIn = (row: Element): Element[] => elements(row).filter((element) => hasClass(element, "pill"));
 
 describe("the row in the sidebar", () => {
-  it("shows Pending Approval with the amber dot on an approval, and leaves the working row as it was", () => {
+  it("shows Approve with the yellow dot on an approval, and leaves the working row as it was", () => {
     const view = sidebarView(machine(), new Map([[rowKey("host", "w1:p1"), "approval" as const]]));
     const all = rows(expand(view.tree));
     // The row in its project and in the Needs you group at the top: the same pill.
@@ -365,8 +336,8 @@ describe("the row in the sidebar", () => {
       const [pill] = pillsIn(row);
       expect(pill, "a pill").toBeDefined();
       expect(hasClass(pill!, "approval")).toBe(true);
-      expect(text(pill)).toBe("Pending Approval");
-      expect(elements(pill).some((element) => element.type === "i")).toBe(true);
+      expect(text(pill)).toBe("Approve");
+      expect(elements(row).some(element => hasClass(element, "tm"))).toBe(false);
       expect(elements(row).some((element) => hasClass(element, "g") && hasClass(element, "ny"))).toBe(true);
       // Name and title stay; beside the pill the title (or, in the Needs you group, the place) is in its own box,
       // which goes rather than show a letter when the row is short of room (app.css's container query).
@@ -385,13 +356,13 @@ describe("the row in the sidebar", () => {
     view.unmount();
   });
 
-  it("shows Awaiting Input for a question and when the kind is not known", () => {
+  it("shows Answer for a question and when the kind is not known", () => {
     for (const pills of [new Map([[rowKey("host", "w1:p1"), "input" as const]]), new Map<string, NeedsPillKind>()]) {
       const view = sidebarView(machine(), pills);
       for (const row of rows(expand(view.tree)).get(rowKey("host", "w1:p1"))!) {
         const [pill] = pillsIn(row);
         expect(hasClass(pill!, "input")).toBe(true);
-        expect(text(pill)).toBe("Awaiting Input");
+        expect(text(pill)).toBe("Answer");
       }
       view.unmount();
     }
@@ -438,7 +409,7 @@ describe("the row in the sidebar", () => {
       expect(row, "the agent that needs you, under its machine").toBeDefined();
       expect(more).toEqual([]);
       const [pill] = pillsIn(row!);
-      expect(text(pill)).toBe("Pending Approval");
+      expect(text(pill)).toBe("Approve");
       expect(hasClass(row!, "placed")).toBe(true);
       expect(text(row)).toContain("app");
       // Its working neighbour and the project headers stay folded away.

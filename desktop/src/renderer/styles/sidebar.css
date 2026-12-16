@@ -1,0 +1,102 @@
+/* The stored resize preference wins over the shell's initial width. */
+.sb[data-default-width] { width: 272px; }
+.app .sb { --hdr: 24px; --row: 30px; }
+.sb .sb-top > .sb-new, .sb-waiting {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  height: 32px;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 0 8px;
+  background: var(--s1);
+  color: var(--ink-1);
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--l2);
+  font-weight: 500;
+}
+.sb .sb-top > .sb-new:hover { background: var(--s3); }
+.sb .sb-top .sb-new .k, .sb-waiting kbd, .ncard kbd {
+  padding: 1px 4px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--l2);
+  font: 10.5px/16px var(--mono);
+}
+.sb-top .seg { margin: 0; }
+.sb-top .nyc { font: 11px var(--mono); color: var(--ny); }
+.sb-waiting {
+  margin: 10px 0 0;
+  padding-left: 12px;
+  color: var(--ny);
+  background: var(--ny-glow);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ny) 24%, transparent);
+}
+.sb-waiting:hover { background: var(--ny-soft); }
+.sb-waiting span:last-of-type { margin-left: auto; font-size: 12px; font-weight: 400; }
+.sb-waiting kbd { box-shadow: inset 0 0 0 1px var(--ny-line); }
+.sb .host-h .hs, .sb .host-h .pf { font: 11px var(--mono); }
+.sb .ws-h {
+  padding-left: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  letter-spacing: -0.005em;
+}
+.sb .ws-h .fi { width: 14px; color: var(--ink-3); }
+.sb .ws-h.dim .n { color: var(--ink-3); }
+.sb .ws + .ws { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--l1); }
+.sb .ws.drop-before::before { top: -1px; }
+.sb .ws .row { padding-left: 24px; }
+.sb .ws .row.more { padding-left: 44px; }
+.sb .ws .row.work::before, .sb .ws .row.ny::before { left: 10px; }
+.sb .grp + .grp { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--l1); }
+.sb .grp .row { padding-left: 20px; }
+.sb .grp .row.work::before, .sb .grp .row.ny::before { left: 8px; }
+.sb .row { gap: 6px; border-radius: 7px; }
+.sb .ws .row .act { display: none; }
+.app .cp-pill.input, .app .cp-pill.approval { color: var(--ny); background: var(--ny-soft); }
+.sb .row .nm { margin-right: auto; }
+.sb .row .ws2 { color: var(--ink-4); font-size: 11.5px; }
+.sb .row .tm { margin-left: 0; }
+.sb .row .kd { width: 14px; justify-content: center; }
+.sb .row.work::before {
+  background: linear-gradient(180deg, transparent 20%, var(--ink-1) 50%, transparent 80%) 0 -16px / 100% 16px no-repeat,
+              color-mix(in srgb, var(--working) 40%, transparent);
+  animation: working-rail 1.8s linear infinite;
+}
+@keyframes working-rail { to { background-position-y: 16px; } }
+.sb-extras { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 12px 8px; }
+.sb-extras .upd-pill {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: center;
+  height: 28px;
+  gap: 6px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.sb-extras .upd-l { overflow: hidden; text-overflow: ellipsis; }
+.sb .sb-foot { justify-content: space-between; }
+.sb-extras:empty { display: none; }
+.sb .sb-foot > .sb-set { margin-left: 0; gap: 6px; padding-inline: 4px; }
+.sb .sb-foot > .sb-usage { min-width: 0; margin-left: 0; padding-inline: 4px; }
+.sb .sb-pair { flex: none; }
+.sb-pair span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.sb-meter { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.sb-usage-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.sb-usage-dot.warn { background: var(--ny); }
+.sb-usage-dot.cap { background: var(--danger); }
+:is(.sb, .pane .mh, .cmp, .ncard) button:focus-visible, .cmp-queue summary:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb .row.work::before, .app .g.work, .app .cmp-ib.ctx-ring.compacting svg { animation: none; }
+  .app .cmp-ib.ctx-ring .fill { transition: none; }
+}

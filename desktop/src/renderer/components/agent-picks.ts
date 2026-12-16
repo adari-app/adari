@@ -289,6 +289,8 @@ interface Pick extends PickWait {
   state: "held" | "sending" | "sent";
   /** The order picks were made in (the newest one names the model and effort). */
   readonly seq: number;
+  /** When the pick was dispatched to main (ms since 1970; 0 while held). */
+  startedAt: number;
   sentAt: number;
   /**
    * Compact: the newest transcript line the chips had read when its command went (readMark; -1: none named a value).
@@ -433,6 +435,26 @@ function compactEnd(pick: Pick): { readonly at: number; readonly failed: boolean
   return bound <= idle ? { at: bound, failed: true } : { at: idle, failed: false };
 }
 
+/** Whether a precise event timestamp (Unix ms) is at or after a pick's dispatch time. */
+function isPostSendTime(timeMs: number | null | undefined, startedAtMs: number): boolean {
+  if (typeof timeMs !== "number" || !Number.isFinite(timeMs)) return false;
+  return timeMs >= startedAtMs;
+}
+
+/** Whether `turn` (`turnAnchor`) names a turn whose start timestamp is at or after `startedAtMs`. */
+function isPostSendTurn(turn: string | null, startedAtMs: number): boolean {
+  if (turn === null || !turn.startsWith("[")) return false;
+  try {
+    const parsed: unknown = JSON.parse(turn);
+    if (!Array.isArray(parsed) || typeof parsed[0] !== "number" || !Number.isFinite(parsed[0])) return false;
+    const raw = parsed[0];
+    if (raw >= 1e12) return raw >= startedAtMs;
+    return raw * 1_000 >= Math.floor(startedAtMs / 1_000) * 1_000;
+  } catch {
+    return false;
+  }
+}
+
 /** The same pane, agent, session and run; a session named only now (none before) is the same. */
 export function sameBinding(a: SendBinding, b: SendBinding): boolean {
   return (
@@ -519,6 +541,11 @@ export class AgentPicks {
    * that did not finish): kept while the pane's note is still that text.
    */
   private readonly keptNotes = new Map<string, string>();
+  /**
+   * The pane's last Claude Compact that ended with `compactFailedText` (its binding, baseline mark, and dispatch
+   * time): only a genuinely newer in-scope compaction boundary past that mark clears the stale note.
+   */
+  private readonly failedCompacts = new Map<string, { readonly binding: SendBinding; mark: number | null; readonly startedAt: number }>();
   /**
    * Per pane, the Model and Effort lines the transcript confirmed, each tied to its turn's anchor (turnAnchor) and,
    * once a Chat view showed it, to that view (`shownBy`): a later view drops it (shown once).
@@ -902,9 +929,9 @@ export class AgentPicks {
     return { label: shown?.label ?? unknownModeLabel, next, mode: shown?.id ?? null, icon: shown?.icon ?? "unknown", description: shown?.description ?? null, warning };
   }
 
-  /** A chat update's values (null: it carried none; what was read stays) and the turn it ends with. */
+  /** A chat update's values (null or unread loading snapshot: ignored, what was read stays) and the turn it ends with. */
   receive(key: string, settings: PaneSettings | null, turn: string | null): void {
-    if (settings === null) return;
+    if (settings === null || settings.unread === true) return;
     this.turns.set(key, turn);
     let changed0 = false;
     const before = this.values.get(key);
@@ -937,10 +964,39 @@ export class AgentPicks {
       changed = true;
     }
     const picks = this.picks.get(key);
-    // A Compact whose command went before its chat was read: this first read of its session is its mark, so nothing
-    // in it (all written before this read, perhaps before the send) ends the wait.
+    // A Compact whose command went before its chat was read: for Claude, deterministic post-send evidence (a
+    // compaction/failure timestamp at or after dispatch, a terminal boundary, or a terminal error / post-send turn
+    // after a working period) settles against -1; for Codex and Antigravity, the first populated read always sets the
+    // baseline unless a timestamp proves a later compaction after dispatch.
     const compact0 = picks?.get("compact");
-    if (compact0 !== undefined && compact0.state !== "held" && compact0.mark === null && inScope(settings, compact0.binding)) compact0.mark = readMark(settings);
+    if (compact0 !== undefined && compact0.state !== "held" && compact0.mark === null && inScope(settings, compact0.binding)) {
+      const mark = readMark(settings);
+      if (!claudeCompact(compact0)) {
+        const compactedAt = settings.compactedAt ?? null;
+        const postSendTimed = compactedAt !== null && isPostSendTime(settings.compactedTime, compact0.startedAt);
+        compact0.mark = postSendTimed ? -1 : mark;
+      } else {
+        const compactedAt = settings.compactedAt ?? null;
+        const failedAt = settings.compactFailedAt ?? -1;
+        const latestIsCompact = compactedAt !== null && compactedAt > failedAt;
+        const latestIsFailure = failedAt >= 0 && failedAt > (compactedAt ?? -1);
+        const terminalCompact = latestIsCompact && settings.used === null && compactedAt === mark;
+        const terminalFailure = latestIsFailure && failedAt === mark;
+        const compactTimeKnown = typeof settings.compactedTime === "number" && Number.isFinite(settings.compactedTime);
+        const failedTimeKnown = typeof settings.compactFailedTime === "number" && Number.isFinite(settings.compactFailedTime);
+        const postSendCompact =
+          latestIsCompact &&
+          (compactTimeKnown
+            ? isPostSendTime(settings.compactedTime, compact0.startedAt)
+            : terminalCompact || (compact0.periods > 0 && isPostSendTurn(turn, compact0.startedAt)));
+        const postSendFailure =
+          latestIsFailure &&
+          (failedTimeKnown
+            ? isPostSendTime(settings.compactFailedTime, compact0.startedAt)
+            : compact0.periods > 0 && (terminalFailure || isPostSendTurn(turn, compact0.startedAt)));
+        compact0.mark = postSendCompact || postSendFailure ? -1 : mark;
+      }
+    }
     for (const [kind, pick] of Array.from(picks?.entries() ?? [])) {
       if (pick.state !== "sent" || !inScope(settings, pick.binding)) continue;
       if (!this.confirms(pick, settings)) {
@@ -966,17 +1022,55 @@ export class AgentPicks {
       this.endCompact(key, compact);
       changed = true;
     }
+    // A genuinely newer in-scope compaction boundary past the failed compact's mark clears `compactFailedText`.
+    if (this.notes.get(key) === compactFailedText) {
+      const failed = this.failedCompacts.get(key);
+      if (failed !== undefined && inScope(settings, failed.binding)) {
+        const compactedAt = settings.compactedAt ?? null;
+        const failedAt = settings.compactFailedAt ?? -1;
+        const mark = readMark(settings);
+        const latestIsCompact = compactedAt !== null && compactedAt > failedAt;
+        if (failed.mark !== null) {
+          if (latestIsCompact && compactedAt > failed.mark) {
+            this.notes.delete(key);
+            this.keptNotes.delete(key);
+            this.failedCompacts.delete(key);
+            changed = true;
+          }
+        } else {
+          const compactTimeKnown = typeof settings.compactedTime === "number" && Number.isFinite(settings.compactedTime);
+          const terminalCompact = latestIsCompact && settings.used === null && compactedAt === mark;
+          const postSendCompact =
+            latestIsCompact &&
+            (compactTimeKnown
+              ? isPostSendTime(settings.compactedTime, failed.startedAt)
+              : terminalCompact || isPostSendTurn(turn, failed.startedAt));
+          if (postSendCompact) {
+            this.notes.delete(key);
+            this.keptNotes.delete(key);
+            this.failedCompacts.delete(key);
+            changed = true;
+          } else {
+            failed.mark = mark;
+          }
+        }
+      }
+    }
     if (changed) this.changed();
   }
 
-  /** Claude's transcript says a compaction failed since its Compact went. */
+  /** Claude's transcript says a compaction failed since its Compact went, with no newer compaction since. */
   private compactFailed(pick: Pick, settings: AgentSettings): boolean {
-    return pick.agent === "claude" && pick.request.kind === "compact" && pick.mark !== null && (settings.compactFailedAt ?? -1) > pick.mark;
+    const failedAt = settings.compactFailedAt ?? -1;
+    return pick.agent === "claude" && pick.request.kind === "compact" && pick.mark !== null && failedAt > pick.mark && failedAt > (settings.compactedAt ?? -1);
   }
 
   /** Claude's Compact ended without a compaction: the ring is free, the note says so. */
   private endCompact(key: string, pick: Pick): void {
+    const current = this.values.get(key);
+    const currentMark = current !== undefined && inScope(current, pick.binding) ? readMark(current) : null;
     this.drop(key, pick);
+    this.failedCompacts.set(key, { binding: pick.binding, mark: pick.mark ?? currentMark, startedAt: pick.startedAt || pick.sentAt });
     this.keepNote(key, compactFailedText);
   }
 
@@ -1021,7 +1115,14 @@ export class AgentPicks {
   }
 
   private confirms(pick: Pick, settings: AgentSettings): boolean {
-    if (pick.request.kind === "compact") return pick.mark !== null && (settings.compactedAt ?? -1) > pick.mark;
+    if (pick.request.kind === "compact") {
+      if (pick.mark === null) return false;
+      const compactedAt = settings.compactedAt ?? -1;
+      if (compactedAt <= pick.mark) return false;
+      // For Claude, a newer compaction error past the boundary wins over the earlier boundary in the same update.
+      if (pick.agent === "claude" && (settings.compactFailedAt ?? -1) > compactedAt) return false;
+      return true;
+    }
     // Codex's Effort names its model too: both, as its turn says them.
     if (pick.request.kind === "effort") return settings.effort === pick.request.value && (pick.request.modelPick === undefined || settings.model === pick.request.modelPick.model);
     // A model from the picker: the id or label it expects.
@@ -1080,6 +1181,7 @@ export class AgentPicks {
 
   dismissNote(key: string): void {
     this.keptNotes.delete(key);
+    this.failedCompacts.delete(key);
     if (this.notes.delete(key)) this.changed();
   }
 
@@ -1131,6 +1233,8 @@ export class AgentPicks {
                 ? null
                 : pickCommand(context.agent, request.kind, request.value, this.settings(key, context.binding));
     this.notes.delete(key);
+    this.keptNotes.delete(key);
+    this.failedCompacts.delete(key);
     if (command === null) {
       this.say(
         key,
@@ -1168,6 +1272,7 @@ export class AgentPicks {
       binding: context.binding,
       state: "held",
       seq: this.nextSeq++,
+      startedAt: 0,
       sentAt: 0,
       mark: null,
       onSent,
@@ -1226,6 +1331,8 @@ export class AgentPicks {
    */
   private pickCursor(key: string, context: PickContext, request: PickRequest, onSent: (() => void) | null): void {
     this.notes.delete(key);
+    this.keptNotes.delete(key);
+    this.failedCompacts.delete(key);
     const about = { request, binding: context.binding };
     if (cursorPickOf(request) === null || this.cursorFooter(key, context.binding) === null || this.deps.cursorPick === undefined) {
       // Cursor's own list asked for while no footer reads (a kept model line, a menu on its screen).
@@ -1247,7 +1354,7 @@ export class AgentPicks {
       }
       return;
     }
-    const pick: Pick = { request, agent: "cursor", command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, mark: null, onSent, ...waitFields(false) };
+    const pick: Pick = { request, agent: "cursor", command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, startedAt: 0, sentAt: 0, mark: null, onSent, ...waitFields(false) };
     picks.set(request.kind, pick);
     if (atPrompt(context.status)) this.go(key, pick);
     this.changed();
@@ -1260,6 +1367,8 @@ export class AgentPicks {
    */
   private pickOpenCode(key: string, context: PickContext, request: PickRequest): void {
     this.notes.delete(key);
+    this.keptNotes.delete(key);
+    this.failedCompacts.delete(key);
     const about = { request, binding: context.binding };
     const model = request.kind === "model" ? request.openCodeModel : undefined;
     if (model === undefined || !isModelId("opencode", model)) {
@@ -1286,7 +1395,7 @@ export class AgentPicks {
       this.changed();
       return;
     }
-    const pick: Pick = { request, agent: "opencode", command: model, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, mark: null, onSent: null, ...waitFields(false) };
+    const pick: Pick = { request, agent: "opencode", command: model, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, startedAt: 0, sentAt: 0, mark: null, onSent: null, ...waitFields(false) };
     picks.set("model", pick);
     this.goOpenCode(key, pick);
     this.changed();
@@ -1295,6 +1404,7 @@ export class AgentPicks {
   /** An OpenCode pick's sequence in main, and what it came to. */
   private goOpenCode(key: string, pick: Pick): void {
     pick.state = "sending";
+    pick.startedAt = this.deps.now();
     this.deps.openCodePick!(pick.hostId, pick.paneId, pick.command, { ...pick.binding, atPromptOnly: true }).then(
       (result) => {
         if (this.picks.get(key)?.get("model") === pick) this.drop(key, pick);
@@ -1314,6 +1424,8 @@ export class AgentPicks {
   /** A Grok chip's pick: its one command, typed in main once Grok is at its prompt. */
   private pickGrok(key: string, context: PickContext, request: PickRequest, onSent: (() => void) | null): void {
     this.notes.delete(key);
+    this.keptNotes.delete(key);
+    this.failedCompacts.delete(key);
     const about = { request, binding: context.binding };
     if (grokPickOf(request.value) === null || this.deps.grokPick === undefined) {
       this.say(key, about, "Not set: that is not one of the menu's choices.");
@@ -1330,7 +1442,7 @@ export class AgentPicks {
       }
       return;
     }
-    const pick: Pick = { request, agent: "grok", command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, mark: null, onSent, ...waitFields(false) };
+    const pick: Pick = { request, agent: "grok", command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, startedAt: 0, sentAt: 0, mark: null, onSent, ...waitFields(false) };
     picks.set(request.kind, pick);
     if (atPrompt(context.status)) this.go(key, pick);
     this.changed();
@@ -1342,6 +1454,8 @@ export class AgentPicks {
    */
   private pickMode(key: string, context: PickContext, request: PickRequest): void {
     this.notes.delete(key);
+    this.keptNotes.delete(key);
+    this.failedCompacts.delete(key);
     // OpenCode's pane has no Permissions chip.
     const agent = context.agent;
     if (agent === "opencode") return;
@@ -1379,7 +1493,7 @@ export class AgentPicks {
       this.changed();
       return;
     }
-    const pick: Pick = { request, agent: agent, command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, sentAt: 0, mark: null, onSent: null, ...waitFields(false) };
+    const pick: Pick = { request, agent: agent, command: request.value, hostId: context.hostId, paneId: context.paneId, binding: context.binding, state: "held", seq: this.nextSeq++, startedAt: 0, sentAt: 0, mark: null, onSent: null, ...waitFields(false) };
     picks.set("mode", pick);
     if (atPrompt(context.status)) this.go(key, pick);
     this.changed();
@@ -1390,6 +1504,7 @@ export class AgentPicks {
     const agent = pick.agent;
     if (agent === "opencode") return;
     pick.state = "sending";
+    pick.startedAt = this.deps.now();
     const scope = { terminalID: pick.binding.terminalID, session: pick.binding.session };
     const run = pick.binding.run ?? null;
     const baseline = this.values.get(key)?.modeAt ?? -1;
@@ -1431,6 +1546,7 @@ export class AgentPicks {
   /** A Grok pick's command in main, and what it came to. */
   private goGrok(key: string, pick: Pick): void {
     pick.state = "sending";
+    pick.startedAt = this.deps.now();
     const files = this.values.get(key);
     const shown = this.settings(key, pick.binding);
     const request = grokPickOf(pick.request.value)!;
@@ -1476,6 +1592,7 @@ export class AgentPicks {
   /** A Cursor pick's walk in main, and what it came to. */
   private goCursor(key: string, pick: Pick): void {
     pick.state = "sending";
+    pick.startedAt = this.deps.now();
     const request = cursorPickOf(pick.request)!;
     const scope = { terminalID: pick.binding.terminalID, session: pick.binding.session };
     const run = pick.binding.run ?? null;
@@ -1586,12 +1703,31 @@ export class AgentPicks {
           }
         }
       } else if (pick.state === "sent" && claudeCompact(pick)) {
+        // Settle immediately if the latest in-scope transcript already confirmed or failed this compaction.
+        const latest = this.values.get(key);
+        if (latest !== undefined && inScope(latest, pick.binding)) {
+          if (this.confirms(pick, latest)) {
+            picks.delete(kind);
+            changed = true;
+            continue;
+          }
+          if (this.compactFailed(pick, latest)) {
+            this.endCompact(key, pick);
+            changed = true;
+            continue;
+          }
+        }
+        // If the pane closed or moved to another run or session, drop the stale compact quietly without blaming the new run.
+        if (context === null || !sameBinding(pick.binding, context.binding)) {
+          picks.delete(kind);
+          changed = true;
+          continue;
+        }
         // Claude may have queued it behind a long turn (or be compacting): the ring
         // spins while it works, only through the periods that can be
         // its own (compactTurns), and never past compactLimitMs from the send.
         const now = this.deps.now();
-        if (context !== null && sameBinding(pick.binding, context.binding)) observeCompact(pick, context.status, now);
-        else pick.working = false;
+        observeCompact(pick, context.status, now);
         const end = compactEnd(pick);
         if (now >= end.at) {
           if (end.failed) this.endCompact(key, pick);
@@ -1638,6 +1774,7 @@ export class AgentPicks {
     if (pick.agent === "grok" && !isModelPickRequest(pick.request)) return this.goGrok(key, pick);
     if (pick.agent === "opencode") return this.goOpenCode(key, pick);
     pick.state = "sending";
+    pick.startedAt = this.deps.now();
     // Compact's mark: the transcript as read now, when its command goes (not at the press, not while it was held).
     const values = this.values.get(key);
     pick.mark = pick.request.kind === "compact" && values !== undefined && inScope(values, pick.binding) ? readMark(values) : null;
@@ -1710,6 +1847,13 @@ export class AgentPicks {
         pick.onSent?.();
         // A compaction the transcript showed while Compact was still on its way confirms it now.
         if (pick.request.kind === "compact" && this.confirmNow(key, pick)) return;
+        // If Claude was already working when the send settled (queued behind a turn or already compacting), observe it now.
+        if (claudeCompact(pick) && this.picks.get(key)?.get("compact") === pick) {
+          const current = this.contexts.get(key);
+          if (current !== undefined && sameBinding(pick.binding, current.binding) && (current.status === "working" || current.status === "blocked")) {
+            observeCompact(pick, current.status, pick.sentAt);
+          }
+        }
         this.changed();
       },
       (failure: unknown) => {
@@ -1933,6 +2077,7 @@ export class AgentPicks {
     this.modelLines.clear();
     this.notes.clear();
     this.keptNotes.clear();
+    this.failedCompacts.clear();
     this.confirmed.clear();
     this.turns.clear();
     this.starts.clear();

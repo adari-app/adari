@@ -14,7 +14,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { sendBound, type SendSite } from "../src/main/herdr/send";
 import { decodeSessionTopology, type AgentInfo, type TopologyPaneInfo } from "../src/main/herdr/wire";
 import { isCompactCommand, isSendBinding, notAtPromptText, type SendBinding } from "../src/shared/send-binding";
-import { AgentSettingsReader } from "../src/shared/agent-settings";
+import { AgentSettingsReader, readMark, tapReader } from "../src/shared/agent-settings";
+import { ChatFeed, type TranscriptFileReader } from "../src/shared/chat/feed";
+import { emptyTimeline } from "../src/shared/chat/model";
 import type { DraftInput } from "../src/shared/drafts";
 import { pickScreenOf } from "./support/pick-screens";
 
@@ -33,8 +35,10 @@ const {
   compactLimitMs,
   compactQueuedText,
   compactWaitMs,
+  turnAnchor,
 } = await import("../src/renderer/components/agent-picks");
 type PickContext = import("../src/renderer/components/agent-picks").PickContext;
+const { ChatUpdates } = await import("../src/renderer/chat/chat-state");
 const { Composer } = await import("../src/renderer/components/MainPane");
 const { composerDrafts } = await import("../src/renderer/components/composer-drafts");
 const { draftPersistence } = await import("../src/renderer/components/draft-persistence");
@@ -446,5 +450,627 @@ describe("a Compact that does not land stops spinning", () => {
     picks.sync(key, ctx("done"));
     expect(picks.confirmations(key, "turn-2")).toEqual([]);
     expect(picks.note(key)).toBeNull();
+  });
+
+  it("clears a stale compact-failed note when delayed transcript catch-up delivers a newer compaction boundary and subsequent turn", async () => {
+    const clock = { now: 1_000 };
+    const picks = picksAt(clock);
+    // Transcript before /compact: prior turn usage at offset 10_000, no compaction yet.
+    picks.receive(key, settings(null, { used: 140_000, usedAt: 10_000 }), "turn-1");
+    picks.pick(ctx("done"), compact);
+    await flush();
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // Two working periods run (e.g. a queued turn and compaction) while transcript catch-up lags past compactGraceMs.
+    clock.now += 10_000;
+    picks.sync(key, ctx("working"));
+    clock.now += 20_000;
+    picks.sync(key, ctx("done"));
+    clock.now += 5_000;
+    picks.sync(key, ctx("working"));
+    clock.now += 47_000;
+    picks.sync(key, ctx("done"));
+    const expiry = picks.nextExpiry(key);
+    expect(expiry).not.toBeNull();
+    clock.now = expiry!;
+    picks.sync(key, ctx("done"));
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.note(key)).toBe(compactFailedText);
+    expect(picks.noteKept(key)).toBe(true);
+
+    // Non-compacting update still keeps the note.
+    picks.receive(key, settings(null, { used: 150_000, usedAt: 12_000 }), "turn-2");
+    expect(picks.note(key)).toBe(compactFailedText);
+
+    // Delayed transcript catch-up lands with Conversation compacted (compactedAt: 18_000) and a subsequent 47s turn (usedAt: 24_000).
+    picks.receive(key, settings(18_000, { used: 42_000, usedAt: 24_000 }), "turn-3");
+    expect(picks.note(key)).toBeNull();
+    expect(picks.noteKept(key)).toBe(false);
+  });
+
+  it("keeps compact-failed note when only an older compaction or a newer compaction error is present, and clears once a newer compaction lands", async () => {
+    const clock = { now: 1_000 };
+    const picks = picksAt(clock);
+    // An older compaction already existed at 5_000 before this turn at 10_000.
+    picks.receive(key, settings(5_000, { used: 90_000, usedAt: 10_000 }), "turn-1");
+    picks.pick(ctx("done"), compact);
+    await flush();
+
+    // Explicit compaction error at 12_000 ends the wait and sets compactFailedText.
+    picks.receive(key, settings(5_000, { used: 90_000, usedAt: 10_000, compactFailedAt: 12_000 }), "turn-1");
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.note(key)).toBe(compactFailedText);
+
+    // Another turn without a newer compaction (compactedAt still 5_000 < compactFailedAt 12_000) keeps the note.
+    picks.receive(key, settings(5_000, { used: 95_000, usedAt: 14_000, compactFailedAt: 12_000 }), "turn-2");
+    expect(picks.note(key)).toBe(compactFailedText);
+
+    // A newer compaction boundary at 20_000 (> 12_000) clears the stale failure note automatically.
+    picks.receive(key, settings(20_000, { used: null, usedAt: 20_000, compactFailedAt: 12_000 }), "turn-3");
+    expect(picks.note(key)).toBeNull();
+    expect(picks.noteKept(key)).toBe(false);
+  });
+
+  it("settles a cold-chat Claude compact when the first transcript read arrives after work completed on a compaction boundary", async () => {
+    const clock = { now: 1_000 };
+    const picks = picksAt(clock);
+    // No receive() yet (cold chat): pick.mark starts as null.
+    picks.pick(ctx("done"), compact);
+    await flush();
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // Claude runs the compaction period and returns to done before the first transcript update arrives.
+    clock.now += 5_000;
+    picks.sync(key, ctx("working"));
+    clock.now += 15_000;
+    picks.sync(key, ctx("done"));
+
+    // First transcript read ends on the completed compaction boundary (used: null, compactedAt === usedAt).
+    picks.receive(key, settings(30_000, { used: null, usedAt: 30_000 }), "turn-2");
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.note(key)).toBeNull();
+
+    // Even if a subsequent turn runs afterward, no stale failure fires.
+    clock.now += 10_000;
+    picks.sync(key, ctx("working"));
+    clock.now += 47_000;
+    picks.sync(key, ctx("done"));
+    clock.now += compactGraceMs + 1_000;
+    picks.sync(key, ctx("done"));
+    expect(picks.note(key)).toBeNull();
+  });
+
+  it("drops a stale sent Claude compact quietly when the pane moves to another run instead of blaming the new run", async () => {
+    const clock = { now: 1_000 };
+    const picks = picksAt(clock);
+    picks.receive(key, settings(null, { used: 80_000, usedAt: 10_000 }), "turn-1");
+    picks.pick(ctx("done"), compact);
+    await flush();
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    const nextRun: PickContext = {
+      ...ctx("done"),
+      binding: { ...binding, run: { connection: 2, arrival: 2 } },
+    };
+    clock.now += compactLimitMs + 1_000;
+    picks.sync(key, nextRun);
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.compacting(key, nextRun.binding)).toBeNull();
+    expect(picks.note(key)).toBeNull();
+  });
+
+  it("observes an already-working Claude pane as soon as the compact send resolves", async () => {
+    const clock = { now: 1_000 };
+    let finishSend!: () => void;
+    const picks = new AgentPicks({
+      send: () =>
+        new Promise<void>((resolve) => {
+          finishSend = resolve;
+        }),
+      copy: () => undefined,
+      now: () => clock.now,
+    });
+    picks.receive(key, settings(null, { used: 80_000, usedAt: 10_000 }), "turn-1");
+    picks.pick(ctx("done"), compact);
+    // Pane transitions to working while sendToPane is still in flight.
+    clock.now = 1_500;
+    picks.sync(key, ctx("working"));
+    finishSend();
+    await flush();
+
+    // Returning to done ends period 1; a second working->done starts the grace countdown.
+    clock.now = 10_000;
+    picks.sync(key, ctx("done"));
+    clock.now = 12_000;
+    picks.sync(key, ctx("working"));
+    clock.now = 15_000;
+    picks.sync(key, ctx("done"));
+    expect(picks.nextExpiry(key)).toBe(15_000 + compactGraceMs);
+  });
+
+  it("cold-chat ordering (a): real compaction boundary arriving while send is pending confirms success instead of becoming baseline", async () => {
+    const clock = { now: 10_000 };
+    let finishSend!: () => void;
+    const picks = new AgentPicks({
+      send: () =>
+        new Promise<void>((resolve) => {
+          finishSend = resolve;
+        }),
+      copy: () => undefined,
+      now: () => clock.now,
+    });
+    // Cold chat: no prior receive(). Send stays pending while Claude compacts.
+    picks.pick(ctx("done"), compact);
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // Real boundary arrives while send is still in flight.
+    clock.now = 12_000;
+    picks.receive(key, settings(30_000, { used: null, usedAt: 30_000, compactedTime: 12_000 }), "turn-2");
+    finishSend();
+    await flush();
+
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.note(key)).toBeNull();
+    // Later turns do not trigger a false failure.
+    clock.now = 60_000;
+    picks.sync(key, ctx("working"));
+    clock.now = 70_000;
+    picks.sync(key, ctx("done"));
+    clock.now += compactGraceMs + 1_000;
+    picks.sync(key, ctx("done"));
+    expect(picks.note(key)).toBeNull();
+  });
+
+  it("cold-chat ordering (b): first read after one working period with boundary plus later usage confirms success", async () => {
+    const clock = { now: 1_700_000_100_000 };
+    const picks = picksAt(clock);
+    picks.pick(ctx("done"), compact);
+    await flush();
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // One working period runs (compaction + immediate follow-up turn).
+    clock.now += 5_000;
+    picks.sync(key, ctx("working"));
+    clock.now += 47_000;
+    picks.sync(key, ctx("done"));
+
+    // Parse real JSONL lines with post-send timestamp via AgentSettingsReader.
+    const reader = new AgentSettingsReader("claude");
+    reader.line(
+      JSON.stringify({
+        type: "system",
+        subtype: "compact_boundary",
+        content: "Conversation compacted",
+        timestamp: new Date(1_700_000_106_000).toISOString(),
+        isSidechain: false,
+        sessionId: "session-1",
+      }),
+      18_000,
+    );
+    reader.line(
+      JSON.stringify({
+        type: "assistant",
+        timestamp: new Date(1_700_000_150_000).toISOString(),
+        isSidechain: false,
+        message: { model: "claude-opus-5-5", usage: { input_tokens: 42_000, output_tokens: 500 } },
+      }),
+      24_000,
+    );
+    expect(reader.settings.compactedAt).toBe(18_000);
+    expect(reader.settings.compactedTime).toBe(1_700_000_106_000);
+    expect(reader.settings.used).toBe(42_500);
+    expect(reader.settings.usedAt).toBe(24_000);
+
+    picks.receive(key, { ...reader.settings, scope: settings(null).scope }, JSON.stringify([1_700_000_150, "msg-2"]));
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.note(key)).toBeNull();
+  });
+
+  it("cold-chat ordering (c): cold first read with an explicit compaction error after one period reports failure promptly", async () => {
+    const clock = { now: 10_000 };
+    const picks = picksAt(clock);
+    picks.pick(ctx("done"), compact);
+    await flush();
+
+    // One working period ends, then first read carries Claude's compaction error.
+    clock.now += 5_000;
+    picks.sync(key, ctx("working"));
+    clock.now += 3_000;
+    picks.sync(key, ctx("done"));
+
+    const reader = new AgentSettingsReader("claude");
+    reader.line(
+      JSON.stringify({
+        type: "system",
+        subtype: "local_command",
+        content: "Error: Compaction failed: API error",
+        isSidechain: false,
+        sessionId: "session-1",
+      }),
+      12_000,
+    );
+    picks.receive(key, { ...reader.settings, scope: settings(null).scope }, "turn-2");
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.note(key)).toBe(compactFailedText);
+    expect(picks.noteKept(key)).toBe(true);
+  });
+
+  it("cold-chat ordering (d): old historical boundary followed by usage without post-send evidence does not count as success from period count alone", async () => {
+    const clock = { now: 1_700_000_200_000 };
+    const picks = picksAt(clock);
+    picks.pick(ctx("done"), compact);
+    await flush();
+
+    // Two working periods run, neither of which compacted.
+    for (let i = 0; i < 2; i += 1) {
+      clock.now += 5_000;
+      picks.sync(key, ctx("working"));
+      clock.now += 5_000;
+      picks.sync(key, ctx("done"));
+    }
+
+    // First read only contains an old historical compaction (before send) followed by newer usage.
+    picks.receive(
+      key,
+      settings(3_000, { used: 40_000, usedAt: 4_000, compactedTime: 1_700_000_050_000 }),
+      JSON.stringify([1_700_000_215, "turn-after"]),
+    );
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // Without a genuinely newer compaction boundary, the grace expiry reports failure.
+    const expiry = picks.nextExpiry(key);
+    expect(expiry).not.toBeNull();
+    clock.now = expiry!;
+    picks.sync(key, ctx("done"));
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.note(key)).toBe(compactFailedText);
+  });
+
+  it("history backfill with an older boundary does not clear a genuine compact timeout failure note; a genuinely newer boundary does", async () => {
+    const clock = { now: 1_000 };
+    const picks = picksAt(clock);
+    // Tail read before Compact: usage at 10_000, no compaction loaded in tail yet.
+    picks.receive(key, settings(null, { used: 120_000, usedAt: 10_000 }), "turn-1");
+    picks.pick(ctx("done"), compact);
+    await flush();
+
+    // Genuine timeout after 2 periods + grace with no compaction.
+    for (let i = 0; i < 2; i += 1) {
+      clock.now += 5_000;
+      picks.sync(key, ctx("working"));
+      clock.now += 5_000;
+      picks.sync(key, ctx("done"));
+    }
+    clock.now = picks.nextExpiry(key)!;
+    picks.sync(key, ctx("done"));
+    expect(picks.note(key)).toBe(compactFailedText);
+
+    // Load earlier (history backfill) brings an older boundary at offset 5_000 (< send mark 10_000).
+    picks.receive(key, settings(5_000, { used: 120_000, usedAt: 10_000 }), "turn-1");
+    expect(picks.note(key)).toBe(compactFailedText);
+    expect(picks.noteKept(key)).toBe(true);
+
+    // A genuinely newer in-scope boundary at offset 12_000 (> 10_000) clears the failure note.
+    picks.receive(key, settings(12_000, { used: null, usedAt: 12_000 }), "turn-2");
+    expect(picks.note(key)).toBeNull();
+    expect(picks.noteKept(key)).toBe(false);
+  });
+
+  it("in a single batched update, a newer compact error wins over an earlier boundary, while a newer boundary wins over an earlier error", async () => {
+    // Case 1: boundary at 12_000 + newer compaction error at 14_000 in the same update -> failure.
+    const clock1 = { now: 1_000 };
+    const picks1 = picksAt(clock1);
+    picks1.receive(key, settings(null, { used: 90_000, usedAt: 10_000 }), "turn-1");
+    picks1.pick(ctx("done"), compact);
+    await flush();
+    picks1.receive(key, settings(12_000, { used: 90_000, usedAt: 12_000, compactFailedAt: 14_000 }), "turn-2");
+    expect(picks1.compacting(key, binding)).toBeNull();
+    expect(picks1.note(key)).toBe(compactFailedText);
+
+    // Also verify send-confirmation path (arriving while send is in flight) reports failure when error > boundary.
+    const clock1b = { now: 1_000 };
+    let finishSend!: () => void;
+    const picks1b = new AgentPicks({
+      send: () =>
+        new Promise<void>((resolve) => {
+          finishSend = resolve;
+        }),
+      copy: () => undefined,
+      now: () => clock1b.now,
+    });
+    picks1b.receive(key, settings(null, { used: 90_000, usedAt: 10_000 }), "turn-1");
+    picks1b.pick(ctx("done"), compact);
+    picks1b.receive(key, settings(12_000, { used: 90_000, usedAt: 12_000, compactFailedAt: 14_000 }), "turn-2");
+    finishSend();
+    await flush();
+    expect(picks1b.compacting(key, binding)).toBeNull();
+    expect(picks1b.note(key)).toBe(compactFailedText);
+
+    // Case 2: compaction error at 12_000 + newer boundary at 14_000 in the same update -> success.
+    const clock2 = { now: 1_000 };
+    const picks2 = picksAt(clock2);
+    picks2.receive(key, settings(null, { used: 90_000, usedAt: 10_000 }), "turn-1");
+    picks2.pick(ctx("done"), compact);
+    await flush();
+    picks2.receive(key, settings(14_000, { used: null, usedAt: 14_000, compactFailedAt: 12_000 }), "turn-2");
+    expect(picks2.compacting(key, binding)).toBeNull();
+    expect(picks2.note(key)).toBeNull();
+  });
+});
+
+describe("loading snapshots preserve unknown Compact baseline until the first real transcript read", () => {
+  const scope = { terminalID: "t1", session: "session-1" };
+  const encoder = new TextEncoder();
+
+  /** Real ChatFeed + tapReader + AgentSettingsReader with a controllable transcript lookup gate. */
+  function gatedFeed(initialContent: string) {
+    let content = initialContent;
+    let releaseLookup!: () => void;
+    const lookupGate = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
+    const base: TranscriptFileReader<{ readonly format: "claude"; readonly id: string }> = {
+      locate: async () => {
+        await lookupGate;
+        return "/tmp/fake-claude-session.jsonl";
+      },
+      size: async () => encoder.encode(content).byteLength,
+      read: async (_path, offset, maxBytes) => {
+        const bytes = encoder.encode(content);
+        return bytes.slice(offset, offset + maxBytes);
+      },
+    };
+    const reader = new AgentSettingsReader("claude");
+    const tapped = tapReader(base, reader, () => undefined);
+    const feed = new ChatFeed(tapped, { pollIntervalMs: 60_000 });
+    return {
+      feed,
+      reader,
+      release: () => releaseLookup(),
+      setContent: (next: string) => {
+        content = next;
+      },
+    };
+  }
+
+  function claudeHistoryFile(options: { readonly boundaryMs?: number; readonly errorMs?: number; readonly usageMs?: number }): string {
+    const lines: string[] = [];
+    if (options.boundaryMs !== undefined) {
+      lines.push(
+        JSON.stringify({
+          type: "system",
+          subtype: "compact_boundary",
+          content: "Conversation compacted",
+          timestamp: new Date(options.boundaryMs).toISOString(),
+          isSidechain: false,
+          sessionId: "session-1",
+        }),
+      );
+    }
+    if (options.errorMs !== undefined) {
+      lines.push(
+        JSON.stringify({
+          type: "system",
+          subtype: "local_command",
+          content: "Error: Compaction failed: API error",
+          timestamp: new Date(options.errorMs).toISOString(),
+          isSidechain: false,
+          sessionId: "session-1",
+        }),
+      );
+    }
+    if (options.usageMs !== undefined) {
+      lines.push(
+        JSON.stringify({
+          type: "assistant",
+          timestamp: new Date(options.usageMs).toISOString(),
+          isSidechain: false,
+          message: { model: "claude-opus-5-5", usage: { input_tokens: 40_000, output_tokens: 400 } },
+        }),
+      );
+    }
+    return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
+  }
+
+  it("(a) dispatch BEFORE loading, then first real read has old timestamped boundary + usage: stays running, second click blocked", async () => {
+    const dispatchMs = Date.parse("2026-12-12T05:00:55.800Z");
+    const clock = { now: dispatchMs };
+    const sent: string[] = [];
+    const picks = new AgentPicks({ send: async (_h, _p, text) => void sent.push(text), copy: () => undefined, now: () => clock.now });
+    const { feed, reader, release } = gatedFeed(
+      claudeHistoryFile({
+        // Precise ISO boundary 600ms before dispatch and usage 200ms before dispatch: both predate send.
+        boundaryMs: Date.parse("2026-12-12T05:00:55.200Z"),
+        usageMs: Date.parse("2026-12-12T05:00:55.600Z"),
+      }),
+    );
+
+    // Dispatch BEFORE loading snapshot arrives.
+    picks.pick(ctx("done"), compact);
+    await flush();
+    expect(sent).toEqual(["/compact"]);
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    const seenStatuses: string[] = [];
+    const off = feed.subscribe((update) => {
+      seenStatuses.push(update.state.status);
+      // Forward raw settings even on loading (testing AgentPicks's own unread guard directly).
+      picks.receive(key, { ...reader.settings, scope }, turnAnchor(update.timeline.turns));
+    });
+    feed.start({ format: "claude", id: "session-1" }, []);
+    expect(seenStatuses).toEqual(["loading"]);
+    expect(reader.settings.unread).toBe(true);
+
+    // Complete first real read.
+    release();
+    await flush();
+    off();
+    feed.stop();
+
+    expect(seenStatuses).toContain("live");
+    expect(reader.settings.unread).toBeUndefined();
+    expect(picks.compacting(key, binding)).toBe("running");
+    expect(picks.note(key)).toBeNull();
+    // Second click while still compacting is blocked.
+    picks.pick(ctx("done"), compact);
+    await flush();
+    expect(sent).toEqual(["/compact"]);
+  });
+
+  it("(b) dispatch AFTER loading, then first real read has old timestamped boundary + usage: stays running, second click blocked", async () => {
+    const dispatchMs = Date.parse("2026-12-12T05:00:55.800Z");
+    const clock = { now: dispatchMs };
+    const sent: string[] = [];
+    const picks = new AgentPicks({ send: async (_h, _p, text) => void sent.push(text), copy: () => undefined, now: () => clock.now });
+    const { feed, reader, release } = gatedFeed(
+      claudeHistoryFile({
+        boundaryMs: Date.parse("2026-12-12T05:00:01.000Z"),
+        usageMs: Date.parse("2026-12-12T05:00:02.000Z"),
+      }),
+    );
+
+    const off = feed.subscribe((update) => {
+      picks.receive(key, { ...reader.settings, scope }, turnAnchor(update.timeline.turns));
+    });
+    feed.start({ format: "claude", id: "session-1" }, []);
+    expect(reader.settings.unread).toBe(true);
+
+    // Dispatch AFTER loading snapshot arrived (while lookup is still open).
+    picks.pick(ctx("done"), compact);
+    await flush();
+    expect(sent).toEqual(["/compact"]);
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // Complete first real read.
+    release();
+    await flush();
+    off();
+    feed.stop();
+
+    expect(picks.compacting(key, binding)).toBe("running");
+    expect(picks.note(key)).toBeNull();
+    // Second click is blocked.
+    picks.pick(ctx("done"), compact);
+    await flush();
+    expect(sent).toEqual(["/compact"]);
+  });
+
+  it("(c) old timestamped error on first read after loading does not immediately fail the new command", async () => {
+    const dispatchMs = Date.parse("2026-12-12T05:00:55.800Z");
+    const clock = { now: dispatchMs };
+    const picks = new AgentPicks({ send: async () => undefined, copy: () => undefined, now: () => clock.now });
+    const { feed, reader, release } = gatedFeed(
+      claudeHistoryFile({
+        // Precise ISO error 600ms before dispatch, at the very end of the file.
+        errorMs: Date.parse("2026-12-12T05:00:55.200Z"),
+      }),
+    );
+
+    const off = feed.subscribe((update) => {
+      picks.receive(key, { ...reader.settings, scope }, turnAnchor(update.timeline.turns));
+    });
+    feed.start({ format: "claude", id: "session-1" }, []);
+
+    picks.pick(ctx("done"), compact);
+    await flush();
+
+    release();
+    await flush();
+    off();
+    feed.stop();
+
+    expect(picks.compacting(key, binding)).toBe("running");
+    expect(picks.note(key)).toBeNull();
+  });
+
+  it("(d) timeout expiring before first read after loading preserves the timeout note when the first read brings an old boundary", async () => {
+    const dispatchMs = Date.parse("2026-12-12T05:00:55.800Z");
+    const clock = { now: dispatchMs };
+    const picks = new AgentPicks({ send: async () => undefined, copy: () => undefined, now: () => clock.now });
+    const { feed, reader, release } = gatedFeed(
+      claudeHistoryFile({
+        boundaryMs: Date.parse("2026-12-12T05:00:01.000Z"),
+        usageMs: Date.parse("2026-12-12T05:00:02.000Z"),
+      }),
+    );
+
+    const off = feed.subscribe((update) => {
+      picks.receive(key, { ...reader.settings, scope }, turnAnchor(update.timeline.turns));
+    });
+    feed.start({ format: "claude", id: "session-1" }, []);
+
+    picks.pick(ctx("done"), compact);
+    await flush();
+
+    // Two working periods and grace expire BEFORE the first real read completes.
+    for (let i = 0; i < 2; i += 1) {
+      clock.now += 5_000;
+      picks.sync(key, ctx("working"));
+      clock.now += 5_000;
+      picks.sync(key, ctx("done"));
+    }
+    clock.now = picks.nextExpiry(key)!;
+    picks.sync(key, ctx("done"));
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.note(key)).toBe(compactFailedText);
+
+    // First real read lands with only the old historical boundary: timeout note must be preserved.
+    release();
+    await flush();
+    off();
+    feed.stop();
+
+    expect(picks.note(key)).toBe(compactFailedText);
+    expect(picks.noteKept(key)).toBe(true);
+
+    // A genuinely newer boundary later clears the note.
+    picks.receive(key, settings(99_000, { used: null, usedAt: 99_000, compactedTime: clock.now + 1_000 }), "turn-next");
+    expect(picks.note(key)).toBeNull();
+  });
+
+  it("(e) genuinely read empty file (readMark = -1 from an actual read, not loading) settles on a real post-dispatch boundary", async () => {
+    const dispatchMs = Date.parse("2026-12-12T05:00:55.800Z");
+    const clock = { now: dispatchMs };
+    const picks = new AgentPicks({ send: async () => undefined, copy: () => undefined, now: () => clock.now });
+    const { feed, reader, release } = gatedFeed("");
+
+    const off = feed.subscribe((update) => {
+      picks.receive(key, { ...reader.settings, scope }, turnAnchor(update.timeline.turns));
+    });
+    feed.start({ format: "claude", id: "session-1" }, []);
+    expect(reader.settings.unread).toBe(true);
+
+    // Complete real read of a genuinely empty 0-byte file.
+    release();
+    await flush();
+    off();
+    feed.stop();
+
+    expect(reader.settings.unread).toBeUndefined();
+    expect(readMark(reader.settings)).toBe(-1);
+
+    // Dispatch Compact after the empty file was actually read, then deliver a real boundary at offset 0.
+    picks.pick(ctx("done"), compact);
+    await flush();
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    picks.receive(key, settings(0, { used: null, usedAt: 0, compactedTime: dispatchMs + 1_000 }), "turn-1");
+    expect(picks.compacting(key, binding)).toBeNull();
+    expect(picks.note(key)).toBeNull();
+  });
+
+  it("ChatUpdates withholds loading snapshots from agentPicks, retaining any last real in-scope position on reconnect", () => {
+    agentPicks.clear();
+    const state = new ChatUpdates();
+    const follow = state.follow("mac-a", "p1");
+    const prior = settings(null, { used: 64_000, usedAt: 10_000 });
+    state.receive({ hostId: "mac-a", paneId: "p1", follow, state: { status: "live" }, timeline: emptyTimeline, settings: prior });
+    expect(agentPicks.known(key, binding)?.usedAt).toBe(10_000);
+
+    // Loading snapshot carrying empty settings (even without `unread` flag) does not overwrite the last real position.
+    const emptyLoading = settings(null, { model: null, modelLabel: null, effort: null, used: null, usedAt: null });
+    state.receive({ hostId: "mac-a", paneId: "p1", follow, state: { status: "loading" }, timeline: emptyTimeline, settings: emptyLoading });
+    expect(agentPicks.known(key, binding)?.usedAt).toBe(10_000);
+    state.unfollow("mac-a", "p1", follow);
   });
 });

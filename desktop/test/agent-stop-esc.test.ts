@@ -30,6 +30,7 @@ const { escapeOwners } = await import("../src/renderer/components/escape-owners"
 const { ContextMenu } = await import("../src/renderer/components/ContextMenu");
 const { ChipMenu } = await import("../src/renderer/components/AgentChips");
 const { ContextRing } = await import("../src/renderer/components/ContextRing");
+const { PairPhoneModal } = await import("../src/renderer/components/PairPhoneModal");
 const { ConfirmClose } = await import("../src/renderer/split/ConfirmClose");
 const { ChatView, PictureViewer, pictureViewer } = await import("../src/renderer/chat/ChatView");
 
@@ -265,6 +266,23 @@ describe("Esc while something on top owns it closes that thing and sends nothing
     expect(button().props["aria-expanded"]).toBe(false);
     expect(stops).toEqual([]);
     ring.unmount();
+    c.ui.unmount();
+  });
+
+  it("Escape dismisses pairing through native cancel without stopping the working chat", () => {
+    const c = chatBox();
+    const onClose = vi.fn();
+    const dialog = new HookHost(PairPhoneModal, { machines: [], onClose });
+    dialog.render();
+    const box = elements(dialog.tree).find(e => e.type === "dialog")!;
+    active = box;
+    expect(escapeOwners.any()).toBe(true);
+    const event = press("Escape", {}, box.props["onKeyDown"] as (event: unknown) => void);
+    expect(event.defaultPrevented).toBe(false);
+    (box.props["onCancel"] as () => void)();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(stops).toEqual([]);
+    dialog.unmount();
     c.ui.unmount();
   });
 

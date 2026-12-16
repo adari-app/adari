@@ -150,12 +150,12 @@ describe("the open-link path", () => {
   it("the renderer's openLink sends only http and https", () => {
     const sent: string[] = [];
     const bridge = { openLink: (url: string) => void sent.push(url) };
-    expect(openLink("https://example.invalid/x", bridge)).toBe(true);
-    expect(openLink("http://example.invalid/y", bridge)).toBe(true);
-    expect(openLink("javascript:alert(1)", bridge)).toBe(false);
-    expect(openLink("file:///etc/passwd", bridge)).toBe(false);
-    expect(openLink("adari://open", bridge)).toBe(false);
-    expect(openLink("https://example.invalid/z", {})).toBe(false);
+    expect(openLink("https://example.invalid/x", {}, bridge)).toBe(true);
+    expect(openLink("http://example.invalid/y", {}, bridge)).toBe(true);
+    expect(openLink("javascript:alert(1)", {}, bridge)).toBe(false);
+    expect(openLink("file:///etc/passwd", {}, bridge)).toBe(false);
+    expect(openLink("adari://open", {}, bridge)).toBe(false);
+    expect(openLink("https://example.invalid/z", {}, {})).toBe(false);
     expect(sent).toEqual(["https://example.invalid/x", "http://example.invalid/y"]);
   });
 

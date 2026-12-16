@@ -7863,10 +7863,10 @@
       "a": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list",
+          " ☐ Q01",
+          "Q01: list",
           "/tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
@@ -7879,18 +7879,18 @@
           "  4. Chat about this"
         ],
         "words": {
-          "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
-          "body": "☐ Q95\nQ95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "body": "☐ Q01\nQ01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
           "options": "1. The notes folder\nList the sample folder's notes with line numbers, newest first.\n2. The logs folder\nList the sample folder's logs and say how many there are.\n3. Type something.\n4. Chat about this"
         }
       },
       "b": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
+          " ☐ Q01",
+          "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
         "options": [
           "  1. The notes folder",
@@ -7901,8 +7901,8 @@
           "  4. Chat about this"
         ],
         "words": {
-          "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
-          "body": "☐ Q95\nQ95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "body": "☐ Q01\nQ01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
           "options": "1. The notes folder\nList the sample folder's notes with line numbers, newest first.\n2. The logs folder\nList the sample folder's logs and say how many there are.\n3. Type something.\n4. Chat about this"
         }
       },
@@ -13889,10 +13889,10 @@
       "a": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          " ☐ Q01",
+          "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
         "options": [
@@ -13908,7 +13908,7 @@
         "words": {
           "question": null,
           "questionRows": [
-            "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
           ],
           "body": null,
@@ -13918,10 +13918,10 @@
       "b": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
+          " ☐ Q01",
+          "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
         "options": [
           "  1. The notes folder",
@@ -13932,8 +13932,8 @@
           "  4. Chat about this"
         ],
         "words": {
-          "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
-          "body": "☐ Q95\nQ95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "body": "☐ Q01\nQ01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
           "options": "1. The notes folder\nList the sample folder's notes with line numbers, newest first.\n2. The logs folder\nList the sample folder's logs and say how many there are.\n3. Type something.\n4. Chat about this"
         }
       },
@@ -13945,10 +13945,10 @@
       "a": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          " ☐ Q01",
+          "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
         "options": [
@@ -13964,7 +13964,7 @@
         "words": {
           "question": null,
           "questionRows": [
-            "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
           ],
           "body": null,
@@ -13974,10 +13974,10 @@
       "b": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
+          " ☐ Q01",
+          "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
         "options": [
           "  1. The notes folder",
@@ -13988,8 +13988,8 @@
           "  4. Chat about this"
         ],
         "words": {
-          "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
-          "body": "☐ Q95\nQ95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "body": "☐ Q01\nQ01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
           "options": "1. The notes folder\nList the sample folder's notes with line numbers, newest first.\n2. The logs folder\nList the sample folder's logs and say how many there are.\n3. Type something.\n4. Chat about this"
         }
       },
@@ -14001,10 +14001,10 @@
       "a": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          " ☐ Q01",
+          "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
         "options": [
@@ -14020,7 +14020,7 @@
         "words": {
           "question": null,
           "questionRows": [
-            "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
           ],
           "body": null,
@@ -14030,10 +14030,10 @@
       "b": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
+          " ☐ Q01",
+          "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
         "options": [
           "  1. The notes folder",
@@ -14044,8 +14044,8 @@
           "  4. Chat about this"
         ],
         "words": {
-          "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
-          "body": "☐ Q95\nQ95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "body": "☐ Q01\nQ01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
           "options": "1. The notes folder\nList the sample folder's notes with line numbers, newest first.\n2. The logs folder\nList the sample folder's logs and say how many there are.\n3. Type something.\n4. Chat about this"
         }
       },
@@ -14057,10 +14057,10 @@
       "a": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          " ☐ Q01",
+          "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
         "options": [
@@ -14076,7 +14076,7 @@
         "words": {
           "question": null,
           "questionRows": [
-            "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
           ],
           "body": null,
@@ -14086,10 +14086,10 @@
       "b": {
         "rules": 2,
         "paneID": "w1:p1",
-        "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+        "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
         "body": [
-          " ☐ Q95",
-          "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
+          " ☐ Q01",
+          "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?"
         ],
         "options": [
           "  1. The notes folder",
@@ -14100,8 +14100,8 @@
           "  4. Chat about this"
         ],
         "words": {
-          "question": "Q95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
-          "body": "☐ Q95\nQ95: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "question": "Q01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
+          "body": "☐ Q01\nQ01: list /tmp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa first?",
           "options": "1. The notes folder\nList the sample folder's notes with line numbers, newest first.\n2. The logs folder\nList the sample folder's logs and say how many there are.\n3. Type something.\n4. Chat about this"
         }
       },

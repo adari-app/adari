@@ -145,7 +145,7 @@ export interface SeamJoin {
 /** Known line types that carry nothing for the timeline. */
 export const bookkeeping = new Set([
   "system", "mode", "permission-mode", "atis-latch", "last-prompt", "api-request",
-  "api-request-blob", "api-request-shape", "queue-operation", "tools-used",
+  "api-request-blob", "api-request-shape", "tools-used",
   "summary", "agent-name", "cost-state",
 ]);
 
@@ -352,8 +352,16 @@ export class ClaudeTranscriptParser {
         return this.attachment(object);
       case "queue-operation": {
         // The first of the three copies of a task's notice (dedupe is the builder's: by task id).
-        const notified = notificationIn(object.content, parseChatDate(object.timestamp));
-        return notified === null ? LineResult.skipped(type) : LineResult.events([notified]);
+        const time = parseChatDate(object.timestamp);
+        const notified = notificationIn(object.content, time);
+        if (notified !== null) return LineResult.events([notified]);
+        if (object.operation !== "popAll" || ChatJSON.bool(object.isSidechain)) return LineResult.skipped(type);
+        const content = asString(object.content);
+        if (content !== null && isTaskNotificationEnvelope(content)) return LineResult.skipped(type);
+        // Unknown structured content is not proof that the entire queue was pulled without text.
+        if (content === null && object.content != null) return LineResult.skipped(type);
+        const id = nonEmpty(asString(object.uuid)) ?? this.nextID("pop");
+        return LineResult.events([{ type: "queuePopped", id, content, time }]);
       }
       case "system": {
         if (asString(object.subtype) === "local_command") return this.localCommand(object);
@@ -743,11 +751,15 @@ export class ClaudeTranscriptParser {
         const text = asString(block.text);
         if (text === null || text.trim().length === 0) return;
         events.push({ type: "agentText", text: { id, markdown: text, time } });
-      } else if (blockType === "thinking" && showsUpdates) {
-        // What the terminal prints between tool calls; a signature only prints nothing.
+      } else if (blockType === "thinking") {
+        // Empty or signature-only thinking blocks carry no text to show.
         const text = asString(block.thinking);
         if (text === null || text.trim().length === 0) return;
-        events.push({ type: "agentProgress", text: { id, markdown: text, time } });
+        if (showsUpdates) {
+          events.push({ type: "agentProgress", text: { id, markdown: text, time } });
+        } else {
+          events.push({ type: "agentThinking", thinking: { id, text, time, streaming: false } });
+        }
       } else if (blockType === "tool_use") {
         const callID = asString(block.id);
         const name = asString(block.name);
@@ -862,6 +874,11 @@ const recentEnvelopeLimit = 16;
 
 const taskNotificationClose = "</task-notification>";
 
+/** A queue notice may have no task id (for example a timer). It is still not a user's prompt. */
+export function isTaskNotificationEnvelope(text: string): boolean {
+  return text.trimStart().startsWith(taskNotificationOpen) && text.includes(taskNotificationClose);
+}
+
 /**
  * A `<task-notification>` naming a task (a background
  * agent's id, among others) and its status: the event that finishes that agent,
@@ -877,7 +894,7 @@ const taskNotificationClose = "</task-notification>";
  */
 export function taskNotification(text: string, time: number | null): TranscriptEvent | null {
   const lead = text.replace(/^\s+/, "");
-  if (!lead.startsWith(taskNotificationOpen) || !lead.includes(taskNotificationClose)) return null;
+  if (!isTaskNotificationEnvelope(lead)) return null;
   const element = (name: string): string | null => {
     const open = lead.indexOf(`<${name}>`);
     if (open < 0) return null;

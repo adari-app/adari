@@ -61,19 +61,27 @@ function SubagentLine({ agent, renderText }: { agent: ChatSubagent; renderText: 
   );
 }
 
-/** The turn's subagents: the summary line, then one line each. */
+/** The turn's subagents: the summary line (collapsed by default once all finish), then one line each when expanded. */
 export function SubagentsRow({ group, renderText }: { group: ChatSubagents; renderText: RenderText }) {
+  const running = subagentsRunning(group) > 0;
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen ?? running;
   return (
     <div className="subagents">
-      <div className="tr sub-head">
-        <span className="i">{subagentsRunning(group) > 0 ? <span className="spin" /> : <AgentIcon size={14} />}</span>
+      <button type="button" className="tr open-able sub-head" onClick={() => setManualOpen(!open)} aria-expanded={open}>
+        <span className="i">{running ? <span className="spin" /> : <AgentIcon size={14} />}</span>
         <span className="v">{subagentsSummary(group)}</span>
-      </div>
-      <div className="sub-list">
-        {group.agents.map((agent) => (
-          <SubagentLine key={agent.id} agent={agent} renderText={renderText} />
-        ))}
-      </div>
+        <span className="chev">
+          <ChevronRightIcon size={12} />
+        </span>
+      </button>
+      {open ? (
+        <div className="sub-list">
+          {group.agents.map((agent) => (
+            <SubagentLine key={agent.id} agent={agent} renderText={renderText} />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

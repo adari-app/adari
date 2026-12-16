@@ -233,6 +233,13 @@ interface Pending {
   readonly timer: NodeJS.Timeout | null;
 }
 
+const activeCoreConnections = new Set<CoreConnection>();
+
+/** Probes every open herdr-core connection on wake and drops any silent post-sleep link immediately. */
+export async function wakeCoreConnections(timeoutSeconds = 1.5): Promise<void> {
+  await Promise.all([...activeCoreConnections].map((connection) => connection.wake(timeoutSeconds)));
+}
+
 export class CoreConnection {
   /** Bytes kept early, all channels together, at most. */
   static readonly earlyLimit = 4 << 20;
@@ -268,6 +275,7 @@ export class CoreConnection {
   /** Channels this side stopped reading: their late frames are dropped, not kept. */
   private readonly forgotten = new Set<number>();
   private ended: CoreConnectionError | null = null;
+  private wakeInFlight = false;
   private readonly endWaiters: ((error: CoreConnectionError) => void)[] = [];
   /**
    * DATA bytes each kept or routed stream got beyond what was credited back (CREDIT frames sent
@@ -315,6 +323,7 @@ export class CoreConnection {
       // subscribe cannot use.
       if (framed && !hello.framed) throw new CoreConnectionError({ kind: "notFramed" });
       const connection = new CoreConnection(link, hello, framed, options.notified ?? null);
+      activeCoreConnections.add(connection);
       connection.startReading(reader, rest);
       return connection;
     } catch (error) {
@@ -510,6 +519,34 @@ export class CoreConnection {
     return this.ended;
   }
 
+  /**
+   * Probes the connection on wake/focus with a bounded read-only RPC. Any reply
+   * (including a JSON-RPC error) proves the socket is alive; a timeout or link
+   * failure closes the underlying link immediately so CoreSession reconnects
+   * instead of stalling 45 s on `heartbeatSilenceSeconds`.
+   */
+  async wake(timeoutSeconds = 1.5): Promise<boolean> {
+    if (this.ended !== null || this.wakeInFlight) return true;
+    this.wakeInFlight = true;
+    const method = this.hello.methods.includes("machine.list")
+      ? "machine.list"
+      : this.hello.methods.includes("terminal.list")
+        ? "terminal.list"
+        : "ping";
+    try {
+      await this.call(method, {}, timeoutSeconds);
+      return true;
+    } catch (error) {
+      if (error instanceof CoreRPCError) return true;
+      if (this.ended === null) {
+        this.finish(new CoreConnectionError({ kind: "closed", reason: "herdr-core stopped answering after wake" }));
+      }
+      return false;
+    } finally {
+      this.wakeInFlight = false;
+    }
+  }
+
   /** Closes the link: every call waiting fails and every stream ends with `lost`. */
   close(reason = "closed by the app"): void {
     this.link.close();
@@ -519,6 +556,7 @@ export class CoreConnection {
   private finish(error: CoreConnectionError): void {
     if (this.ended !== null) return;
     this.ended = error;
+    activeCoreConnections.delete(this);
     this.link.close();
     const pending = [...this.pending.values()];
     this.pending.clear();

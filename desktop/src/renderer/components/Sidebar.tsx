@@ -2,28 +2,69 @@
 // agents that need you lifted into a group at the top, as the phone does.
 // Projects shows each machine's tree; Priority merges every machine by status.
 
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useSyncExternalStore, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { foldedMachineRows, rowKey as desktopRowKey, type DesktopRow, type DesktopSidebar } from "../../shared/desktop-sidebar";
+import { compactDuration } from "../../shared/chat/model";
+import {
+  activityMarkerOf,
+  formatSnoozeBadge,
+  isPaneMarkedUnread,
+  isPaneSettled,
+  isPaneSnoozed,
+  type InboxTriageState,
+  type SnoozePreset,
+} from "../../shared/inbox-triage";
 import { prioritySectionTitle, type SidebarGlyph, type SidebarMode, type SidebarPrioritySectionKind, type SidebarRow } from "../../shared/sidebar-model";
 import {
+  groupDesktopSidebarByProject,
+  pinKey,
+  resolvePinnedDesktopRows,
+  type SidebarGrouping,
+} from "../../shared/sidebar-prefs";
+import type { WideInt } from "../../shared/wide-int";
+import {
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
   FolderIcon,
   FolderOpenIcon,
+  GlobeIcon,
   MonitorIcon,
   PlusIcon,
   SearchIcon,
+  PhoneIcon,
   SettingsIcon,
+  StarIcon,
+  UsageIcon,
 } from "../icons";
 import { AgentGlyph, agentName } from "./agent-kind";
+import { hostPressure, pressureTooltip } from "../../shared/host-pressure";
+import { handoffStore } from "../handoff/handoff-state";
+import { startCommandsStore } from "./resume";
+import { useLiveSecond } from "./live-tick";
 import { UpdateMark } from "./UpdateMark";
 import { RenameField } from "./RenameField";
 import { paneRenameKey, workspaceRenameKey } from "../../shared/pane-manage";
 import { isCoreID } from "../../shared/core-ids";
 import { needsPill, type NeedsPill as NeedsPillValue, type NeedsPillKind } from "../../shared/needs-pill";
-import { useSidebarWidth } from "./sidebar-width";
+import { readSidebarWidth, sidebarDefaultWidth, useSidebarWidth } from "./sidebar-width";
+import {
+  buildRunwayRows,
+  compareDeckWindows,
+  deduplicateUsageProviders,
+  filterVisibleProviders,
+  formatCardWindowLabel,
+  formatUsagePercent,
+  isDeckCandidate,
+  maskSensitiveText,
+  providerIndexMap,
+  type UsageDeckPrefs,
+  type UsageDeckSnapshot,
+  type UsageRunwayRow,
+  type UsageWindow,
+} from "../../shared/usage-quota";
 import { createWorkspaceDrag, liveWorkspaceDragPage, type WorkspaceDragShown } from "./workspace-drag";
 
 const glyphClass: Record<SidebarGlyph, string> = {
@@ -39,23 +80,166 @@ export function Glyph({ glyph }: { glyph: SidebarGlyph }) {
   return <i className={glyphClass[glyph]} />;
 }
 
-function rowClass(row: SidebarRow, selected: boolean, placed: boolean, shown = false): string {
-  return ["row", placed ? "placed" : "", row.glyph === "needsYou" ? "ny" : "", row.isDimmed ? "idle" : "", selected ? "sel" : "", shown && !selected ? "shown" : ""]
+/** Leaf-level 1-second working elapsed timer so Sidebar and ChatView never re-render on tick. */
+export function WorkingElapsed({ sinceUnixMs }: { readonly sinceUnixMs: WideInt | undefined }) {
+  const [observed] = useState(Date.now);
+  const nowMs = useLiveSecond(true);
+  const elapsedSeconds = Math.max(0, Math.floor((nowMs - Number(sinceUnixMs ?? observed)) / 1_000));
+  return <span className="tm">{compactDuration(elapsedSeconds)}</span>;
+}
+
+/** Quick chords keep their usual actions. Only a deliberate modifier hold arms the hints. */
+export function listenForJumpHints(target: Window, mac: boolean, show: (active: boolean) => void) {
+  const modifier = mac ? "Meta" : "Control";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    show(false);
+  };
+  const down = (event: KeyboardEvent) => {
+    if (event.key === modifier && !event.altKey && !event.shiftKey && !(mac ? event.ctrlKey : event.metaKey)) {
+      if (!event.repeat && timer === undefined) timer = setTimeout(() => show(true), 250);
+    } else if (!/^[1-9]$/.test(event.key) || !(mac ? event.metaKey : event.ctrlKey)) cancel();
+  };
+  const up = (event: KeyboardEvent) => {
+    if (event.key === modifier || !(mac ? event.metaKey : event.ctrlKey)) cancel();
+  };
+  target.addEventListener("keydown", down, true);
+  target.addEventListener("keyup", up, true);
+  target.addEventListener("blur", cancel);
+  return () => {
+    cancel();
+    target.removeEventListener("keydown", down, true);
+    target.removeEventListener("keyup", up, true);
+    target.removeEventListener("blur", cancel);
+  };
+}
+
+export interface SidebarJumpTarget {
+  readonly hostId: string;
+  readonly paneId: string;
+  readonly key: string;
+}
+
+/** Computes the first 9 unique visible sidebar rows in display order for Cmd+1..9 jump hints. */
+export function visibleSidebarJumpTargets(
+  sidebar: DesktopSidebar,
+  options: {
+    readonly grouping?: SidebarGrouping;
+    readonly pinnedPaneKeys?: readonly string[];
+    readonly pinnedFolded?: boolean;
+    readonly foldedHosts?: ReadonlySet<string>;
+    readonly foldedProjects?: ReadonlySet<string>;
+    readonly collapsed?: boolean;
+    readonly limit?: number;
+  } = {},
+): SidebarJumpTarget[] {
+  if (options.collapsed === true) return [];
+  const limit = options.limit ?? 9;
+  const grouping = options.grouping ?? "host";
+  const effectiveView: SidebarGrouping =
+    grouping === "project" ? "project" : grouping === "status" || sidebar.mode === "priority" ? "status" : "host";
+  const foldedHosts = options.foldedHosts ?? new Set<string>();
+  const foldedProjects = options.foldedProjects ?? new Set<string>();
+  const pinnedFolded = options.pinnedFolded === true;
+  const seen = new Set<string>();
+  const out: SidebarJumpTarget[] = [];
+  const push = (hostId: string, paneId: string): void => {
+    if (out.length >= limit) return;
+    const key = desktopRowKey(hostId, paneId);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ hostId, paneId, key });
+  };
+
+  if (!(pinnedFolded && !sidebar.isSearching)) {
+    for (const entry of resolvePinnedDesktopRows(sidebar, options.pinnedPaneKeys ?? [])) {
+      push(entry.hostId, entry.row.paneID);
+    }
+  }
+  if (effectiveView !== "status" && !sidebar.needsYouFolded) {
+    for (const entry of sidebar.needsYou) push(entry.hostId, entry.row.paneID);
+  }
+  if (effectiveView === "host") {
+    for (const { host, model } of sidebar.hosts) {
+      if (model === null) continue;
+      const folded = foldedHosts.has(host.id) && !sidebar.isSearching;
+      if (folded) {
+        for (const kept of foldedMachineRows(model)) push(host.id, kept.row.paneID);
+        continue;
+      }
+      for (const section of model.projects) {
+        for (const row of section.rows) push(host.id, row.paneID);
+      }
+    }
+  } else if (effectiveView === "project") {
+    for (const group of groupDesktopSidebarByProject(sidebar)) {
+      if (foldedProjects.has(group.key) && !sidebar.isSearching) continue;
+      for (const entry of group.rows) push(entry.hostId, entry.row.paneID);
+    }
+  } else {
+    for (const section of sidebar.priority) {
+      if (section.isFolded) continue;
+      for (const entry of section.rows) push(entry.hostId, entry.row.paneID);
+    }
+  }
+  return out;
+}
+
+function rowClass(
+  row: SidebarRow,
+  selected: boolean,
+  placed: boolean,
+  shown = false,
+  flags?: { readonly snoozed?: boolean; readonly settled?: boolean; readonly unread?: boolean },
+): string {
+  return [
+    "row",
+    placed ? "placed" : "",
+    row.glyph === "needsYou" ? "ny" : "",
+    row.glyph === "working" ? "work" : "",
+    row.isDimmed && flags?.unread !== true ? "idle" : "",
+    flags?.snoozed === true ? "qol-snoozed" : "",
+    flags?.settled === true ? "qol-settled" : "",
+    flags?.unread === true ? "qol-unread" : "",
+    selected ? "sel" : "",
+    shown && !selected ? "shown" : "",
+  ]
     .filter(Boolean)
     .join(" ");
 }
 
-/** T3 Code's status pill on a row that needs you: its dot and its words (src/shared/needs-pill.ts). */
+export const waitingAction = { approval: "Approve", input: "Answer" } as const;
 function NeedsPill({ pill }: { pill: NeedsPillValue }) {
   return (
     <span className={`pill ${pill.kind}`}>
-      <i />
-      {pill.label}
+      {waitingAction[pill.kind]}
     </span>
   );
 }
 
+function LoadSeats({ hostId, connection }: { hostId: string; connection: number }) {
+  useEffect(() => {
+    if (typeof window.herdrDesktop?.startCommands === "function") startCommandsStore.load(window.herdrDesktop, hostId, connection);
+  }, [hostId, connection]);
+  return null;
+}
+
+function SeatBadge({ hostId, kind }: { hostId: string; kind: string }) {
+  const read = () => startCommandsStore.get(hostId, handoffStore.life.connection(hostId))?.seats?.[kind]?.seatTag;
+  const label = useSyncExternalStore(startCommandsStore.subscribe, read, read);
+  return label ? <span className="seat-tag" title={label}>{label}</span> : null;
+}
+
+function PressureDot({ host }: { host: DesktopSidebar["hosts"][number]["host"] }) {
+  if (host.kind !== "ssh" || !host.metrics) return null;
+  const title = pressureTooltip(host.metrics);
+  return title ? <i className={`pressure ${hostPressure(host.metrics)}`} title={title} aria-label={title} /> : null;
+}
+
 interface RowProps {
+  readonly hostId: string;
   readonly row: SidebarRow;
   readonly rowKey: string;
   readonly selected: boolean;
@@ -68,6 +252,16 @@ interface RowProps {
   readonly onMenu: (x: number, y: number) => void;
   /** The blocked pane's reading (absent: not known); drawn only while Herdr says it needs you. */
   readonly pillKind?: NeedsPillKind;
+  readonly pinned?: boolean;
+  readonly onTogglePin?: () => void;
+  /** 1..9 badge when holding Cmd for >= 250 ms. */
+  readonly jumpNumber?: number;
+  /** Triage state for this row (snoozed, settled, markedUnread). */
+  readonly triage?: InboxTriageState;
+  readonly onSnooze?: (preset: SnoozePreset) => void;
+  readonly onWake?: () => void;
+  readonly onSettle?: () => void;
+  readonly onUnsettle?: () => void;
 }
 
 /**
@@ -84,11 +278,43 @@ function titled(text: string, pill: NeedsPillValue | null): ReactNode {
   return pill === null ? text : <span className="fit">{text}</span>;
 }
 
-function Row({ row, rowKey, selected, shown = false, place, onSelect, onMenu, pillKind }: RowProps) {
+function Row({
+  hostId,
+  row,
+  rowKey,
+  selected,
+  shown = false,
+  place,
+  onSelect,
+  onMenu,
+  pillKind,
+  pinned = false,
+  onTogglePin,
+  jumpNumber,
+  triage,
+  onSnooze,
+  onWake,
+  onSettle,
+  onUnsettle,
+}: RowProps) {
   const pill = needsPill(row, pillKind);
-  return (
+  const marker = activityMarkerOf(row.status, row.statusSinceUnixMs);
+  const nowMs = Date.now();
+  const snoozed = triage !== undefined && isPaneSnoozed(triage, rowKey, row.status, nowMs, marker);
+  const snoozeEntry = snoozed ? triage.snoozed[rowKey] : undefined;
+  const settled = triage !== undefined && isPaneSettled(triage, rowKey, row.status, marker);
+  const unread = triage !== undefined && isPaneMarkedUnread(triage, rowKey);
+  // Visual glyph override: settled clears doneUnseen dot; markedUnread shows doneUnseen dot on idle/done.
+  const shownGlyph: SidebarGlyph =
+    settled && row.glyph === "doneUnseen"
+      ? "idle"
+      : unread && (row.glyph === "idle" || row.glyph === "doneUnseen")
+        ? "doneUnseen"
+        : row.glyph;
+  const canSettle = row.status !== "working" && row.status !== "blocked";
+  const button = (
     <button
-      className={rowClass(row, selected, place !== undefined, shown)}
+      className={rowClass(row, selected, place !== undefined, shown, { snoozed, settled, unread })}
       data-row={rowKey}
       onClick={onSelect}
       onContextMenu={(event) => {
@@ -96,21 +322,95 @@ function Row({ row, rowKey, selected, shown = false, place, onSelect, onMenu, pi
         onMenu(event.clientX, event.clientY);
       }}
       title={rowTitle(row, place ?? row.activity)}
+      aria-label={[row.name, agentName(row.kind, row.isAgent), pill ? "Needs you, " + waitingAction[pill.kind] : row.status, place, row.activity, snoozeEntry ? "Snoozed" : null].filter(Boolean).join(", ")}
     >
+      {jumpNumber !== undefined ? (
+        <span className="qol-jump-badge" aria-hidden="true" data-jump-badge={String(jumpNumber)}>
+          {jumpNumber}
+        </span>
+      ) : null}
       <span className="st">
-        <Glyph glyph={row.glyph} />
+        <Glyph glyph={shownGlyph} />
       </span>
       <span className="nm">{row.name}</span>
+      {place === undefined ? <span className="act">{titled(row.activity ?? "", pill)}</span> : <span className="ws2">{titled(place, pill)}</span>}
+      {row.isAgent && row.kind ? <SeatBadge hostId={hostId} kind={row.kind} /> : null}
       {row.updateReady === true ? <UpdateMark kind={row.kind} /> : null}
       {row.isAgent ? (
         <span className="kd" title={agentName(row.kind)}>
           <AgentGlyph kind={row.kind} />
         </span>
       ) : null}
-      {pill === null ? null : <NeedsPill pill={pill} />}
-      {place === undefined ? <span className="act">{titled(row.activity ?? "", pill)}</span> : <span className="ws2">{titled(place, pill)}</span>}
-      {row.time === undefined ? null : <span className="tm">{row.time}</span>}
+      {snoozeEntry !== undefined ? (
+        <span className="qol-snooze-tag" title="Snoozed" data-snooze-badge="">
+          {formatSnoozeBadge(snoozeEntry, nowMs)}
+        </span>
+      ) : null}
+      {pill !== null ? <NeedsPill pill={pill} /> : snoozeEntry !== undefined ? null : row.isAgent && row.status === "working" ? (
+        <WorkingElapsed key={rowKey} sinceUnixMs={row.statusSinceUnixMs} />
+      ) : row.time === undefined ? null : (
+        <span className="tm">{row.time}</span>
+      )}
     </button>
+  );
+  const hasQuickActions = onTogglePin !== undefined || onSnooze !== undefined || onSettle !== undefined;
+  if (!hasQuickActions) return button;
+  return (
+    <div className={pinned ? "row-w pinned" : "row-w"}>
+      {button}
+      <div className="qol-row-acts">
+        {onSnooze !== undefined && row.status !== "blocked" ? (
+          <button
+            type="button"
+            className={snoozed ? "qol-row-act on" : "qol-row-act"}
+            title={snoozed ? "Wake pane" : "Snooze 15m"}
+            aria-label={snoozed ? `Wake ${row.name}` : `Snooze ${row.name} for 15 minutes`}
+            data-row-snooze={rowKey}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (snoozed) onWake?.();
+              else onSnooze("15m");
+            }}
+          >
+            <span className="qol-act-glyph" aria-hidden="true">
+              {snoozed ? "↺" : "◷"}
+            </span>
+          </button>
+        ) : null}
+        {onSettle !== undefined && canSettle ? (
+          <button
+            type="button"
+            className={settled ? "qol-row-act on" : "qol-row-act"}
+            title={settled ? "Restore from settled" : "Settle"}
+            aria-label={settled ? `Restore ${row.name}` : `Settle ${row.name}`}
+            data-row-settle={rowKey}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (settled) onUnsettle?.();
+              else onSettle();
+            }}
+          >
+            <CheckIcon size={11} />
+          </button>
+        ) : null}
+        {onTogglePin === undefined ? null : (
+          <button
+            type="button"
+            className={pinned ? "row-pin on" : "row-pin"}
+            title={pinned ? "Unpin pane" : "Pin pane"}
+            aria-label={pinned ? `Unpin ${row.name}` : `Pin ${row.name}`}
+            aria-pressed={pinned}
+            data-row-pin={rowKey}
+            onClick={(event) => {
+              event.stopPropagation();
+              onTogglePin();
+            }}
+          >
+            <StarIcon size={11} filled={pinned} />
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -119,21 +419,55 @@ interface DesktopRowViewProps {
   readonly selectedKey: string | null;
   readonly shownKeys?: ReadonlySet<string>;
   readonly needsPills?: ReadonlyMap<string, NeedsPillKind>;
+  readonly place?: string;
+  readonly pinned?: boolean;
+  readonly jumpNumber?: number;
+  readonly triage?: InboxTriageState;
   onSelect(hostId: string, paneId: string): void;
   onRowMenu(hostId: string, paneId: string, x: number, y: number): void;
+  onTogglePin?(hostId: string, paneId: string): void;
+  onSnoozePane?(hostId: string, paneId: string, preset: SnoozePreset): void;
+  onWakePane?(hostId: string, paneId: string): void;
+  onSettlePane?(hostId: string, paneId: string): void;
+  onUnsettlePane?(hostId: string, paneId: string): void;
 }
 
-function DesktopRowView({ entry, selectedKey, shownKeys, needsPills, onSelect, onRowMenu }: DesktopRowViewProps) {
+function DesktopRowView({
+  entry,
+  selectedKey,
+  shownKeys,
+  needsPills,
+  place,
+  pinned = false,
+  jumpNumber,
+  triage,
+  onSelect,
+  onRowMenu,
+  onTogglePin,
+  onSnoozePane,
+  onWakePane,
+  onSettlePane,
+  onUnsettlePane,
+}: DesktopRowViewProps) {
   return (
     <Row
+      hostId={entry.hostId}
       row={entry.row}
       rowKey={entry.key}
       selected={entry.key === selectedKey}
       shown={shownKeys?.has(entry.key) === true}
-      place={`${entry.row.workspaceLabel} · ${entry.hostName}`}
+      place={place ?? `${entry.row.workspaceLabel} · ${entry.hostName}`}
       pillKind={needsPills?.get(entry.key)}
+      pinned={pinned}
+      jumpNumber={jumpNumber}
+      triage={triage}
       onSelect={() => onSelect(entry.hostId, entry.row.paneID)}
       onMenu={(x, y) => onRowMenu(entry.hostId, entry.row.paneID, x, y)}
+      {...(onTogglePin === undefined ? {} : { onTogglePin: () => onTogglePin(entry.hostId, entry.row.paneID) })}
+      {...(onSnoozePane === undefined ? {} : { onSnooze: (preset: SnoozePreset) => onSnoozePane(entry.hostId, entry.row.paneID, preset) })}
+      {...(onWakePane === undefined ? {} : { onWake: () => onWakePane(entry.hostId, entry.row.paneID) })}
+      {...(onSettlePane === undefined ? {} : { onSettle: () => onSettlePane(entry.hostId, entry.row.paneID) })}
+      {...(onUnsettlePane === undefined ? {} : { onUnsettle: () => onUnsettlePane(entry.hostId, entry.row.paneID) })}
     />
   );
 }
@@ -155,7 +489,194 @@ function GroupHeader(props: {
   );
 }
 
+export type SidebarFooterUsageDot = "none" | "warn" | "cap";
+
+export interface SidebarFooterUsageSummary {
+  readonly dot: SidebarFooterUsageDot;
+  readonly tooltip: string;
+  readonly rows: readonly UsageRunwayRow[];
+}
+
+const MODEL_BUCKET_TOKEN =
+  /(?:^|[^a-z0-9])(fable|opus|sonnet|haiku|spark|model|extra|credit|credits|pro|flash|neon|hydrogen|argon|mini|nano|ultra|gpt|3p|third|individual|monthly|o1|o3|o4)(?:[^a-z0-9]|$)/i;
+
+const PROVIDER_SCOPED_PRIMARY_ID =
+  /^(?:claude|codex)-(primary|secondary|session|5h|five[_-]?hour|weekly|7d|seven[_-]?day)(?:[_-]?(?:all|limit|\d+))?$/i;
+
+const GENERIC_PRIMARY_LABEL =
+  /^(?:session(?:\s*\(?5h\)?)?|5h|5[\s-]*hour|five[\s-]*hour|primary|weekly(?:\s*\(?(?:all|7d)\)?)?|all\s+models(?:\s+weekly)?|7d|7[\s-]*day|seven[\s-]*day|secondary)(?:\s+(?:limit|window|quota))?$/i;
+
+const LEADING_PROVIDER_LABEL = /^(?:claude|codex|antigravity(?:\s*\(agy\))?|gemini|grok|cursor)(?:\s*[·:/-]\s*|\s+)/i;
+
+const ALLOWED_PRIMARY_GROUP = /^(?:gemini(?:\s+models?)?|all|account|primary)$/i;
+
+/** True only for primary account-wide 5-hour or Weekly quota windows (never model-specific sub-buckets). */
+export function isPrimaryAccountQuotaWindow(
+  win: Pick<UsageWindow, "id" | "label" | "group" | "windowKind">,
+): boolean {
+  if (win.windowKind !== "5h" && win.windowKind !== "weekly") return false;
+  const id = win.id.trim();
+  const label = win.label.trim();
+  const group = (win.group ?? "").trim();
+
+  if (MODEL_BUCKET_TOKEN.test(id) || MODEL_BUCKET_TOKEN.test(label) || (group !== "" && MODEL_BUCKET_TOKEN.test(group))) {
+    return false;
+  }
+  if (group !== "" && !ALLOWED_PRIMARY_GROUP.test(group)) {
+    return false;
+  }
+
+  // Provider-prefixed IDs (claude-*, codex-*) must be a primary window slug, never a model sub-bucket.
+  if (/^(?:claude|codex)-/i.test(id) && !PROVIDER_SCOPED_PRIMARY_ID.test(id)) {
+    return false;
+  }
+
+  // Reject seven_day_<model> or weekly-<model> sub-bucket IDs (except *_all / *_limit / numeric index).
+  const sevenDaySuffix = id.match(/(?:^|[_-])seven[_-]?day[_-](.+)$/i)?.[1];
+  if (sevenDaySuffix !== undefined && !/^(?:all|limit|\d+)$/i.test(sevenDaySuffix)) {
+    return false;
+  }
+  const weeklySuffix = id.match(/(?:^|[_-])weekly[_-](.+)$/i)?.[1];
+  if (weeklySuffix !== undefined && !/^(?:all|limit|\d+)$/i.test(weeklySuffix)) {
+    return false;
+  }
+
+  const normalizedLabel = label
+    .replace(LEADING_PROVIDER_LABEL, "")
+    .replace(/\s+\b(?:remaining|used)\b$/i, "")
+    .trim();
+  return GENERIC_PRIMARY_LABEL.test(normalizedLabel);
+}
+
+function isWindowConstrained(row: UsageRunwayRow): boolean {
+  return row.runway.risk === "cap" || row.window.remainingPercent <= 20;
+}
+
+function compareAccountPrimaryWindows(a: UsageRunwayRow, b: UsageRunwayRow): number {
+  const aTight = isWindowConstrained(a);
+  const bTight = isWindowConstrained(b);
+  if (aTight !== bTight) return aTight ? -1 : 1;
+  if (aTight && bTight) return compareDeckWindows(a, b);
+  if (a.window.windowKind !== b.window.windowKind) {
+    return a.window.windowKind === "weekly" ? -1 : 1;
+  }
+  return compareDeckWindows(a, b);
+}
+
+function formatFooterAccountName(row: UsageRunwayRow, hideEmails: boolean): string {
+  const provider = row.providerName;
+  const rawTitle = hideEmails ? maskSensitiveText(row.accountTitle) : row.accountTitle;
+  const title = rawTitle.trim();
+  if (row.provider === "custom" || title === "") return title || provider;
+  if (title.toLowerCase() === provider.toLowerCase()) return provider;
+  const prefix = `${provider.toLowerCase()} `;
+  const suffix = title.toLowerCase().startsWith(prefix) ? title.slice(prefix.length).trim() : title;
+  if (suffix === "" || suffix.toLowerCase() === provider.toLowerCase()) return provider;
+  return `${provider} (${suffix})`;
+}
+
+/** Summarizes primary account-wide 5-hour/Weekly windows for the sidebar footer dot and hover tooltip. */
+export function selectSidebarFooterUsage(
+  snapshot: UsageDeckSnapshot | null,
+  prefs: UsageDeckPrefs,
+  now: number = Date.now(),
+): SidebarFooterUsageSummary {
+  if (snapshot === null) {
+    return { dot: "none", tooltip: "Usage & Quotas", rows: [] };
+  }
+  const deduped = deduplicateUsageProviders(snapshot.providers);
+  const visible = filterVisibleProviders(deduped, prefs);
+  const indexMap = providerIndexMap(deduped);
+  const primaryRows = buildRunwayRows(visible, prefs, now, indexMap)
+    .filter((row) => isDeckCandidate(row) && isPrimaryAccountQuotaWindow(row.window));
+
+  if (primaryRows.length === 0) {
+    return { dot: "none", tooltip: "Usage & Quotas", rows: [] };
+  }
+
+  let dot: SidebarFooterUsageDot = "none";
+  for (const row of primaryRows) {
+    if (row.runway.risk === "cap" || row.window.remainingPercent <= 10) {
+      dot = "cap";
+      break;
+    }
+    if (row.window.remainingPercent <= 20) {
+      dot = "warn";
+    }
+  }
+
+  const byAccount = new Map<string, UsageRunwayRow>();
+  for (const row of primaryRows) {
+    const existing = byAccount.get(row.providerId);
+    if (existing === undefined || compareAccountPrimaryWindows(row, existing) < 0) {
+      byAccount.set(row.providerId, row);
+    }
+  }
+  const summaryRows = [...byAccount.values()].sort(compareDeckWindows).slice(0, 4);
+  const parts = summaryRows.map((row) => {
+    const account = formatFooterAccountName(row, prefs.hideEmails);
+    const label = formatCardWindowLabel(row.window, prefs.hideEmails);
+    const pct = formatUsagePercent(row.window.remainingPercent);
+    return `${account}: ${label} ${pct} left`;
+  });
+  return {
+    dot,
+    tooltip: `Usage & Quotas · ${parts.join(" · ")}`,
+    rows: summaryRows,
+  };
+}
+
+/** Mirror primary account-wide 5h/Weekly limits from cache and pushes only. Never start a scan for the footer. */
+function UsageMeter({ open, onTooltip }: { open: boolean; onTooltip?: (tooltip: string) => void }) {
+  const [usage, setUsage] = useState<{ snapshot: UsageDeckSnapshot; prefs: UsageDeckPrefs } | null>(null);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const bridge = window.herdrDesktop;
+    if (!bridge?.usageSnapshot || !bridge.usagePrefs) return;
+    let revision = 0;
+    let active = true;
+    const accept = async (snapshot: UsageDeckSnapshot) => {
+      const request = ++revision;
+      try {
+        const prefs = await bridge.usagePrefs!();
+        if (active && request === revision) {
+          setUsage({ snapshot, prefs });
+          setNow(Date.now());
+        }
+      } catch {
+        if (active && request === revision) setUsage(null);
+      }
+    };
+    const stop = bridge.onUsageUpdated?.(accept);
+    void bridge.usageSnapshot({ cachedOnly: true }).then(snapshot => {
+      if (active && !revision) void accept(snapshot);
+    }, () => undefined);
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => {
+      active = false;
+      stop?.();
+      clearInterval(timer);
+    };
+  }, [open]);
+  const summary = usage
+    ? selectSidebarFooterUsage(usage.snapshot, usage.prefs, now)
+    : { dot: "none" as const, tooltip: "Usage & Quotas", rows: [] };
+  useEffect(() => {
+    onTooltip?.(summary.tooltip);
+  }, [onTooltip, summary.tooltip]);
+  return (
+    <span className="sb-meter" title={summary.tooltip} aria-label={summary.tooltip}>
+      <UsageIcon size={15} />
+      <span>Usage</span>
+      {summary.dot === "none" ? null : <i className={`sb-usage-dot ${summary.dot}`} aria-hidden="true" />}
+    </span>
+  );
+}
+
 export interface SidebarProps {
+  readonly waitingCount?: number;
+  readonly nextWaitingKey?: string;
+  onNextWaiting?(): void;
   readonly sidebar: DesktopSidebar;
   readonly selectedKey: string | null;
   /** Every pane on screen in the main area (the selected one and the other tiles). */
@@ -214,12 +735,44 @@ export interface SidebarProps {
   /** The footer's Settings button (opens Settings, or goes back when it is open), and how ⌘, reads here. */
   onOpenSettings?(): void;
   readonly settingsOpen?: boolean;
+  readonly fanoutOpen?: boolean;
+  readonly fanoutGroups?: readonly { id: string; title: string; count: number; open(): void; dismiss?(): void }[];
   readonly settingsKey?: string;
+  /** The footer's Usage button (opens the on-demand Usage & Quotas deck). */
+  onPairPhone?(): void;
+  onOpenUsage?(): void;
+  readonly usageOpen?: boolean;
   /**
    * The update pill (components/UpdatePill.tsx) while a newer Adari is out, at the
    * footer's right end in the agent count's place (the count comes back when it goes); null or absent: the count.
    */
   readonly updatePill?: ReactNode;
+  /** Sidebar grouping mode: "host" (default), "status", or "project" (Folder). */
+  readonly grouping?: SidebarGrouping;
+  onGrouping?(grouping: SidebarGrouping): void;
+  /** Ordered pinned pane keys ("hostId::paneId") rendered in a Pinned group at the top. */
+  readonly pinnedPaneKeys?: readonly string[];
+  onTogglePin?(hostId: string, paneId: string): void;
+  /** Opens the global Cmd+K quick-jump command palette. */
+  onOpenPalette?(): void;
+  onOpenPorts?(): void;
+  readonly paletteKey?: string;
+  /** Map of rowKey -> 1..9 jump hint badge while holding Cmd. */
+  readonly jumpHints?: ReadonlyMap<string, number>;
+  /** Mac Inbox Triage state and row hover quick actions. */
+  readonly triage?: InboxTriageState;
+  onSnoozePane?(hostId: string, paneId: string, preset: SnoozePreset): void;
+  onWakePane?(hostId: string, paneId: string): void;
+  onSettlePane?(hostId: string, paneId: string): void;
+  onUnsettlePane?(hostId: string, paneId: string): void;
+  /** Collapses the sidebar off-screen when toggled via Command Palette or Cmd+B. */
+  readonly collapsed?: boolean;
+  /** Controlled Pinned-group fold state so App and Sidebar share one visible-row list. */
+  readonly pinnedFolded?: boolean;
+  onTogglePinnedFolded?(): void;
+  /** Controlled Project-group fold set so App and Sidebar share one visible-row list. */
+  readonly foldedProjects?: ReadonlySet<string>;
+  onToggleProjectGroup?(key: string): void;
 }
 
 /** The pane's or workspace's rename field, in the place of its row or header. */
@@ -274,12 +827,33 @@ function hostStatus(host: DesktopSidebar["hosts"][number]["host"], hasModel: boo
 export function Sidebar(props: SidebarProps) {
   const { sidebar, selectedKey } = props;
   const mode = sidebar.mode;
+  const grouping: SidebarGrouping = props.grouping ?? "host";
+  const effectiveView: SidebarGrouping =
+    grouping === "project" ? "project" : grouping === "status" || mode === "priority" ? "status" : "host";
+  const pinnedKeys = props.pinnedPaneKeys ?? [];
+  const pinnedSet = new Set(pinnedKeys);
+  const pinnedRows = resolvePinnedDesktopRows(sidebar, pinnedKeys);
+  const [localPinnedFolded, setLocalPinnedFolded] = useState(false);
+  const [localFoldedProjects, setLocalFoldedProjects] = useState<Set<string>>(() => new Set());
+  const [usageTooltip, setUsageTooltip] = useState("Usage & Quotas");
+  const pinnedFolded = props.pinnedFolded ?? localPinnedFolded;
+  const togglePinnedFolded = props.onTogglePinnedFolded ?? (() => setLocalPinnedFolded((value) => !value));
+  const foldedProjects = props.foldedProjects ?? localFoldedProjects;
   const list = useRef<HTMLDivElement>(null);
   // The width kept from the edge's last drag (or the default), as the sidebar's --sb-w.
   const width = useSidebarWidth();
+  const waitingCount = props.waitingCount ?? sidebar.needsYou.length;
+  // The resize hook owns custom widths, including a deliberate 288px selection.
+  const [customWidth, setCustomWidth] = useState(() => {
+    try {
+      return typeof localStorage !== "undefined" && readSidebarWidth(localStorage) !== null;
+    } catch {
+      return false;
+    }
+  });
   useEffect(() => {
     list.current?.scrollTo({ top: 0 });
-  }, [mode]);
+  }, [mode, effectiveView]);
   // A workspace header's drag (workspace-drag.ts): its line while it drags; it lives across renders.
   const [dragShown, setDragShown] = useState<WorkspaceDragShown | null>(null);
   const moveWorkspace = useRef(props.onMoveWorkspace);
@@ -292,7 +866,7 @@ export function Sidebar(props: SidebarProps) {
   );
   useEffect(() => () => workspaceDrag.cancel(), [workspaceDrag]);
   // The list is filtered while searching: nothing drags then (a drag on when the search opens is abandoned).
-  const canDrag = props.onMoveWorkspace !== undefined && !sidebar.isSearching && mode === "projects";
+  const canDrag = props.onMoveWorkspace !== undefined && !sidebar.isSearching && effectiveView === "host";
   useEffect(() => {
     if (!canDrag) workspaceDrag.cancel();
   }, [canDrag, workspaceDrag]);
@@ -313,10 +887,59 @@ export function Sidebar(props: SidebarProps) {
     row?.scrollIntoView({ block: "nearest" });
   }, [selectedKey]);
 
+  const toggleProjectGroup = (key: string): void => {
+    if (props.onToggleProjectGroup !== undefined) {
+      props.onToggleProjectGroup(key);
+      return;
+    }
+    setLocalFoldedProjects((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  // Pinned, Needs you and the workspace can all show the same pane.
+  const remainingHints = props.jumpHints && new Map(props.jumpHints);
+  const takeHint = (key: string) => {
+    const hint = remainingHints?.get(key);
+    remainingHints?.delete(key);
+    return hint;
+  };
+  const projectGroups = effectiveView === "project" ? groupDesktopSidebarByProject(sidebar) : [];
+  const triageRowProps = {
+    triage: props.triage,
+    ...(props.onSnoozePane === undefined ? {} : { onSnoozePane: props.onSnoozePane }),
+    ...(props.onWakePane === undefined ? {} : { onWakePane: props.onWakePane }),
+    ...(props.onSettlePane === undefined ? {} : { onSettlePane: props.onSettlePane }),
+    ...(props.onUnsettlePane === undefined ? {} : { onUnsettlePane: props.onUnsettlePane }),
+  };
+
   return (
-    <aside className="sb" style={width.style}>
+    <aside
+      className={props.collapsed === true ? "sb qol-sb-collapsed" : "sb"}
+      inert={props.settingsOpen || props.fanoutOpen === true}
+      data-default-width={!customWidth && width.width === sidebarDefaultWidth ? "" : undefined}
+      style={props.collapsed === true ? undefined : width.style}
+    >
+      {sidebar.hosts.map(({ host }) => host.state === "connected" && host.topology?.agents.length
+        ? <LoadSeats key={host.id} hostId={host.id} connection={handoffStore.life.connection(host.id)} /> : null)}
       <div className="sb-drag">
         <span className="brand">Adari</span>
+        {props.onOpenPalette === undefined ? null : (
+          <button
+            className="sb-jump"
+            title={`Quick Jump (${props.paletteKey ?? "⌘K"})`}
+            aria-label={`Quick Jump (${props.paletteKey ?? "⌘K"})`}
+            data-quick-jump-trigger=""
+            onClick={props.onOpenPalette}
+          >
+            <SearchIcon size={12} />
+            <span>Jump</span>
+            <span className="k">{props.paletteKey ?? "⌘K"}</span>
+          </button>
+        )}
         <button className={props.search === null ? "ib" : "ib on"} title="Search (⌘F)" onClick={() => props.onSearch(props.search === null ? "" : null)}>
           <SearchIcon />
         </button>
@@ -325,20 +948,73 @@ export function Sidebar(props: SidebarProps) {
         </button>
       </div>
       <div className="sb-top">
-        <div className="seg">
-          <button className={mode === "projects" ? "on" : ""} onClick={() => props.onMode("projects")}>
-            Projects
+        <button className="sb-new" title="New agent" onClick={() => props.onNewAgent(null)}>
+          <span className="fi">
+            <PlusIcon size={14} />
+          </span>
+          New agent
+          <span className="k">{props.newAgentKey ?? "⌘N"}</span>
+        </button>
+        {props.onGrouping !== undefined ? (
+          <div className="seg sb-grp" role="tablist" aria-label="Sidebar grouping">
+            <button
+              className={effectiveView === "host" ? "on" : ""}
+              role="tab"
+              aria-selected={effectiveView === "host"}
+              data-grouping="host"
+              onClick={() => {
+                props.onGrouping?.("host");
+                if (mode !== "projects") props.onMode("projects");
+              }}
+            >
+              Host
+            </button>
+            <button
+              className={effectiveView === "project" ? "on" : ""}
+              role="tab"
+              aria-selected={effectiveView === "project"}
+              data-grouping="project"
+              onClick={() => props.onGrouping?.("project")}
+            >
+              Project
+            </button>
+            <button
+              className={effectiveView === "status" ? "on" : ""}
+              role="tab"
+              aria-selected={effectiveView === "status"}
+              data-grouping="status"
+              onClick={() => {
+                props.onGrouping?.("status");
+                if (mode !== "priority") props.onMode("priority");
+              }}
+            >
+              Status
+              {waitingCount > 0 ? <span className="nyc">{waitingCount}</span> : null}
+            </button>
+          </div>
+        ) : (
+          <div className="seg">
+            <button className={mode === "projects" ? "on" : ""} onClick={() => props.onMode("projects")}>
+              Projects
+            </button>
+            <button className={mode === "priority" ? "on" : ""} onClick={() => props.onMode("priority")}>
+              Priority
+              {sidebar.badge > 0 ? (
+                <span className="nyc">
+                  <i />
+                  {sidebar.badge}
+                </span>
+              ) : null}
+            </button>
+          </div>
+        )}
+        {waitingCount > 0 && props.onNextWaiting ? (
+          <button className="sb-waiting" onClick={props.onNextWaiting}>
+            <Glyph glyph="needsYou" />
+            <span aria-live="polite">{waitingCount} {waitingCount === 1 ? "needs" : "need"} you</span>
+            <span>Next</span><kbd>{props.nextWaitingKey ?? "⌥⌘↓"}</kbd>
           </button>
-          <button className={mode === "priority" ? "on" : ""} onClick={() => props.onMode("priority")}>
-            Priority
-            {sidebar.badge > 0 ? (
-              <span className="nyc">
-                <i />
-                {sidebar.badge}
-              </span>
-            ) : null}
-          </button>
-        </div>
+        ) : null}
         {props.search === null ? null : (
           <div className="search">
             <SearchIcon size={14} />
@@ -364,13 +1040,32 @@ export function Sidebar(props: SidebarProps) {
 
       {props.top}
       <div className="sb-list" ref={list}>
-        <button className="sb-new" title="New agent" onClick={() => props.onNewAgent(null)}>
-          <span className="fi">
-            <PlusIcon size={14} />
-          </span>
-          New agent
-          <span className="k">{props.newAgentKey ?? "⌘N"}</span>
-        </button>
+        {props.fanoutGroups?.map(group =>
+          group.dismiss === undefined ? (
+            <button className="sb-new" key={group.id} data-fanout-group={group.id} onClick={group.open} title={group.title}>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{group.title}</span>
+              <span className="k" style={{ flex: "none" }}>Fan-out · {group.count}</span>
+            </button>
+          ) : (
+            <div key={group.id} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <button className="sb-new" style={{ flex: 1, minWidth: 0 }} data-fanout-group={group.id} onClick={group.open} title={group.title}>
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{group.title}</span>
+                <span className="k" style={{ flex: "none" }}>Fan-out · {group.count}</span>
+              </button>
+              <button
+                type="button"
+                className="ib"
+                style={{ width: 22, height: 22, flex: "none" }}
+                data-fanout-dismiss={group.id}
+                aria-label={`Dismiss run ${group.title}`}
+                title="Dismiss run"
+                onClick={group.dismiss}
+              >
+                <CloseIcon size={12} />
+              </button>
+            </div>
+          ),
+        )}
         {props.onNewWorkspace === undefined ? null : (
           <button className="sb-new" title="New workspace" onClick={props.onNewWorkspace}>
             <span className="fi">
@@ -380,24 +1075,63 @@ export function Sidebar(props: SidebarProps) {
             <span className="k">{props.newWorkspaceKey ?? "⇧⌘N"}</span>
           </button>
         )}
-        {mode === "projects" ? (
+        {pinnedRows.length > 0 ? (
+          <div className="grp sb-pinned" data-pinned-group="">
+            <GroupHeader
+              title="Pinned"
+              count={pinnedRows.length}
+              folded={pinnedFolded && !sidebar.isSearching}
+              onToggle={togglePinnedFolded}
+            />
+            {pinnedFolded && !sidebar.isSearching
+              ? null
+              : pinnedRows.map((entry) => (
+                  <DesktopRowView
+                    key={`pin:${entry.key}`}
+                    entry={entry}
+                    selectedKey={selectedKey}
+                    shownKeys={props.shownKeys}
+                    needsPills={props.needsPills}
+                    jumpNumber={takeHint(entry.key)}
+                    pinned
+                    onSelect={props.onSelect}
+                    onRowMenu={props.onRowMenu}
+                    {...(props.onTogglePin === undefined ? {} : { onTogglePin: props.onTogglePin })}
+                    {...triageRowProps}
+                  />
+                ))}
+          </div>
+        ) : null}
+        {effectiveView !== "status" && sidebar.needsYou.length > 0 ? (
+          <div className="grp">
+            <GroupHeader
+              title="Needs you"
+              count={sidebar.needsYou.length}
+              needsYou
+              folded={sidebar.needsYouFolded}
+              onToggle={() => props.onToggleSection("needsYou")}
+            />
+            {sidebar.needsYouFolded
+              ? null
+              : sidebar.needsYou.map((entry) => (
+                  <DesktopRowView
+                    key={entry.key}
+                    entry={entry}
+                    selectedKey={selectedKey}
+                    shownKeys={props.shownKeys}
+                    needsPills={props.needsPills}
+                    jumpNumber={takeHint(entry.key)}
+                    pinned={pinnedSet.has(pinKey(entry.hostId, entry.row.paneID))}
+                    onSelect={props.onSelect}
+                    onRowMenu={props.onRowMenu}
+                    {...(props.onTogglePin === undefined ? {} : { onTogglePin: props.onTogglePin })}
+                    {...triageRowProps}
+                  />
+                ))}
+          </div>
+        ) : null}
+        {effectiveView === "host" ? (
           <>
-            {sidebar.needsYou.length > 0 ? (
-              <div className="grp">
-                <GroupHeader
-                  title="Needs you"
-                  count={sidebar.needsYou.length}
-                  needsYou
-                  folded={sidebar.needsYouFolded}
-                  onToggle={() => props.onToggleSection("needsYou")}
-                />
-                {sidebar.needsYouFolded
-                  ? null
-                  : sidebar.needsYou.map((entry) => (
-                      <DesktopRowView key={entry.key} entry={entry} selectedKey={selectedKey} shownKeys={props.shownKeys} needsPills={props.needsPills} onSelect={props.onSelect} onRowMenu={props.onRowMenu} />
-                    ))}
-              </div>
-            ) : null}
             {sidebar.hosts.map(({ host, model }) => {
               const status = hostStatus(host, model !== null);
               const folded = props.foldedHosts.has(host.id) && !sidebar.isSearching;
@@ -424,6 +1158,7 @@ export function Sidebar(props: SidebarProps) {
                     {/* The name first, whole; its badges in a box after it that takes only what it
                         leaves and gives way first (the platform goes whole, then the status is cut: app.css). */}
                     <span className="hn">{host.name}</span>
+                    <PressureDot host={host} />
                     <span className="hb">
                       {status === null && !needsYou && panes === null ? null : (
                         <span className="hg">
@@ -462,6 +1197,7 @@ export function Sidebar(props: SidebarProps) {
                         const key = desktopRowKey(host.id, row.paneID);
                         return (
                           <Row
+                            hostId={host.id}
                             key={key}
                             row={row}
                             rowKey={key}
@@ -469,8 +1205,16 @@ export function Sidebar(props: SidebarProps) {
                             shown={props.shownKeys?.has(key) === true}
                             place={place}
                             pillKind={props.needsPills?.get(key)}
+                            jumpNumber={takeHint(key)}
+                            triage={props.triage}
+                            pinned={pinnedSet.has(pinKey(host.id, row.paneID))}
                             onSelect={() => props.onSelect(host.id, row.paneID)}
                             onMenu={(x, y) => props.onRowMenu(host.id, row.paneID, x, y)}
+                            {...(props.onTogglePin === undefined ? {} : { onTogglePin: () => props.onTogglePin!(host.id, row.paneID) })}
+                            {...(props.onSnoozePane === undefined ? {} : { onSnooze: (preset: SnoozePreset) => props.onSnoozePane!(host.id, row.paneID, preset) })}
+                            {...(props.onWakePane === undefined ? {} : { onWake: () => props.onWakePane!(host.id, row.paneID) })}
+                            {...(props.onSettlePane === undefined ? {} : { onSettle: () => props.onSettlePane!(host.id, row.paneID) })}
+                            {...(props.onUnsettlePane === undefined ? {} : { onUnsettle: () => props.onUnsettlePane!(host.id, row.paneID) })}
                           />
                         );
                       })}
@@ -538,14 +1282,23 @@ export function Sidebar(props: SidebarProps) {
                         return (
                           renameField(props, paneRenameKey(host.id, row.paneID), "pane", row.name) ?? (
                             <Row
+                              hostId={host.id}
                               key={key}
                               row={row}
                               rowKey={key}
                               selected={key === selectedKey}
                               shown={props.shownKeys?.has(key) === true}
                               pillKind={props.needsPills?.get(key)}
+                              jumpNumber={takeHint(key)}
+                              triage={props.triage}
+                              pinned={pinnedSet.has(pinKey(host.id, row.paneID))}
                               onSelect={() => props.onSelect(host.id, row.paneID)}
                               onMenu={(x, y) => props.onRowMenu(host.id, row.paneID, x, y)}
+                              {...(props.onTogglePin === undefined ? {} : { onTogglePin: () => props.onTogglePin!(host.id, row.paneID) })}
+                              {...(props.onSnoozePane === undefined ? {} : { onSnooze: (preset: SnoozePreset) => props.onSnoozePane!(host.id, row.paneID, preset) })}
+                              {...(props.onWakePane === undefined ? {} : { onWake: () => props.onWakePane!(host.id, row.paneID) })}
+                              {...(props.onSettlePane === undefined ? {} : { onSettle: () => props.onSettlePane!(host.id, row.paneID) })}
+                              {...(props.onUnsettlePane === undefined ? {} : { onUnsettle: () => props.onUnsettlePane!(host.id, row.paneID) })}
                             />
                           )
                         );
@@ -566,6 +1319,44 @@ export function Sidebar(props: SidebarProps) {
               );
             })}
           </>
+        ) : effectiveView === "project" ? (
+          <>
+            {projectGroups.map((group) => {
+              const isFolded = foldedProjects.has(group.key) && !sidebar.isSearching;
+              return (
+                <div className="grp" key={group.key} data-project-group={group.key}>
+                  <GroupHeader
+                    title={group.label}
+                    count={group.rows.length}
+                    needsYou={group.needsYouCount > 0}
+                    folded={isFolded}
+                    onToggle={() => toggleProjectGroup(group.key)}
+                  />
+                  {isFolded
+                    ? null
+                    : group.rows.map(
+                        (entry) =>
+                          renameField(props, paneRenameKey(entry.hostId, entry.row.paneID), "pane", entry.row.name) ?? (
+                            <DesktopRowView
+                              key={entry.key}
+                              entry={entry}
+                              selectedKey={selectedKey}
+                              shownKeys={props.shownKeys}
+                              needsPills={props.needsPills}
+                              jumpNumber={takeHint(entry.key)}
+                              place={entry.hostName}
+                              pinned={pinnedSet.has(pinKey(entry.hostId, entry.row.paneID))}
+                              onSelect={props.onSelect}
+                              onRowMenu={props.onRowMenu}
+                              {...(props.onTogglePin === undefined ? {} : { onTogglePin: props.onTogglePin })}
+                              {...triageRowProps}
+                            />
+                          ),
+                      )}
+                </div>
+              );
+            })}
+          </>
         ) : (
           <>
             {sidebar.hosts
@@ -579,6 +1370,7 @@ export function Sidebar(props: SidebarProps) {
                         <MonitorIcon />
                       </span>
                       <span className="hn">{host.name}</span>
+                      <PressureDot host={host} />
                       <span className="hb">
                         {status === null ? null : (
                           <span className="hg">
@@ -609,7 +1401,19 @@ export function Sidebar(props: SidebarProps) {
                 {section.rows.map(
                   (entry) =>
                     renameField(props, paneRenameKey(entry.hostId, entry.row.paneID), "pane", entry.row.name) ?? (
-                      <DesktopRowView key={entry.key} entry={entry} selectedKey={selectedKey} shownKeys={props.shownKeys} needsPills={props.needsPills} onSelect={props.onSelect} onRowMenu={props.onRowMenu} />
+                      <DesktopRowView
+                        key={entry.key}
+                        entry={entry}
+                        selectedKey={selectedKey}
+                        shownKeys={props.shownKeys}
+                        needsPills={props.needsPills}
+                        jumpNumber={takeHint(entry.key)}
+                        pinned={pinnedSet.has(pinKey(entry.hostId, entry.row.paneID))}
+                        onSelect={props.onSelect}
+                        onRowMenu={props.onRowMenu}
+                        {...(props.onTogglePin === undefined ? {} : { onTogglePin: props.onTogglePin })}
+                        {...triageRowProps}
+                      />
                     ),
                 )}
               </div>
@@ -618,6 +1422,12 @@ export function Sidebar(props: SidebarProps) {
         )}
       </div>
 
+      {props.demo || props.updatePill ? (
+        <div className="sb-extras">
+          {props.demo ? <span className="demo">Demo</span> : null}
+          {props.updatePill}
+        </div>
+      ) : null}
       <div className="sb-foot">
         {/* A real button: Settings in the main window (⌘, too); again, back to the pane. */}
         <button
@@ -630,17 +1440,29 @@ export function Sidebar(props: SidebarProps) {
           <SettingsIcon />
           Settings
         </button>
-        <span className="sp" />
-        {props.demo ? <span className="demo">Demo</span> : null}
-        {props.updatePill !== undefined && props.updatePill !== null ? (
-          props.updatePill
-        ) : (
-          <span className="ag">
-            {sidebar.agentCount} {sidebar.agentCount === 1 ? "agent" : "agents"}
-          </span>
+        {props.onOpenPorts && (
+          <button className="ib" title="Listening ports" aria-label="Listening ports" onClick={props.onOpenPorts}><GlobeIcon /></button>
+        )}
+        {props.onPairPhone && (
+          <button className="ib sb-pair" title="Pair iPhone or iPad" onClick={props.onPairPhone} aria-haspopup="dialog">
+            <PhoneIcon />
+            <span>Pair iPhone or iPad</span>
+          </button>
+        )}
+        {props.onOpenUsage === undefined ? null : (
+          <button
+            className={props.usageOpen === true ? "sb-usage on" : "sb-usage"}
+            data-usage-button=""
+            aria-pressed={props.usageOpen === true}
+            title={usageTooltip}
+            aria-label={usageTooltip}
+            onClick={() => props.onOpenUsage?.()}
+          >
+            <UsageMeter open={props.usageOpen === true} onTooltip={setUsageTooltip} />
+          </button>
         )}
       </div>
-      {/* T3 Code's rail on the right edge: drag to widen or narrow, double-click for the default. */}
+      {/* The resize rail on the right edge: drag to widen or narrow, double-click for the default. */}
       <div
         className="sb-rail"
         role="separator"
@@ -648,6 +1470,21 @@ export function Sidebar(props: SidebarProps) {
         aria-label="Resize the sidebar"
         title="Drag to resize the sidebar · double-click for its default width"
         {...width.edge}
+        onPointerDown={event => {
+          if (event.button !== 0) return;
+          // Start the drag at the displayed edge even when the shared hook has a wider default.
+          const actual = event.currentTarget.parentElement?.offsetWidth ?? width.width;
+          if (actual !== width.width) event.currentTarget.parentElement?.style.setProperty("--sb-w", `${actual}px`);
+          setCustomWidth(true);
+          width.edge.onPointerDown({
+            button: event.button, pointerId: event.pointerId, clientX: event.clientX + width.width - actual,
+            currentTarget: event.currentTarget, preventDefault: () => event.preventDefault(), stopPropagation: () => event.stopPropagation(),
+          });
+        }}
+        onDoubleClick={() => {
+          width.edge.onDoubleClick();
+          setCustomWidth(false);
+        }}
       />
     </aside>
   );

@@ -117,6 +117,16 @@ class FakeBridge {
   overviewAnswers: ReturnType<typeof deferred<ChangesOverviewHost | null>>[] = [];
   readonly overviewHosts: string[] = [];
   overviewCalls = 0;
+  private changesListeners = new Set<(event: { hostId: string; paneId: string; folder: string }) => void>();
+  onChangesUpdated = (listener: (event: { hostId: string; paneId: string; folder: string }) => void): (() => void) => {
+    this.changesListeners.add(listener);
+    return () => {
+      this.changesListeners.delete(listener);
+    };
+  };
+  emitChangesUpdated = (event: { hostId: string; paneId: string; folder: string }): void => {
+    for (const listener of this.changesListeners) listener(event);
+  };
   changesAgent = (hostId: string, paneId: string): Promise<ChangesAgentResult | null> => {
     this.agentCalls.push([hostId, paneId]);
     const answer = deferred<ChangesAgentResult | null>();
@@ -553,6 +563,148 @@ describe("an open agent's Changes follows its context", () => {
     await settle();
     expect(text(host.tree)).toContain("The machine is offline: its folders can't be read now.");
     expect(text(host.tree)).not.toContain("main · 1 file");
+  });
+
+  it("reloads an open file diff on push refresh, clears it if disappeared, and leaves commit views untouched", async () => {
+    const bridge = new FakeBridge();
+    const host = new HookHost(ChangesView, { bridge, hostId: "h1", paneId: "w1:p1", kind: "claude", folder, working: false });
+    host.render();
+    bridge.agentAnswers[0]!.resolve(agentResult());
+    await settle();
+
+    // Open a working-tree file diff.
+    click(byItem(host.tree, "git|App/a.swift"));
+    expect(bridge.diffCalls).toEqual([{ kind: "file", path: "App/a.swift" }]);
+    bridge.diffAnswers[0]!.resolve(diffText("App/a.swift"));
+    await settle();
+    expect(elements(host.tree).some((e) => e.props["data-testid"] === "changes-detail")).toBe(true);
+
+    // Push refresh arrives and App/a.swift is still in the working tree -> diff reloads automatically.
+    bridge.emitChangesUpdated({ hostId: "h1", paneId: "w1:p1", folder });
+    await settle();
+    expect(bridge.agentCalls).toHaveLength(2);
+    const updatedStatus: GitFolderStatus = {
+      ...status,
+      files: [gitFileChange("App/a.swift", " ", "M", { added: 5, removed: 2 })],
+    };
+    bridge.agentAnswers[1]!.resolve(agentResult({ git: { kind: "read", read: { kind: "repository", status: updatedStatus } } }));
+    await settle();
+    expect(bridge.diffCalls).toHaveLength(2);
+    expect(bridge.diffCalls[1]).toEqual({ kind: "file", path: "App/a.swift" });
+    bridge.diffAnswers[1]!.resolve({
+      kind: "text",
+      text: { parts: [{ title: "Not staged", text: "diff --git a/App/a.swift b/App/a.swift\n@@ -1 +1 @@\n-old\n+updated-after-push\n" }], cut: false },
+      bound: 256 * 1_024,
+    });
+    await settle();
+    const diffEl = elements(host.tree).find((e) => e.type === DiffView);
+    expect(diffEl).toBeDefined();
+    expect(JSON.stringify(diffEl!.props["document"])).toContain("updated-after-push");
+
+    // Push refresh arrives and App/a.swift disappeared (e.g. reverted/committed) -> detail view clears back to list.
+    bridge.emitChangesUpdated({ hostId: "h1", paneId: "w1:p1", folder });
+    await settle();
+    expect(bridge.agentCalls).toHaveLength(3);
+    const cleanStatus: GitFolderStatus = { ...status, files: [] };
+    bridge.agentAnswers[2]!.resolve(agentResult({ git: { kind: "read", read: { kind: "repository", status: cleanStatus } } }));
+    await settle();
+    expect(elements(host.tree).some((e) => e.props["data-testid"] === "changes-list")).toBe(true);
+    expect(bridge.diffCalls).toHaveLength(2);
+
+    // Open an immutable commit view -> push refresh leaves it untouched (neither reloaded nor cleared).
+    click(byItem(host.tree, "commit|" + commit.hash));
+    expect(bridge.diffCalls).toHaveLength(3);
+    bridge.diffAnswers[2]!.resolve(diffText("commit"));
+    await settle();
+    expect(elements(host.tree).some((e) => e.props["data-testid"] === "changes-detail")).toBe(true);
+
+    bridge.emitChangesUpdated({ hostId: "h1", paneId: "w1:p1", folder });
+    await settle();
+    bridge.agentAnswers[3]!.resolve(agentResult({ git: { kind: "read", read: { kind: "repository", status: cleanStatus } } }));
+    await settle();
+    expect(elements(host.tree).some((e) => e.props["data-testid"] === "changes-detail")).toBe(true);
+    expect(bridge.diffCalls).toHaveLength(3);
+
+    host.unmount();
+  });
+
+  it("carries push open-file revalidation across an overlapping turn-end refresh for surviving, removed, and commit views", async () => {
+    const bridge = new FakeBridge();
+    const baseProps = { bridge, hostId: "h1", paneId: "w1:p1", kind: "claude", folder, working: true };
+    const host = new HookHost(ChangesView, baseProps);
+    host.render();
+    bridge.agentAnswers[0]!.resolve(agentResult());
+    await settle();
+
+    // Open App/a.swift working-tree diff.
+    click(byItem(host.tree, "git|App/a.swift"));
+    expect(bridge.diffCalls).toEqual([{ kind: "file", path: "App/a.swift" }]);
+    bridge.diffAnswers[0]!.resolve(diffText("App/a.swift"));
+    await settle();
+    expect(elements(host.tree).some((e) => e.props["data-testid"] === "changes-detail")).toBe(true);
+
+    // 1. Push refresh starts read #2, then turn finishes (working: true -> false) starting read #3.
+    // Read #2 is aborted (resolves null); winning read #3 must STILL reload App/a.swift!
+    bridge.emitChangesUpdated({ hostId: "h1", paneId: "w1:p1", folder });
+    await settle();
+    expect(bridge.agentCalls).toHaveLength(2);
+    host.render({ ...baseProps, working: false });
+    await settle();
+    expect(bridge.agentCalls).toHaveLength(3);
+
+    bridge.agentAnswers[1]!.resolve(null);
+    await settle();
+    const updatedStatus: GitFolderStatus = {
+      ...status,
+      files: [gitFileChange("App/a.swift", " ", "M", { added: 9, removed: 1 })],
+    };
+    bridge.agentAnswers[2]!.resolve(agentResult({ git: { kind: "read", read: { kind: "repository", status: updatedStatus } } }));
+    await settle();
+    expect(bridge.diffCalls).toHaveLength(2);
+    expect(bridge.diffCalls[1]).toEqual({ kind: "file", path: "App/a.swift" });
+    bridge.diffAnswers[1]!.resolve({
+      kind: "text",
+      text: { parts: [{ title: "Not staged", text: "diff --git a/App/a.swift b/App/a.swift\n@@ -1 +1 @@\n-old\n+reloaded-after-overlap\n" }], cut: false },
+      bound: 256 * 1_024,
+    });
+    await settle();
+    expect(JSON.stringify(elements(host.tree).find((e) => e.type === DiffView)!.props["document"])).toContain("reloaded-after-overlap");
+
+    // 2. Next turn: push refresh starts read #4, turn ends starting read #5, read #4 resolves null,
+    // read #5 reports App/a.swift is gone -> detail clears cleanly back to the list!
+    host.render({ ...baseProps, working: true });
+    bridge.emitChangesUpdated({ hostId: "h1", paneId: "w1:p1", folder });
+    await settle();
+    expect(bridge.agentCalls).toHaveLength(4);
+    host.render({ ...baseProps, working: false });
+    await settle();
+    expect(bridge.agentCalls).toHaveLength(5);
+
+    bridge.agentAnswers[3]!.resolve(null);
+    await settle();
+    const cleanStatus: GitFolderStatus = { ...status, files: [] };
+    bridge.agentAnswers[4]!.resolve(agentResult({ git: { kind: "read", read: { kind: "repository", status: cleanStatus } } }));
+    await settle();
+    expect(elements(host.tree).some((e) => e.props["data-testid"] === "changes-list")).toBe(true);
+    expect(bridge.diffCalls).toHaveLength(2);
+
+    // 3. Immutable commit view stays untouched across overlapping push + turn-end refresh.
+    click(byItem(host.tree, "commit|" + commit.hash));
+    expect(bridge.diffCalls).toHaveLength(3);
+    bridge.diffAnswers[2]!.resolve(diffText("commit"));
+    await settle();
+    host.render({ ...baseProps, working: true });
+    bridge.emitChangesUpdated({ hostId: "h1", paneId: "w1:p1", folder });
+    await settle();
+    host.render({ ...baseProps, working: false });
+    await settle();
+    bridge.agentAnswers[5]!.resolve(null);
+    bridge.agentAnswers[6]!.resolve(agentResult({ git: { kind: "read", read: { kind: "repository", status: cleanStatus } } }));
+    await settle();
+    expect(elements(host.tree).some((e) => e.props["data-testid"] === "changes-detail")).toBe(true);
+    expect(bridge.diffCalls).toHaveLength(3);
+
+    host.unmount();
   });
 
   it("MainPane gives the view the machine's connection and the agent's session", () => {

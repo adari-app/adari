@@ -5,7 +5,7 @@
 // box is the composer with its paperclip, picker and drop, and
 // its Send is the bound Send; a Send to… into a tile showing Changes
 // lands in its Chat; and Edit machine is a new entry for
-// splits' pane bindings. The real App, Tile and Composer on the hooks host.
+// splits' pane bindings. The real App, a tile's MainPane and Composer on the hooks host.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -17,6 +17,7 @@ import type { PaneLayout } from "../src/shared/pane-layout";
 import type { SidebarRow } from "../src/shared/sidebar-model";
 import type { ViewCommand } from "../src/shared/view-commands";
 import { HookHost, elements, find } from "./support/fake-hooks";
+import { slimTileProps } from "./support/pane-area";
 import { paneTopology } from "./support/pane-topology";
 
 vi.mock("react", async (importOriginal) => {
@@ -27,7 +28,7 @@ vi.mock("react", async (importOriginal) => {
 });
 
 const { App, oneChangesTile } = await import("../src/renderer/App");
-const { Tile } = await import("../src/renderer/split/SplitView");
+const { MainPane } = await import("../src/renderer/components/MainPane");
 const { layoutStore } = await import("../src/renderer/split/layout-store");
 const { composerDrafts, draftKey } = await import("../src/renderer/components/composer-drafts");
 
@@ -201,7 +202,7 @@ async function window_() {
     views: () => Object.fromEntries(split()!.tiles.map((tile) => [tile.paneId, tile.view])),
     select: (paneId: string) => (one(app.tree, "Sidebar")!.props["onSelect"] as (h: string, p: string) => void)("host", paneId),
     layout: (layout: PaneLayout, paneId = "w1:p1") => layoutListener!({ hostId: "host", paneId, tabId: layout.tabId, layout, error: null }),
-    /** A click on a tile's segment: its mousedown focuses the tile first, as SplitView's Tile does. */
+    /** A click on a tile's segment: its mousedown focuses the tile first, as a tile's MainPane does. */
     pickOn: (paneId: string, next: MainTab) => {
       if (split()!.focusedPaneId !== paneId) split()!.onFocus(paneId, false);
       split()!.onView(paneId, next);
@@ -289,21 +290,10 @@ describe("a tile on the hooks host", () => {
       innerHeight: 900,
     });
     const views: [string, MainTab][] = [];
-    const none = (): undefined => undefined;
-    const ui = new HookHost(Tile as (props: object) => unknown, {
-      host,
-      entry: { paneId, index: 0, frame: { left: 0, top: 0, width: 1, height: 1 }, row: rowOf(paneId, isAgent), view },
-      focused: true,
-      focusSignal: 0,
-      fontSize: 13,
-      boxShown: false,
-      onBoxShown: none,
-      onFocus: none,
-      onView: (p: string, v: MainTab) => views.push([p, v]),
-      onZoom: none,
-      onClose: none,
-      onSplitMenu: none,
-    });
+    const ui = new HookHost(
+      MainPane as (props: object) => unknown,
+      slimTileProps({ host, row: rowOf(paneId, isAgent), view, onView: (v) => views.push([paneId, v as MainTab]) }),
+    );
     ui.render();
     const segment = () => elements(ui.tree).filter((e) => e.type === "button" && ["Chat", "Terminal", "Claude Code", "Changes"].includes(String(e.props["aria-label"])));
     return { ui, views, segment };

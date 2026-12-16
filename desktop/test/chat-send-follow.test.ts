@@ -35,7 +35,8 @@ vi.mock("react", async (importOriginal) => {
 const { Composer } = await import("../src/renderer/components/MainPane");
 const { composerDrafts, draftKey } = await import("../src/renderer/components/composer-drafts");
 const { ChatView } = await import("../src/renderer/chat/ChatView");
-const { pendingMessages } = await import("../src/renderer/chat/chat-state");
+const { chatUpdates, pendingMessages } = await import("../src/renderer/chat/chat-state");
+const { chatScrollMemory } = await import("../src/renderer/chat/scroll-memory");
 const { commandRows } = await import("../src/renderer/chat/command-rows");
 const { revealRequests } = await import("../src/renderer/search/reveal");
 
@@ -140,11 +141,13 @@ beforeEach(() => {
   pendingMessages.clear();
   commandRows.clear();
   revealRequests.clear();
+  chatScrollMemory.clear();
 });
 
 afterEach(() => {
   // A case that failed half way leaves nothing mounted for the next (its store subscriptions, its follows).
   for (const unmount of mounted.splice(0)) unmount();
+  chatScrollMemory.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -186,7 +189,7 @@ const history = Array.from({ length: 30 }, (_, i) => [user(`question ${i}`, `u${
  * and a Tile put them together: the floating box's height is the Chat's bottom
  * inset.
  */
-function pane(paneId = "w1:p1", options: { tile?: boolean; panes?: readonly string[] } = {}) {
+function pane(paneId = "w1:p1", options: { tile?: boolean; panes?: readonly string[]; deliverInitial?: boolean } = {}) {
   const panes = options.panes ?? [paneId];
   let status = "idle";
   let inset = options.tile === true ? 0 : 105;
@@ -288,7 +291,7 @@ function pane(paneId = "w1:p1", options: { tile?: boolean; panes?: readonly stri
     },
   };
   mounted.push(p.unmount);
-  p.transcript(history, 6_000);
+  if (options.deliverInitial !== false) p.transcript(history, 6_000);
   return p;
 }
 
@@ -497,6 +500,77 @@ describe("Load earlier and a reveal keep their place until the user sends", () =
     expect(p.scroll.gap()).toBe(0);
     expect(p.newPill()).toBe(false);
     p.unmount();
+  });
+
+  it("sending from mid-history updates scroll memory to atBottom immediately", () => {
+    const p = pane();
+    p.scrollTo(800);
+    expect(chatScrollMemory.get("mac/w1:p1")?.atBottom).toBe(false);
+    p.type("back to bottom");
+    p.enter(60);
+    expect(p.scroll.gap()).toBe(0);
+    expect(chatScrollMemory.get("mac/w1:p1")?.atBottom).toBe(true);
+    p.unmount();
+  });
+
+  it("sending on a cold return before the first transcript arrives lands at the bottom and keeps following", () => {
+    const first = pane("w1:p1");
+    first.scrollTo(800);
+    expect(chatScrollMemory.get("mac/w1:p1")?.atBottom).toBe(false);
+    expect(chatScrollMemory.get("mac/w1:p1")?.scrollTop).toBe(800);
+    first.unmount();
+
+    // Open and unmount 8 other panes so w1:p1's transcript snapshot is evicted while its scroll memory stays.
+    for (let index = 2; index <= 9; index += 1) {
+      const other = pane(`w1:p${index}`);
+      other.unmount();
+    }
+
+    const returning = pane("w1:p1", { deliverInitial: false });
+    expect(chatUpdates.forPane("mac", "w1:p1")).toBeNull();
+    expect(chatScrollMemory.get("mac/w1:p1")?.atBottom).toBe(false);
+    expect(chatScrollMemory.get("mac/w1:p1")?.scrollTop).toBe(800);
+
+    // Send before the first transcript arrives.
+    returning.type("send before history arrives");
+    returning.enter(80);
+    expect(returning.pending()).toBe(1);
+    expect(lastFollowing()).toBe(true);
+    expect(chatScrollMemory.get("mac/w1:p1")?.atBottom).toBe(true);
+
+    // First transcript arrives: stays pinned at the bottom and keeps following.
+    returning.transcript(history, 6_080);
+    returning.frame();
+    expect(returning.scroll.gap()).toBe(0);
+    expect(lastFollowing()).toBe(true);
+    returning.unmount();
+  });
+
+  it("a cold return without Send still restores the saved scrolled-up position when the first transcript arrives", () => {
+    const first = pane("w1:p1");
+    first.scrollTo(800);
+    expect(chatScrollMemory.get("mac/w1:p1")?.atBottom).toBe(false);
+    expect(chatScrollMemory.get("mac/w1:p1")?.scrollTop).toBe(800);
+    first.unmount();
+
+    for (let index = 2; index <= 9; index += 1) {
+      const other = pane(`w1:p${index}`);
+      other.unmount();
+    }
+
+    const returning = pane("w1:p1", { deliverInitial: false });
+    expect(chatUpdates.forPane("mac", "w1:p1")).toBeNull();
+    // Passive scroll events before any turns render must not overwrite the saved scroll position.
+    returning.scroll.moved = true;
+    returning.frame();
+    expect(chatScrollMemory.get("mac/w1:p1")?.atBottom).toBe(false);
+    expect(chatScrollMemory.get("mac/w1:p1")?.scrollTop).toBe(800);
+
+    returning.transcript(history, 6_000);
+    returning.frame();
+    expect(returning.scroll.scrollTop).toBe(800);
+    expect(lastFollowing()).toBe(false);
+    returning.unmount();
   });
 });
 

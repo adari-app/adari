@@ -104,18 +104,22 @@ describe("the pane header's More", () => {
 });
 
 describe("a sidebar row's menu", () => {
+  const localTriage = ["Pin pane", "Snooze 15m", "Snooze 1h", "Snooze until reply", "Settle", "Mark unread"];
+
   it("holds Close pane on every row, Ghostty or not", async () => {
     const p = await open();
     await p.rowMenu("w1:p4");
-    expect(p.menu()?.map((item) => item.label)).toEqual(["Rename…", "Close pane"]);
+    expect(p.menu()?.map((item) => item.label)).toEqual([...localTriage, "Rename…", "Close pane"]);
     await p.rowMenu("w1:p1");
-    expect(p.menu()?.map((item) => item.label)).toEqual(["Rename…", "Close pane"]);
+    // Working agents do not show Settle.
+    expect(p.menu()?.map((item) => item.label)).toEqual(["Pin pane", "Snooze 15m", "Snooze 1h", "Snooze until reply", "Mark unread", "Rename…", "Close pane"]);
   });
 
-  it("keeps Open in Ghostty first where it is shown today (greyed with its reason)", async () => {
+  it("keeps Open in Ghostty before Rename and Close where it is shown today (greyed with its reason)", async () => {
     const p = await open({ ghostty: { shown: true, enabled: false, reason: "no SSH address" } });
     await p.rowMenu("w1:p3");
     expect(p.menu()?.map((item) => [item.label, item.disabledReason ?? null])).toEqual([
+      ...localTriage.map((label) => [label, null]),
       ["Open in Ghostty", "no SSH address"],
       ["Rename…", null],
       ["Close pane", null],
@@ -126,6 +130,7 @@ describe("a sidebar row's menu", () => {
     const p = await open({ hosts: [machine(undefined, { state: "offline" })] });
     await p.rowMenu("w1:p4");
     expect(p.menu()?.map((item) => [item.label, item.disabledReason ?? null])).toEqual([
+      ...localTriage.map((label) => [label, null]),
       ["Rename…", "Mac mini is not answering"],
       ["Close pane", "Mac mini is not answering"],
     ]);

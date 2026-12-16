@@ -228,29 +228,28 @@ describe("the chat service: a pane switch shows its Chat at once", () => {
     service.closeAll();
   });
 
-  it("warms the panes shown working or just finished, at most two at once, one read at a time on the machine", async () => {
-    const panes = ["p1", "p2", "p3", "p4", "p5", "p6"];
+  it("warms the panes shown needing you, working or done, at most four at once, one read at a time on the machine", async () => {
+    const panes = ["p1", "p2", "p3", "p4", "p5", "p6", "p7"];
     const { machine, service, statuses } = fleet(panes, {
-      statuses: { p1: "working", p2: "done", p3: "idle", p4: "working", p5: "blocked", p6: "working" },
+      statuses: { p1: "working", p2: "done", p3: "idle", p4: "working", p5: "blocked", p6: "working", p7: "done" },
     });
     for (const pane of panes.slice(1)) machine.counted.add(pathOf(pane));
     const page = new Page(1);
     await show(service, page, "p1");
 
     service.refresh();
-    expect(panesOf(service.warmingKeys, panes), "two at once, in the sidebar's order").toEqual(["p2", "p4"]);
+    expect(panesOf(service.warmingKeys, panes), "four at once, prioritized needs_you -> working -> done").toEqual(["p5", "p4", "p6", "p2"]);
     let most = service.warmingKeys.length;
     const settled = await eventually(() => {
       most = Math.max(most, service.warmingKeys.length + service.warmedKeys.length);
-      return service.warmingKeys.length === 0 && service.warmedKeys.length === 2;
+      return service.warmingKeys.length === 0 && service.warmedKeys.length === 4;
     }, 5_000);
     expect(settled).toBe(true);
-    expect(panesOf(service.warmedKeys, panes)).toEqual(["p2", "p4"]);
-    expect(most, "two warm at most, warming or warmed").toBeLessThanOrEqual(2);
+    expect(panesOf(service.warmedKeys, panes).sort()).toEqual(["p2", "p4", "p5", "p6"]);
+    expect(most, "four warm at most, warming or warmed").toBeLessThanOrEqual(4);
     expect(machine.most, "one warming read in flight on the machine").toBe(1);
     expect(machine.calls("p3"), "idle: not warmed").toEqual([]);
-    expect(machine.calls("p5"), "blocked: not warmed").toEqual([]);
-    expect(machine.calls("p6"), "no room yet").toEqual([]);
+    expect(machine.calls("p7"), "no room yet").toEqual([]);
     expect(service.keptKeys, "warmed ones are not the user's panes").toEqual([]);
 
     // Warmed and kept: paused, reading nothing.
@@ -258,7 +257,7 @@ describe("the chat service: a pane switch shows its Chat at once", () => {
     await sleep(200);
     expect(machine.log.slice(quiet).filter((entry) => entry.path !== pathOf("p1"))).toEqual([]);
 
-    // A warmed pane is on show at once; its room goes to the next working pane.
+    // A warmed pane is on show at once; its room goes to the next eligible pane.
     let count = page.updates.length;
     let switched = performance.now();
     service.open(page, host, "p4");
@@ -269,17 +268,18 @@ describe("the chat service: a pane switch shows its Chat at once", () => {
     expect(took).toBeLessThan(100);
     expect(keyOf(service, "p1"), "the pane the user left is theirs, kept").toBeDefined();
     // On show, p4 reads straight through: only the warming reads are counted.
+    // New warming on this host waits until p4 finishes its resume catch-up, then p7 warms.
     machine.counted.delete(pathOf("p4"));
     machine.most = machine.now;
     service.refresh();
-    expect(panesOf(service.warmingKeys, panes)).toEqual(["p6"]);
-    expect(await eventually(() => warmedOf(service, "p6") !== undefined, 5_000)).toBe(true);
+    expect(await eventually(() => page.last?.paneId === "p4" && page.last.caughtUp === true, 5_000)).toBe(true);
+    expect(await eventually(() => warmedOf(service, "p7") !== undefined, 5_000)).toBe(true);
     expect(machine.most).toBe(1);
 
-    // A warmed pane no longer working or just finished goes on the next snapshot.
+    // A warmed pane no longer eligible goes on the next snapshot.
     statuses.set("p2", "idle");
     service.refresh();
-    expect(panesOf(service.warmedKeys, panes)).toEqual(["p6"]);
+    expect(panesOf(service.warmedKeys, panes).sort()).toEqual(["p5", "p6", "p7"]);
     count = page.updates.length;
     switched = performance.now();
     service.open(page, host, "p6");
@@ -336,7 +336,7 @@ describe("the chat service: a pane switch shows its Chat at once", () => {
     service.closeAll();
   });
 
-  it("warms from the machine list: its agent panes, machine by machine, at most two at once", async () => {
+  it("warms from the machine list: its agent panes, machine by machine, at most four at once", async () => {
     const registry = new HostRegistry(() => undefined);
     const fixtures = bundledFixturesForTests();
     for (const demo of demoHosts(fixtures, Date.now())) registry.add(demo.descriptor, new DemoBackend(demo, fixtures));
@@ -344,14 +344,14 @@ describe("the chat service: a pane switch shows its Chat at once", () => {
     const listed = registry.list().flatMap((entry) => (entry.topology?.agents ?? []).map((agent) => ({ hostId: entry.id, paneId: agent.paneID })));
     expect(listed.length).toBeGreaterThan(2);
     expect(registry.agentPanes()).toEqual(listed);
-    const working = listed.filter(({ hostId, paneId }) => ["working", "done"].includes(registry.agent(hostId, paneId)?.agentStatus ?? ""));
+    const working = listed.filter(({ hostId, paneId }) => ["blocked", "working", "done"].includes(registry.agent(hostId, paneId)?.agentStatus ?? ""));
     expect(working.length, "the demo has panes to warm").toBeGreaterThan(0);
     const service = new ChatService(registry, "chat", { pollIntervalMs: 5 });
     service.refresh();
     expect(service.warmingKeys.length).toBeGreaterThan(0);
-    expect(service.warmingKeys.length).toBeLessThanOrEqual(2);
+    expect(service.warmingKeys.length).toBeLessThanOrEqual(4);
     expect(await eventually(() => service.warmingKeys.length === 0, 5_000)).toBe(true);
-    expect(service.warmedKeys.length).toBeLessThanOrEqual(2);
+    expect(service.warmedKeys.length).toBeLessThanOrEqual(4);
     service.closeAll();
     expect(service.warmedKeys).toEqual([]);
     registry.close();

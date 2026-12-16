@@ -10,7 +10,7 @@
 
 import { imagePaths, takeBackMost, takeBackTexts, type QueuedTakeBack } from "../../shared/claude-screen";
 import type { StopBinding } from "../../shared/agent-stop";
-import type { PendingMessage, PendingMessages } from "../../shared/chat/pending";
+import { mayBeQueued, type PendingMessage, type PendingMessages } from "../../shared/chat/pending";
 import { holdsSent, putBackInBox, type BoxDrafts } from "./esc-back";
 import { pendingMessages } from "./chat-state";
 import { composerDrafts } from "../components/composer-drafts";
@@ -30,12 +30,6 @@ export function queuedSends(pending: readonly PendingMessage[], terminalID: stri
     const sentTo = item.scope?.terminalID ?? "";
     return sentTo === "" || terminalID === "" || sentTo === terminalID;
   });
-}
-
-/** Herdr took it and nothing settled it: sent, or past its Return with its check still running; never a shell line. */
-function mayBeQueued(item: PendingMessage): boolean {
-  if (item.shell !== undefined) return false;
-  return item.state === "sent" || (item.state === "sending" && item.checking === true);
 }
 
 /** The last part of a path ("shot.png"). */
@@ -94,7 +88,7 @@ export function putTakenBack(drafts: TakeBackDrafts, landing: (key: string, at: 
 export interface TakeBackDeps {
   readonly bridge: { takeBackQueued?(hostId: string, paneId: string, binding: StopBinding, texts: readonly string[]): Promise<QueuedTakeBack> };
   readonly drafts: TakeBackDrafts;
-  readonly pending: Pick<PendingMessages, "forPane" | "takeBack">;
+  readonly pending: Pick<PendingMessages, "dismissQueued">;
   landing(key: string, at: number): void;
   /** The note on the line under the box. */
   note(key: string, text: string): void;
@@ -134,6 +128,17 @@ export class TakeBacks {
     if (ask === undefined || items.length === 0) return Promise.resolve("none");
     const texts = items.map((item) => item.text);
     const ids = items.map((item) => item.id);
+    // Match against the original request first. A late reply must never take another send of the same words.
+    const dismissPulled = (pulled: readonly string[], returned: boolean): void => {
+      const remaining = [...items];
+      const dismissed: PendingMessage[] = [];
+      for (const text of [...pulled].reverse()) {
+        const index = remaining.findLastIndex((item) => item.text === text);
+        if (index < 0) continue;
+        dismissed.push(remaining.splice(index, 1)[0]!);
+      }
+      for (const item of dismissed.reverse()) deps.pending.dismissQueued(key, item.id, returned);
+    };
     const refuse = (note: string): TakeBackEnd => {
       this.markTried(key, ids);
       deps.note(key, note);
@@ -150,18 +155,10 @@ export class TakeBacks {
                 case "none":
                   return "none";
                 case "left":
+                  if (result.pulledTexts?.length) dismissPulled(result.pulledTexts, false);
                   return refuse(result.note);
                 case "taken": {
-                  // Main answers taken only on Claude Code's own
-                  // record of the pull (a popAll of exactly these texts), and the row in Claude's box may already be
-                  // empty: the texts always come back here, so your words are never nowhere. Their bubbles still
-                  // waiting go; a message the transcript already shows (the same words sent before) is never hidden.
-                  const takenIds = ids.slice(Math.max(0, ids.length - result.texts.length));
-                  const waiting = new Set(deps.pending.forPane(key).filter(mayBeQueued).map((item) => item.id));
-                  result.texts.forEach((text, index) => {
-                    const id = takenIds[index - (result.texts.length - takenIds.length)];
-                    if (id !== undefined && waiting.has(id)) deps.pending.takeBack(key, text);
-                  });
+                  dismissPulled(result.texts, true);
                   putTakenBack(deps.drafts, deps.landing, key, result.texts);
                   deps.note(key, result.note);
                   return "taken";

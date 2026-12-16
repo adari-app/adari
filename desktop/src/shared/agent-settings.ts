@@ -56,17 +56,23 @@ export interface AgentSettings {
   readonly window?: number | null;
   /** Where in the transcript the newest compaction is (a byte offset), or null. */
   readonly compactedAt?: number | null;
+  /** When the newest compaction line was written (Unix ms, when the transcript line carried a timestamp). */
+  readonly compactedTime?: number | null;
   /**
    * Where Claude Code's newest line saying a compaction failed is
    * (a byte offset; its own line, never a subagent's or your typing), or null.
    */
   readonly compactFailedAt?: number | null;
+  /** When Claude Code's newest compaction-failure line was written (Unix ms, when the line carried a timestamp). */
+  readonly compactFailedTime?: number | null;
   /** Where the newest count (or the compaction that cleared it) is (a byte offset), or null. */
   readonly usedAt?: number | null;
   /** Codex's approval mode by its newest turn_context (approval-modes.ts codexModeOfTurn; null: no preset); absent before one. */
   readonly mode?: string | null;
   /** Where that turn_context is (a byte offset): a pick's mode shows until a newer one. */
   readonly modeAt?: number | null;
+  /** True while the reader is attached to a feed that has not completed its first transcript read yet. */
+  readonly unread?: boolean;
 }
 
 /** The pane's terminal and agent session the values were read for. */
@@ -179,6 +185,19 @@ const stdoutOpen = "<local-command-stdout>";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/** Parses a JSONL line's `timestamp` field into Unix milliseconds, or null when absent or invalid. */
+function lineTimeMs(object: Record<string, unknown>): number | null {
+  const raw = object["timestamp"];
+  if (typeof raw === "string") {
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return raw >= 1e12 ? raw : raw * 1_000;
+  }
+  return null;
 }
 
 /** A user or system line's text: a string, or its text blocks. */
@@ -300,9 +319,12 @@ export class AgentSettingsReader {
   private window: number | null = null;
   private usedAt = -1;
   private compactedAt: number | null = null;
+  private compactedTime: number | null = null;
   private compactFailedAt: number | null = null;
+  private compactFailedTime: number | null = null;
   private mode: string | null = null;
   private modeAt = -1;
+  private unread = false;
   /** The transcript the reads are of (the tap says), for the settings beside it. */
   file: string | null = null;
   /** A Grok session's commands for the menu above the box: its newest `available_commands_update` line's. */
@@ -335,12 +357,20 @@ export class AgentSettingsReader {
       used: this.used,
       window: this.window,
       compactedAt: this.compactedAt,
+      ...(this.compactedTime !== null ? { compactedTime: this.compactedTime } : {}),
       // Only once one was read (otherwise the values' shape is unchanged).
       ...(this.compactFailedAt !== null ? { compactFailedAt: this.compactFailedAt } : {}),
+      ...(this.compactFailedTime !== null ? { compactFailedTime: this.compactFailedTime } : {}),
       usedAt: this.usedAt >= 0 ? this.usedAt : null,
       // Codex's mode once a turn_context named one (or none).
       ...(this.modeAt >= 0 ? { mode: this.mode, modeAt: this.modeAt } : {}),
+      ...(this.unread ? { unread: true } : {}),
     };
+  }
+
+  /** Marks whether this reader has completed at least one real transcript read (used by tapReader). */
+  setUnread(unread: boolean): void {
+    this.unread = unread;
   }
 
   /** Grok's summary.json (null: none that reads: no chips); a change counts as newer (a pick settles on it). */
@@ -375,7 +405,9 @@ export class AgentSettingsReader {
     this.window = null;
     this.usedAt = -1;
     this.compactedAt = null;
+    this.compactedTime = null;
     this.compactFailedAt = null;
+    this.compactFailedTime = null;
     this.mode = null;
     this.modeAt = -1;
     this.slashCommands.reset();
@@ -383,6 +415,7 @@ export class AgentSettingsReader {
 
   /** One whole line at `offset`; true when a value changed. */
   line(text: string, offset: number): boolean {
+    this.unread = false;
     // Grok's command list is kept for the menu; no chip value comes from its lines.
     if (this.format === "grok") this.slashCommands.line(text, offset);
     if (this.format === "grok" || this.format === "cursor") return false;
@@ -450,9 +483,10 @@ export class AgentSettingsReader {
   }
 
   /** A compaction: the count before it is no longer the context's. */
-  private setCompacted(offset: number): boolean {
+  private setCompacted(offset: number, timeMs: number | null = null): boolean {
     if (this.compactedAt !== null && offset <= this.compactedAt) return false;
     this.compactedAt = offset;
+    this.compactedTime = timeMs;
     if (offset > this.usedAt) {
       this.usedAt = offset;
       this.used = null;
@@ -464,7 +498,8 @@ export class AgentSettingsReader {
     if (object["isSidechain"] === true) return false;
     const type = object["type"];
     const message = asRecord(object["message"]);
-    if ((type === "system" && object["subtype"] === "compact_boundary") || object["isCompactSummary"] === true) return this.setCompacted(offset);
+    const timeMs = lineTimeMs(object);
+    if ((type === "system" && object["subtype"] === "compact_boundary") || object["isCompactSummary"] === true) return this.setCompacted(offset, timeMs);
     if (type === "assistant") {
       // Claude Code writes the session's effort on every assistant line (a top-level
       // `effort`, one of its levels); the newest line naming it wins, this or a `/effort` result.
@@ -486,6 +521,7 @@ export class AgentSettingsReader {
       // the transcript then ends: agent-picks.ts).
       if (compactFailure(text, type === "system") && (this.compactFailedAt === null || offset > this.compactFailedAt)) {
         this.compactFailedAt = offset;
+        this.compactFailedTime = timeMs;
         changed = true;
       }
       const output = commandOutput(text);
@@ -667,6 +703,7 @@ export function tapReader<S extends FeedSession>(
   settings: AgentSettingsReader,
   changed: () => void,
 ): TranscriptFileReader<S> & GrokFilesRefresh {
+  settings.setUnread(true);
   const tap = new TranscriptLineTap((text, offset) => settings.line(text, offset));
   const same = (a: AgentSettings, b: AgentSettings): boolean =>
     a.model === b.model &&
@@ -675,7 +712,9 @@ export function tapReader<S extends FeedSession>(
     a.used === b.used &&
     a.window === b.window &&
     a.compactedAt === b.compactedAt &&
+    (a.compactedTime ?? null) === (b.compactedTime ?? null) &&
     (a.compactFailedAt ?? null) === (b.compactFailedAt ?? null) &&
+    (a.compactFailedTime ?? null) === (b.compactFailedTime ?? null) &&
     a.usedAt === b.usedAt &&
     (a.mode ?? null) === (b.mode ?? null) &&
     (a.modeAt ?? null) === (b.modeAt ?? null);
@@ -723,6 +762,7 @@ export function tapReader<S extends FeedSession>(
     return Promise.all([small(summary), small(summary.slice(0, -"summary.json".length) + "signals.json")]).then(([summaryText, signalsText]) => {
       if (file !== path) return false;
       const before = settings.settings;
+      settings.setUnread(false);
       settings.grokSummary(summaryText === null ? null : parseGrokSummary(summaryText));
       settings.grokSignals(signalsText === null ? { used: null, window: null } : parseGrokSignals(signalsText));
       if (!same(before, settings.settings)) {
@@ -774,6 +814,7 @@ export function tapReader<S extends FeedSession>(
   };
   /** The bytes of a read from `offset` reach the chips (a read from before the live tail's end frames its own lines). */
   const tapRead = (path: string, offset: number, bytes: Uint8Array): void => {
+    settings.setUnread(false);
     // A read from before the live tail's end (Load earlier) frames its own lines; the live
     // tail keeps its cursor and partial line. The offsets keep an older line from replacing a newer one.
     if (tap.position >= 0 && offset < tap.position) new TranscriptLineTap((text, at) => settings.line(text, at)).read(offset, bytes);
@@ -852,6 +893,7 @@ export function tapReader<S extends FeedSession>(
   const apply = (path: string, offset: number, read: TranscriptIdentityRead, authoritative: boolean): void => {
     inode = read.ino;
     if (read.data.length === 0 && !authoritative) {
+      if (read.size === 0) settings.setUnread(false);
       // Nothing new (as size()); the file's first read still reads Grok's files.
       if (grokReadAt === null || grokPending) void readGrokFiles(path);
       return;
@@ -866,6 +908,7 @@ export function tapReader<S extends FeedSession>(
       held = null;
       const size = await reader.size(path);
       onFile(path);
+      if (size === 0) settings.setUnread(false);
       if (grokPending) void readGrokFiles(path);
       if (tap.size(size)) {
         // A shorter file: a read of earlier lines still out is the old file's, retired now, before the feed checks
@@ -937,6 +980,7 @@ export function tapReader<S extends FeedSession>(
       return reader.watch(path, offset, {
         grew: (at, size, data, omitted) => {
           onFile(path);
+          settings.setUnread(false);
           const before = settings.settings;
           if (tap.position >= 0 && at < tap.position) new TranscriptLineTap((text, line) => settings.line(text, line)).read(at, data);
           else tap.read(at, data);

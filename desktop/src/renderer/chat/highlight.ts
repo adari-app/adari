@@ -6,6 +6,8 @@
 // together are the code) and makes no HTML: the view turns each token into a
 // span with a class. Unknown languages, "text" and code over the cap stay plain.
 
+import { BoundedLruCache, type LruCacheStats } from "./markdown-cache";
+
 export type CodeTokenKind =
   | "plain"
   | "keyword"
@@ -640,4 +642,31 @@ export function highlight(code: string, language: string | null): CodeToken[] {
   if (family === "diff") return scanDiff(code);
   if (family === "markup") return scanMarkup(code);
   return scan(code, family);
+}
+
+export const highlightCacheMaxEntries = 512;
+export const highlightCacheMaxChars = 1_500_000;
+
+const highlightCache = new BoundedLruCache<readonly CodeToken[]>(highlightCacheMaxEntries, highlightCacheMaxChars);
+
+/**
+ * Cross-mount bounded LRU syntax highlighter. Pass `cacheable = false` for
+ * actively streaming code tails so intermediate prefixes never pollute the cache.
+ */
+export function highlightCached(code: string, language: string | null, cacheable = true): readonly CodeToken[] {
+  const normalizedLang = language === null ? "" : language.trim().toLowerCase();
+  const key = `${normalizedLang}\0${code}`;
+  const hit = highlightCache.get(key);
+  if (hit !== undefined) return hit;
+  const tokens = highlight(code, language);
+  if (cacheable) highlightCache.set(key, tokens, code.length);
+  return tokens;
+}
+
+export function clearHighlightCache(): void {
+  highlightCache.clear();
+}
+
+export function highlightCacheStats(): LruCacheStats {
+  return highlightCache.stats();
 }

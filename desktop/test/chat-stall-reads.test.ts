@@ -69,19 +69,19 @@ describe("the screenful's reads back on a link that stalls", () => {
     feed.stop();
   });
 
-  it("every read back missing: tried 1, 2, 4, then every 8 s after each miss, one at a time; the third miss says so, the tries go on behind it", async () => {
+  it("every read back missing: tried 1, 2, 4, then every 8 s after each miss, one at a time; the sixth miss says so, the tries go on behind it", async () => {
     const stall = new StallLink(longSession());
     let failing = true;
     stall.plan = (read) => (failing && read.offset !== null && read.offset < windowStart(stall) ? "drop" : "answer");
     const { feed, steps } = openChat(stall);
-    await runFor(150_000);
+    await runFor(160_000);
     const tries = stall.readsBack(windowStart(stall));
     // Each try is asked only after the one before missed (its 20 s deadline): never two of the same range at once.
     const gaps = tries.slice(1).map((read, index) => read.at - tries[index]!.at);
     expect(gaps.slice(0, 5)).toEqual([21_000, 22_000, 24_000, 28_000, 28_000]);
-    // Loading through two misses; "could not be read" (Try again) from the third, and it stays so between tries.
+    // Loading through five misses; "could not be read" (Try again) from the sixth (liveFailureLimit = 6), and it stays so between tries.
     const firstFailed = steps.find((step) => step.earlier === "failed")!;
-    expect(firstFailed.at).toBe(tries[2]!.at + 20_000);
+    expect(firstFailed.at).toBe(tries[5]!.at + 20_000);
     expect(steps.filter((step) => step.at > firstFailed.at).every((step) => step.earlier === "failed")).toBe(true);
     // The link is back: the next try loads it.
     failing = false;
@@ -94,9 +94,9 @@ describe("the screenful's reads back on a link that stalls", () => {
     const stall = new StallLink(longSession());
     stall.plan = (read) => (read.offset !== null && read.offset < windowStart(stall) ? "drop" : "answer");
     const { feed } = openChat(stall);
-    await runFor(65_000);
+    await runFor(145_000);
     expect(feed.timeline.earlier).toBe("failed");
-    // Waiting before its fourth try (4 s after the third miss, at 63.7 s).
+    // Waiting before its next try after the sixth miss.
     const before = stall.readsBack(windowStart(stall)).length;
     await feed.loadEarlier();
     await runFor(10);
@@ -150,16 +150,16 @@ describe("the first read of the first load on a link that stalls", () => {
     feed.stop();
   });
 
-  it("three first reads missing: unreadable is said, the tries go on behind it, and the chat loads when one answers", async () => {
+  it("six first reads missing: unreadable is said, the tries go on behind it, and the chat loads when one answers", async () => {
     const stall = new StallLink(longSession());
-    stall.plan = (read) => (read.index < 3 ? "drop" : "answer");
+    stall.plan = (read) => (read.index < 6 ? "drop" : "answer");
     const { feed, steps } = openChat(stall);
-    // Misses at 20.5 s, 41.5 s (tried 1 s after the first) and 63.5 s (2 s after the second): said at the third.
-    await runFor(65_000);
+    // Six misses (liveFailureLimit = 6) with 1, 2, 4, 8, 8 s backoff between 20 s deadlines.
+    await runFor(145_000);
     expect(feed.state).toEqual({ status: "unavailable", reason: "unreadable" });
-    expect(steps.find((step) => step.status === "unavailable")!.at).toBe(63_454);
-    // The fourth try, 4 s after the third miss, answers.
-    await runFor(35_000);
+    expect(steps.find((step) => step.status === "unavailable")!.at).toBe(143_454);
+    // The seventh try, 8 s after the sixth miss, answers.
+    await runFor(40_000);
     expect(feed.state.status).toBe("live");
     const unreadable = steps.findIndex((step) => step.status === "unavailable");
     expect(steps.slice(unreadable).some((step) => step.status === "live" && step.items > 0)).toBe(true);
@@ -205,17 +205,23 @@ describe("the follow on a link that stalls", () => {
     feed.stop();
   });
 
-  it("no push: three poll reads in a row missing say unreadable, the tries go on behind it, and the chat comes back with the new lines", async () => {
+  it("no push: six poll reads in a row missing preserve the live timeline, retry quietly, and recover with the new lines", async () => {
     const stall = new StallLink(small());
     stall.watches = false;
     const { feed, steps } = openChat(stall);
     await runFor(3_000);
     const loadedReads = stall.reads.length;
-    stall.plan = (read) => (read.index >= loadedReads && read.index < loadedReads + 3 ? "drop" : "answer");
+    stall.plan = (read) => (read.index >= loadedReads && read.index < loadedReads + 6 ? "drop" : "answer");
     const before = feed.timeline.turns.length;
     stall.link.append(more(1));
-    await runFor(120_000);
-    expect(steps.some((step) => step.status === "unavailable")).toBe(true);
+    // Six misses (10 s poll + 6x20 s deadlines + 1+2+4+8+8 s backoff = ~153 s): enters reconnecting before 7th try.
+    await runFor(155_000);
+    expect(feed.reconnecting).toBe(true);
+    expect(feed.state.status).toBe("live");
+    expect(feed.timeline.turns.length).toBe(before);
+    expect(steps.some((step) => step.status === "unavailable")).toBe(false);
+    await runFor(30_000);
+    expect(feed.reconnecting).toBe(false);
     expect(feed.state.status).toBe("live");
     expect(feed.timeline.turns.length).toBe(before + 1);
     feed.stop();

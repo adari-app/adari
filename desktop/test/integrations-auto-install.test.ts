@@ -182,8 +182,10 @@ describe("New agent installs the kind's integration first", () => {
     const result = await w.start("codex");
     const log = w.m.log;
     expect(installs(log)).toEqual(["integration.install codex"]);
-    expect(log.indexOf("install answered codex")).toBeLessThan(log.indexOf("agent.start codex"));
-    expect(log.indexOf("integration.install codex")).toBeLessThan(log.indexOf("agent.list"));
+    // The current topology supplies agent names, so the first creation request is tab.create.
+    expect(log.filter((line) => line !== "integration.list")).toEqual([
+      "integration.install codex", "install answered codex", "tab.create", "agent.start codex",
+    ]);
     expect(result.summary).toBe("Installed Herdr's Codex integration on Mac mini.");
     expect(w.host().integrations?.startedAfter?.["codex"]).toEqual([result.paneId]);
     // Chat's line for it is the first-message one, not the restart steps.

@@ -9,7 +9,7 @@
 import type { AgentInfo, AgentSessionInfo, TopologyPaneInfo } from "../main/herdr/wire";
 import { isPlainLine, resumeSessionID } from "./pane-life";
 import { agentKind, agentSession } from "./send-binding";
-import { commandFor, plainCommandRefusal, type AgentStartCommands } from "./start-commands";
+import { seatCommand, commandFor, plainCommandRefusal, type AgentStartCommands } from "./start-commands";
 import { codexResumeLine } from "./codex-start";
 
 /** The card's main button. */
@@ -75,7 +75,7 @@ export function restartCommand(kind: string | null, session: AgentSessionInfo | 
   const start = startCommand(kind, row, commands);
   if (start === null) return null;
   const line = row.resume(start, id);
-  return isPlainLine(line) ? line : null;
+  return isPlainLine(line) ? seatCommand(commands, kind, line) : null;
 }
 
 /** While the agent works, the button's reason. */

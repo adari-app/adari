@@ -32,13 +32,29 @@ import {
   type RemoteCommandOutput,
   type RemoteCommandRunner,
 } from "../../shared/remote-command";
-import { locateCommand, parseLocateOutput, type TranscriptSessionRef } from "../../shared/chat/locator";
+import {
+  claudeProjectSlug,
+  isGrokSessionID,
+  isValidSessionID,
+  locateCommand,
+  parseLocateOutput,
+  transcriptSeatDirectories,
+  type TranscriptSessionRef,
+} from "../../shared/chat/locator";
 import { maxListedNames, type TranscriptFolderListing } from "../../shared/chat/subagent-steps";
 import type { ReadOnlyCommandRunner } from "../../shared/changes/reader";
 import type { PinningHostKeyPolicy } from "../herdr/host-key-pinning";
-import { connectSsh, type SshHostConfig } from "../herdr/ssh";
-import { RelayRefusedError, RelayReplyError, relayReadChunkBytes, type RelayClient, type RelayRead } from "../herdr/relay";
-import { RequestTimedOutError } from "../herdr/errors";
+import { connectSsh, disposeSshClient, execWakeProbe, type SshHostConfig } from "../herdr/ssh";
+import {
+  RelayRefusedError,
+  RelayReplyError,
+  relayReadChunkBytes,
+  type RelayClient,
+  type RelayLocateMatch,
+  type RelayRead,
+} from "../herdr/relay";
+import { RequestTimedOutError, TransportError } from "../herdr/errors";
+import { startCommandsOf, type StartCommandsSource } from "../start-commands";
 import { slashReplyHoldMs } from "./slash-sends";
 
 /** The locate command prints one path: more than this is not a path. */
@@ -49,19 +65,160 @@ export const defaultOperationTimeoutMs = 20_000;
 /** SFTP's "no such file" status (SSH_FX_NO_SUCH_FILE). */
 const noSuchFile = 2;
 
-interface Link {
-  readonly client: Client;
-  readonly sftp: SFTPWrapper;
-}
-
-/** One connection being set up or in use. */
+/** One connection being set up or in use; SFTP opens lazily only when an SFTP operation needs it. */
 interface Attempt {
-  readonly link: Promise<Link>;
+  readonly client: Promise<Client>;
+  isAuthenticated(): boolean;
+  sftp(): Promise<SFTPWrapper>;
   /** Fails the setup if it has not finished and ends the client, now or when it arrives. */
   abort(reason: Error): void;
 }
 
+type RelayLocateMode = "newest" | "onlyOne" | "antigravity";
+
+interface RelayLocateSpec {
+  readonly patterns: readonly (readonly string[])[];
+  readonly limit: number;
+  readonly mode: RelayLocateMode;
+}
+
+interface LocateCacheEntry {
+  readonly epoch: number;
+  readonly path: string;
+  ino: number | null;
+}
+
+const maxLocateCacheEntries = 256;
+/** Formats whose located path can change without the old file disappearing (short->full promotion or onlyOne uniqueness). */
+const uncachedLocateFormats = new Set<TranscriptSessionRef["format"]>([
+  "antigravity",
+  "pi",
+  "omp",
+  "copilot",
+  "droid",
+  "kimi",
+  "gemini",
+  "qwen",
+]);
+
+function sessionRefKey(ref: TranscriptSessionRef): string | null {
+  if (ref.lookup.kind !== "id" || uncachedLocateFormats.has(ref.format)) return null;
+  return JSON.stringify([ref.format, "id", ref.lookup.id]);
+}
+
+function relayLocateSpec(ref: TranscriptSessionRef): RelayLocateSpec | null {
+  if (ref.lookup.kind === "folder") {
+    if (ref.format !== "claude") return null;
+    const slug = claudeProjectSlug(ref.lookup.folder);
+    return {
+      patterns: [
+        [".claude", "projects", slug, "*.jsonl"],
+        [".claude-seats", "*", "projects", slug, "*.jsonl"],
+      ],
+      limit: 16,
+      mode: "newest",
+    };
+  }
+  if (ref.lookup.kind !== "id" || !isValidSessionID(ref.lookup.id)) return null;
+  const id = ref.lookup.id;
+  switch (ref.format) {
+    case "claude": {
+      const file = `${id}.jsonl`;
+      return {
+        patterns: [
+          [".claude", "projects", "*", file],
+          [".claude-seats", "*", "projects", "*", file],
+        ],
+        limit: 16,
+        mode: "newest",
+      };
+    }
+    case "codex":
+      return {
+        patterns: [[".codex", "sessions", "*", "*", "*", `rollout-*-${id}.jsonl`]],
+        limit: 16,
+        mode: "newest",
+      };
+    case "grok":
+      return {
+        patterns: [[".grok", "sessions", "*", id, "updates.jsonl"]],
+        limit: 16,
+        mode: "newest",
+      };
+    case "cursor":
+      return {
+        patterns: [[".cursor", "chats", "*", id, "store.db"]],
+        limit: 16,
+        mode: "newest",
+      };
+    case "pi":
+    case "omp":
+      return {
+        patterns: [[ref.format === "omp" ? ".omp" : ".pi", "agent", "sessions", "*", `*_${id}.jsonl`]],
+        limit: 16,
+        mode: "onlyOne",
+      };
+    case "copilot":
+      return {
+        patterns: [[".copilot", "session-state", id, "events.jsonl"]],
+        limit: 16,
+        mode: "onlyOne",
+      };
+    case "droid": {
+      const file = `${id}.jsonl`;
+      return {
+        patterns: [
+          [".factory", "sessions", "*", file],
+          [".factory", "sessions", file],
+        ],
+        limit: 16,
+        mode: "onlyOne",
+      };
+    }
+    case "antigravity": {
+      if (!isGrokSessionID(id)) return null;
+      const base = [".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs"];
+      return {
+        patterns: [
+          [...base, "transcript_full.jsonl"],
+          [...base, "transcript.jsonl"],
+        ],
+        limit: 4,
+        mode: "antigravity",
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+function selectLocatedMatch(matches: readonly RelayLocateMatch[], ref: TranscriptSessionRef, mode: RelayLocateMode): RelayLocateMatch | null {
+  let chosen: RelayLocateMatch | undefined;
+  switch (mode) {
+    case "newest":
+      chosen = matches[0];
+      break;
+    case "onlyOne": {
+      const first = matches[0];
+      if (first === undefined) return null;
+      const allSame = matches.every((entry) => entry.dev === first.dev && entry.ino === first.ino);
+      chosen = allSame ? first : undefined;
+      break;
+    }
+    case "antigravity": {
+      const full = matches.find((entry) => entry.path.endsWith("/transcript_full.jsonl"));
+      const short = matches.find((entry) => entry.path.endsWith("/transcript.jsonl"));
+      chosen = full !== undefined && full.size > 0 ? full : (short ?? full);
+      break;
+    }
+  }
+  if (chosen === undefined) return null;
+  const validated = parseLocateOutput(chosen.path, ref);
+  return validated === null ? null : { ...chosen, path: validated };
+}
+
 export interface SshTranscriptReaderOptions {
+  readonly startCommandsSource?: StartCommandsSource;
   readonly timeoutMs?: number;
   /** Opens the SSH client (a seam for the tests; the app uses connectSsh). */
   readonly connect?: (config: SshHostConfig, policy: PinningHostKeyPolicy) => Promise<Client>;
@@ -196,6 +353,14 @@ function joinedReads(parts: readonly TranscriptIdentityRead[]): TranscriptIdenti
 /** A relay refusal that SFTP may still answer (a path the relay will not read, a frame it would not take). */
 const sftpMayAnswer = (error: unknown): boolean => error instanceof RelayRefusedError && error.code !== "io";
 
+/** A relay locate error that may fall back to the SSH exec locator (never on refused_path or bad_frame). */
+const locateFallbackAllowed = (error: unknown): boolean => {
+  if (error instanceof RelayRefusedError) {
+    return error.code === "unsupported" || error.code === "unknown_op" || error.code === "incomplete";
+  }
+  return error instanceof TransportError;
+};
+
 export class SshTranscriptReader
   implements
     TranscriptFileReader<TranscriptSessionRef>,
@@ -207,18 +372,23 @@ export class SshTranscriptReader
     TranscriptIdentityReading
 {
   private attempt: Attempt | null = null;
+  private wakeInFlight = false;
+  private connectionEpoch = 0;
+  private trackedRelay: RelayClient | null = null;
+  private readonly locateCache = new Map<string, LocateCacheEntry>();
   /**
    * Sessions kept in a store (Cursor, OpenCode and the other store formats) read as JSONL views (shared/chat/stores.ts),
    * each made on first use: their queries are read-only sqlite3 execs, their stamps SFTP stats, a document's read this reader's own.
    */
   private readonly stores = new StoreViews((entry) => ({
-    query: (command, maxOutputBytes) => this.withLink(entry.activity, (link) => execBounded(link.client, command, maxOutputBytes)),
+    query: (command, maxOutputBytes) => this.withClient(entry.activity, (client) => execBounded(client, command, maxOutputBytes)),
     stamp: (path) => this.fileStamp(path),
     notFound: (path) => new TranscriptNotFoundError(path),
     readFile: (path, offset, maxBytes) => this.fileRead(path, Math.max(0, Math.floor(offset)), Math.max(0, Math.min(Math.floor(maxBytes), maxReadBytes))),
   }));
   private closed = false;
   private readonly timeoutMs: number;
+  private readonly startCommandsSource?: StartCommandsSource;
   private readonly connect: (config: SshHostConfig, policy: PinningHostKeyPolicy) => Promise<Client>;
   /** The relay, when this machine's command connection starts one (null: SFTP only). */
   private readonly relay: (() => Promise<RelayClient | null>) | null;
@@ -236,16 +406,74 @@ export class SshTranscriptReader
     private readonly policy: PinningHostKeyPolicy,
     options: SshTranscriptReaderOptions = {},
   ) {
+    this.startCommandsSource = options.startCommandsSource;
     this.timeoutMs = options.timeoutMs ?? defaultOperationTimeoutMs;
     this.connect = options.connect ?? ((config, policy) => connectSsh(config, policy));
     const relay = options.relay;
     this.relay = relay === undefined ? null : () => relay().catch(() => null);
   }
 
+  private bumpConnectionEpoch(): void {
+    this.connectionEpoch += 1;
+    this.locateCache.clear();
+  }
+
+  private trackRelay(relay: RelayClient | null): void {
+    if (relay === this.trackedRelay) return;
+    if (this.trackedRelay !== null) this.bumpConnectionEpoch();
+    this.trackedRelay = relay;
+    if (relay !== null) {
+      relay.onEnd(() => {
+        if (this.trackedRelay === relay) {
+          this.trackedRelay = null;
+          this.bumpConnectionEpoch();
+        }
+      });
+    }
+  }
+
+  private cacheLocate(key: string, epoch: number, path: string, ino: number | null): void {
+    if (epoch !== this.connectionEpoch) return;
+    this.locateCache.delete(key);
+    if (this.locateCache.size >= maxLocateCacheEntries) {
+      const oldest = this.locateCache.keys().next().value;
+      if (oldest !== undefined) this.locateCache.delete(oldest);
+    }
+    this.locateCache.set(key, { epoch, path, ino });
+  }
+
+  private cachedLocate(key: string): string | null {
+    const entry = this.locateCache.get(key);
+    if (entry === undefined) return null;
+    if (entry.epoch !== this.connectionEpoch) {
+      this.locateCache.delete(key);
+      return null;
+    }
+    // Refresh recency for LRU bound.
+    this.locateCache.delete(key);
+    this.locateCache.set(key, entry);
+    return entry.path;
+  }
+
+  private invalidatePath(path: string): void {
+    for (const [key, entry] of this.locateCache) {
+      if (entry.path === path) this.locateCache.delete(key);
+    }
+  }
+
+  private noteInode(path: string, ino: number): void {
+    for (const [key, entry] of this.locateCache) {
+      if (entry.path !== path) continue;
+      if (entry.ino === null) entry.ino = ino;
+      else if (entry.ino !== ino) this.locateCache.delete(key);
+    }
+  }
+
   /** `work` on the relay while it is up; null when it is not (or refused what SFTP may still answer). */
   private async onRelay<T>(work: (relay: RelayClient) => Promise<T>): Promise<{ value: T } | null> {
     if (this.closed || this.relay === null) return null;
     const relay = await this.relay();
+    this.trackRelay(relay);
     if (relay === null) return null;
     try {
       return { value: await work(relay) };
@@ -262,7 +490,11 @@ export class SshTranscriptReader
     const answers = await Promise.all(asks.map((ask) => relay.read(path, offset + ask.at, ask.length, this.timeoutMs)));
     const parts: Uint8Array[] = [];
     for (const [index, answer] of answers.entries()) {
-      if (answer === null) throw new TranscriptNotFoundError(path);
+      if (answer === null) {
+        this.invalidatePath(path);
+        throw new TranscriptNotFoundError(path);
+      }
+      this.noteInode(path, answer.ino);
       parts.push(answer.data);
       // The end of the file (or what was asked after it no longer lines up: the next read asks from there).
       if (answer.data.length < asks[index]!.length) break;
@@ -277,6 +509,7 @@ export class SshTranscriptReader
   async watch(path: string, offset: number, sink: TranscriptWatchSink): Promise<TranscriptWatch | null> {
     if (this.closed || this.relay === null || isStorePath(path)) return null;
     const relay = await this.relay();
+    this.trackRelay(relay);
     if (relay === null || !relay.up) return null;
     // Client rule 7 (docs/relay.md): each `grew` is judged on its own bytes; rebuilt as a read is. The relay
     // client took only a `grew` that fits its watch; the rebuild is held to a
@@ -286,10 +519,12 @@ export class SshTranscriptReader
       path,
       offset,
       {
-        grew: (at, size, data, omitted) => {
+        grew: (at, size, data, omitted, ino) => {
           if (omitted === undefined) {
             if (omit) this.omits = false;
-            sink.grew(at, size, data);
+            if (ino !== undefined) this.noteInode(path, ino);
+            if (ino === undefined) sink.grew(at, size, data);
+            else sink.grew(at, size, data, undefined, ino);
             return;
           }
           const bytes = rebuildOmitted(at, data, omitted, relayGrowthBytes);
@@ -298,11 +533,22 @@ export class SshTranscriptReader
             sink.ended();
             return;
           }
-          if (omitted.length === 0) sink.grew(at, size, bytes);
-          else sink.grew(at, size, bytes, omitted);
+          if (ino !== undefined) this.noteInode(path, ino);
+          if (ino === undefined) {
+            if (omitted.length === 0) sink.grew(at, size, bytes);
+            else sink.grew(at, size, bytes, omitted);
+          } else {
+            sink.grew(at, size, bytes, omitted.length === 0 ? undefined : omitted, ino);
+          }
         },
-        reset: () => sink.reset(),
-        gone: () => sink.gone(),
+        reset: (_size, ino) => {
+          this.noteInode(path, ino);
+          sink.reset();
+        },
+        gone: () => {
+          this.invalidatePath(path);
+          sink.gone();
+        },
         ended: () => sink.ended(),
         refused: (code) => {
           if (omit && code === "bad_frame") this.omits = false;
@@ -327,11 +573,12 @@ export class SshTranscriptReader
     const max = Math.max(0, Math.min(Math.floor(maxBytes), relayReadMaxBytes));
     const from = Math.max(0, Math.floor(offset));
     const tail = options.tail === undefined ? undefined : Math.max(0, Math.min(Math.floor(options.tail), relayReadMaxBytes));
+    const plainTail = options.plainTail === undefined ? undefined : Math.max(0, Math.min(Math.floor(options.plainTail), relayReadMaxBytes));
     const omit = options.omit === true;
     const kind = options.background;
-    if (kind === undefined) return this.identityFrame(path, from, max, tail, omit);
+    if (kind === undefined) return this.identityFrame(path, from, max, tail, omit, plainTail);
     // A tail read is one frame, as asked.
-    if (tail !== undefined || max <= backgroundFrameBytes) return this.lane.run(kind, () => this.identityFrame(path, from, max, tail, omit));
+    if (tail !== undefined || max <= backgroundFrameBytes) return this.lane.run(kind, () => this.identityFrame(path, from, max, tail, omit, plainTail));
     const larger = kind === "shown" ? options.larger : undefined;
     return this.lane.run(kind, async (between) => {
       const parts: TranscriptIdentityRead[] = [];
@@ -342,7 +589,10 @@ export class SshTranscriptReader
         // No relay now: the feed reads another way (what came is not kept).
         if (part === null) return null;
         // Another file, or this one cut short, since the frame before: no range of two versions.
-        if (parts.length > 0 && !sameFileAfter(parts.at(-1)!, part)) throw new RangeChangedError();
+        if (parts.length > 0 && !sameFileAfter(parts.at(-1)!, part)) {
+          this.invalidatePath(path);
+          throw new RangeChangedError();
+        }
         parts.push(part.data.length > backgroundFrameBytes && part.omitted !== undefined ? { ...part, omitted: ordinaryRuns(part.omitted, from) } : part);
         at += part.data.length;
         if (part.data.length < length) break;
@@ -352,21 +602,37 @@ export class SshTranscriptReader
   }
 
   /** One relay `read` frame (readWithIdentity's), sent at once. */
-  private async identityFrame(path: string, from: number, max: number, tail: number | undefined, omit: boolean): Promise<TranscriptIdentityRead | null> {
+  private async identityFrame(
+    path: string,
+    from: number,
+    max: number,
+    tail: number | undefined,
+    omit: boolean,
+    plainTail?: number,
+  ): Promise<TranscriptIdentityRead | null> {
     const relayed = await this.onRelay(async (relay) => {
       // Relay v1.2, client rules 1 and 2: base64 runs left out, the bytes rebuilt in file offsets.
       if (omit && this.omits) {
-        const omitted = await this.omitRead(relay, path, from, max, tail);
+        const omitted = await this.omitRead(relay, path, from, max, tail, plainTail);
         if (omitted !== undefined) return omitted;
       }
       if (tail !== undefined) {
         // A plain tail read: the size, then the read from where the tail starts.
         const sized = await relay.read(path, 0, 0, this.timeoutMs);
-        if (sized === null) throw new TranscriptNotFoundError(path);
-        return this.tailFrom(relay, path, sized.size, tail);
+        if (sized === null) {
+          this.invalidatePath(path);
+          throw new TranscriptNotFoundError(path);
+        }
+        this.noteInode(path, sized.ino);
+        const plain = omit && !this.omits ? (plainTail ?? tail) : tail;
+        return this.tailFrom(relay, path, sized.size, plain);
       }
       const answer = await relay.read(path, from, max, this.timeoutMs);
-      if (answer === null) throw new TranscriptNotFoundError(path);
+      if (answer === null) {
+        this.invalidatePath(path);
+        throw new TranscriptNotFoundError(path);
+      }
+      this.noteInode(path, answer.ino);
       return { size: answer.size, ino: answer.ino, data: answer.data };
     });
     return relayed === null ? null : relayed.value;
@@ -378,7 +644,14 @@ export class SshTranscriptReader
    * or answered as an older relay does (no `omitted`) and nothing of it can stand: it reads without them from now
    * on. Any other reply it cannot describe is a failed read.
    */
-  private async omitRead(relay: RelayClient, path: string, from: number, max: number, tail: number | undefined): Promise<TranscriptIdentityRead | undefined> {
+  private async omitRead(
+    relay: RelayClient,
+    path: string,
+    from: number,
+    max: number,
+    tail: number | undefined,
+    plainTail?: number,
+  ): Promise<TranscriptIdentityRead | undefined> {
     let answer: RelayRead | null;
     try {
       answer = await relay.read(path, from, tail ?? max, this.timeoutMs, { omit: omitBytes, ...(tail === undefined ? {} : { tail }) });
@@ -391,91 +664,151 @@ export class SshTranscriptReader
       this.omits = false;
       return undefined;
     }
-    if (answer === null) throw new TranscriptNotFoundError(path);
+    if (answer === null) {
+      this.invalidatePath(path);
+      throw new TranscriptNotFoundError(path);
+    }
+    this.noteInode(path, answer.ino);
     if (answer.omitted === undefined) {
       // An older relay: it ignored `omit` (its bytes are a plain read's) and `tail` (it read from the file's start).
       this.omits = false;
       if (tail === undefined) return { size: answer.size, ino: answer.ino, data: answer.data };
-      return this.tailFrom(relay, path, answer.size, tail);
+      return this.tailFrom(relay, path, answer.size, plainTail ?? tail);
     }
     // Held to what was asked (the relay client checked it too) before it allocates.
     const data = rebuildOmitted(answer.offset, answer.data, answer.omitted, tail ?? max);
     if (data === null) throw new RelayReplyError("the relay sent a read it could not describe");
-    return { size: answer.size, ino: answer.ino, data, offset: answer.offset, ...(answer.omitted.length === 0 ? {} : { omitted: answer.omitted }) };
+    return { size: answer.size, ino: answer.ino, data, offset: answer.offset, omitted: answer.omitted };
   }
 
   /** A plain read of the last `tail` bytes of a file of `size` (said with its start). */
   private async tailFrom(relay: RelayClient, path: string, size: number, tail: number): Promise<TranscriptIdentityRead> {
     const start = Math.max(0, size - tail);
     const answer = await relay.read(path, start, tail, this.timeoutMs);
-    if (answer === null) throw new TranscriptNotFoundError(path);
+    if (answer === null) {
+      this.invalidatePath(path);
+      throw new TranscriptNotFoundError(path);
+    }
+    this.noteInode(path, answer.ino);
     return { size: answer.size, ino: answer.ino, data: answer.data, offset: start };
   }
 
-  /** The current connection, or a new one being set up. */
+  /** The current connection, or a new one being set up; SFTP opens lazily only when needed. */
   private linked(): Attempt {
     if (this.attempt !== null) return this.attempt;
+    const attemptAbort = new AbortController();
     let client: Client | null = null;
+    let authenticated = false;
     let aborted = false;
-    let fail: (reason: Error) => void = () => undefined;
-    const link = new Promise<Link>((resolve, reject) => {
-      fail = reject;
-      const gone = (): void => reject(new Error("the transcript connection closed"));
-      this.connect(this.config, this.policy).then((connected) => {
+    let ended = false;
+    let failClient: (reason: Error) => void = () => undefined;
+    let sftpPromise: Promise<SFTPWrapper> | null = null;
+    let failSftp: ((reason: Error) => void) | null = null;
+
+    const endClientOnce = (): void => {
+      attemptAbort.abort();
+      if (ended || client === null) return;
+      ended = true;
+      disposeSshClient(client);
+    };
+
+    const clientPromise = new Promise<Client>((resolve, reject) => {
+      failClient = reject;
+      const attemptConfig = this.config.proxyJump ? { ...this.config, signal: attemptAbort.signal } : this.config;
+      this.connect(attemptConfig, this.policy).then((connected) => {
         if (aborted) {
-          connected.end();
+          attemptAbort.abort();
+          disposeSshClient(connected);
           return;
         }
         client = connected;
-        connected.on("error", (error: Error) => reject(error));
-        connected.once("close", gone);
-        connected.once("end", gone);
-        try {
-          connected.sftp((error, wrapper) => {
-            if (aborted) return;
-            if (error) {
-              connected.end();
-              reject(error);
-              return;
-            }
-            resolve({ client: connected, sftp: wrapper });
-          });
-        } catch (error) {
-          // ssh2 throws "Not connected" when the socket is already gone: the
-          // setup fails now, with that error, and the abort below ends the
-          // client.
-          reject(error instanceof Error ? error : new Error(String(error)));
-        }
-      }, reject);
-    });
-    const attempt: Attempt = {
-      link,
-      abort: (reason) => {
-        if (this.attempt === attempt) this.attempt = null;
-        if (aborted) return;
-        aborted = true;
-        fail(reason);
-        client?.end();
-      },
-    };
-    // A failed setup, or the connection closing later, drops it: the next call reconnects.
-    link.then(
-      ({ client: connected }) => {
+        authenticated = true;
         const drop = (): void => {
-          if (this.attempt === attempt) this.attempt = null;
+          attemptAbort.abort();
+          if (this.attempt === attempt) {
+            this.attempt = null;
+            this.bumpConnectionEpoch();
+          }
         };
         connected.once("close", drop);
         connected.once("end", drop);
         connected.once("error", drop);
+        resolve(connected);
+      }, reject);
+    });
+
+    const attempt: Attempt = {
+      client: clientPromise,
+      isAuthenticated: () => authenticated,
+      sftp: () => {
+        if (sftpPromise !== null) return sftpPromise;
+        sftpPromise = clientPromise.then(
+          (connected) =>
+            new Promise<SFTPWrapper>((resolve, reject) => {
+              if (aborted) {
+                reject(new Error("the transcript connection closed"));
+                return;
+              }
+              failSftp = reject;
+              let settled = false;
+              const done = (error: Error | null, wrapper?: SFTPWrapper): void => {
+                if (settled) return;
+                settled = true;
+                if (failSftp === reject) failSftp = null;
+                connected.removeListener("error", onError);
+                connected.removeListener("close", onGone);
+                connected.removeListener("end", onGone);
+                if (error !== null) {
+                  reject(error);
+                  attempt.abort(error);
+                } else {
+                  resolve(wrapper!);
+                }
+              };
+              const onError = (error: Error): void => done(error);
+              const onGone = (): void => done(new Error("the transcript connection closed"));
+              connected.once("error", onError);
+              connected.once("close", onGone);
+              connected.once("end", onGone);
+              try {
+                connected.sftp((error, wrapper) => {
+                  if (aborted) return;
+                  if (error) {
+                    done(error instanceof Error ? error : new Error(String(error)));
+                    return;
+                  }
+                  done(null, wrapper);
+                });
+              } catch (error) {
+                // ssh2 throws "Not connected" when the socket is already gone: the
+                // setup fails now, with that error, and the abort ends the client once.
+                done(error instanceof Error ? error : new Error(String(error)));
+              }
+            }),
+        );
+        sftpPromise.catch(() => undefined);
+        return sftpPromise;
       },
-      () => attempt.abort(new Error("the transcript connection failed")),
-    );
+      abort: (reason) => {
+        if (this.attempt === attempt) {
+          this.attempt = null;
+          this.bumpConnectionEpoch();
+        }
+        if (aborted) return;
+        aborted = true;
+        failClient(reason);
+        failSftp?.(reason);
+        failSftp = null;
+        endClientOnce();
+      },
+    };
+    clientPromise.catch(() => attempt.abort(new Error("the transcript connection failed")));
     this.attempt = attempt;
     return attempt;
   }
 
-  /** Runs `work` on the link under the deadline, which covers connecting too; a miss drops the connection. */
-  private async withLink<T>(what: string, work: (link: Link) => Promise<T>, timeoutMs: number = this.timeoutMs): Promise<T> {
+  /** Runs an exec-only `work` on the SSH client under the deadline (never opens SFTP). */
+  private async withClient<T>(what: string, work: (client: Client) => Promise<T>, timeoutMs: number = this.timeoutMs): Promise<T> {
     if (this.closed) throw new Error("the transcript reader is closed");
     const attempt = this.linked();
     let timer: NodeJS.Timeout | undefined;
@@ -487,13 +820,33 @@ export class SshTranscriptReader
       }, timeoutMs);
     });
     try {
-      return await Promise.race([attempt.link.then(work), deadline]);
+      return await Promise.race([attempt.client.then(work), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Runs an SFTP `work` on the link under the deadline, opening SFTP lazily on first use. */
+  private async withSftpLink<T>(what: string, work: (sftp: SFTPWrapper) => Promise<T>, timeoutMs: number = this.timeoutMs): Promise<T> {
+    if (this.closed) throw new Error("the transcript reader is closed");
+    const attempt = this.linked();
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const missed = new OperationTimedOut(what, timeoutMs);
+        attempt.abort(missed);
+        reject(missed);
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([attempt.sftp().then(work), deadline]);
     } finally {
       clearTimeout(timer);
     }
   }
 
   async locate(ref: TranscriptSessionRef): Promise<string | null> {
+    if (this.closed) throw new Error("the transcript reader is closed");
     if (ref.lookup.kind === "path") {
       const path = ref.lookup.path;
       try {
@@ -504,19 +857,50 @@ export class SshTranscriptReader
         throw error;
       }
     }
-    const command = locateCommand(ref);
+    const seat = this.startCommandsSource && ["claude", "codex", "opencode", "kilo"].includes(ref.format)
+      ? (await startCommandsOf(this.startCommandsSource)).seats?.[ref.format] : undefined;
+    // The relay only locates under stock roots. A cached stock result must not mask a configured seat.
+    const custom = transcriptSeatDirectories(ref.format, seat).length > 0;
+    const cacheKey = custom ? null : sessionRefKey(ref);
+    // Sync relay tracking before checking the cache so a reconnected relay bumps the epoch first.
+    let relay: RelayClient | null = null;
+    if (this.relay !== null) {
+      relay = await this.relay();
+      this.trackRelay(relay);
+    }
+    if (cacheKey !== null) {
+      const hit = this.cachedLocate(cacheKey);
+      if (hit !== null) return hit;
+    }
+    const epoch = this.connectionEpoch;
+    const spec = custom ? null : relayLocateSpec(ref);
+    if (spec !== null && relay !== null && relay.up && relay.supportsLocate) {
+      try {
+        const result = await relay.locate(spec.patterns, this.timeoutMs, spec.limit);
+        if (!(spec.mode === "onlyOne" && result.truncated)) {
+          const picked = selectLocatedMatch(result.matches, ref, spec.mode);
+          if (picked !== null && cacheKey !== null) this.cacheLocate(cacheKey, epoch, picked.path, picked.ino);
+          return picked?.path ?? null;
+        }
+      } catch (error) {
+        if (!locateFallbackAllowed(error)) throw error;
+      }
+    }
+    const command = locateCommand(ref, seat);
     if (command === null) return null;
-    const output = await this.withLink("Finding the transcript", (link) => execOutput(link.client, command));
-    return parseLocateOutput(output, ref);
+    const output = await this.withClient("Finding the transcript", (client) => execOutput(client, command));
+    const found = parseLocateOutput(output, ref);
+    if (found !== null && cacheKey !== null) this.cacheLocate(cacheKey, epoch, found, null);
+    return found;
   }
 
   /** A regular file's size and modification time as one string, or null when it is not there. */
   private fileStamp(path: string): Promise<string | null> {
-    return this.withLink(
+    return this.withSftpLink(
       "Reading the Cursor chat's size",
-      (link) =>
+      (sftp) =>
         new Promise<string | null>((resolve, reject) => {
-          link.sftp.stat(path, (error, stats) => {
+          sftp.stat(path, (error, stats) => {
             if (error) {
               if (isNotFound(error)) resolve(null);
               else reject(error);
@@ -535,14 +919,25 @@ export class SshTranscriptReader
     return this.stores.of(path)?.storeContext(path) ?? Promise.resolve(null);
   }
 
+  private evictingOnMissing<T>(path: string, work: Promise<T>): Promise<T> {
+    return work.catch((error: unknown) => {
+      if (error instanceof TranscriptNotFoundError) this.invalidatePath(path);
+      throw error;
+    });
+  }
+
   size(path: string): Promise<number> {
     const store = this.stores.of(path);
-    if (store !== null) return store.size(path);
+    if (store !== null) return this.evictingOnMissing(path, store.size(path));
     // One relay read (its size) while the relay is up; SFTP's stat otherwise (relay off: at once).
     if (this.relay !== null) {
       return this.onRelay(async (relay) => {
         const answer = await relay.read(path, 0, 0, this.timeoutMs);
-        if (answer === null) throw new TranscriptNotFoundError(path);
+        if (answer === null) {
+          this.invalidatePath(path);
+          throw new TranscriptNotFoundError(path);
+        }
+        this.noteInode(path, answer.ino);
         return answer.size;
       }).then((relayed) => (relayed !== null ? relayed.value : this.sftpSize(path)));
     }
@@ -550,13 +945,21 @@ export class SshTranscriptReader
   }
 
   private sftpSize(path: string): Promise<number> {
-    return this.withLink(
+    return this.withSftpLink(
       "Reading the transcript's size",
-      (link) =>
+      (sftp) =>
         new Promise<number>((resolve, reject) => {
-          link.sftp.stat(path, (error, stats) => {
-            if (error) reject(isNotFound(error) ? new TranscriptNotFoundError(path) : error);
-            else resolve(stats.size);
+          sftp.stat(path, (error, stats) => {
+            if (error) {
+              if (isNotFound(error)) {
+                this.invalidatePath(path);
+                reject(new TranscriptNotFoundError(path));
+              } else {
+                reject(error);
+              }
+            } else {
+              resolve(stats.size);
+            }
           });
         }),
     );
@@ -567,11 +970,11 @@ export class SshTranscriptReader
    * (one SFTP readdir, at most `maxListedNames`); TranscriptNotFoundError when it is missing.
    */
   list(folder: string): Promise<readonly string[]> {
-    return this.withLink(
+    return this.withSftpLink(
       "Listing the subagents' transcripts",
-      (link) =>
+      (sftp) =>
         new Promise<readonly string[]>((resolve, reject) => {
-          link.sftp.readdir(folder, (error, entries) => {
+          sftp.readdir(folder, (error, entries) => {
             if (error) reject(isNotFound(error) ? new TranscriptNotFoundError(folder) : error);
             else resolve(entries.slice(0, maxListedNames).map((entry) => entry.filename).filter((name) => name !== "." && name !== ".." && !name.includes("/")));
           });
@@ -581,11 +984,11 @@ export class SshTranscriptReader
 
   /** A regular file's size (one SFTP stat, links followed), or null for a folder or any other kind; rejects when missing. */
   fileSize(path: string): Promise<number | null> {
-    return this.withLink(
+    return this.withSftpLink(
       "Reading a command's size",
-      (link) =>
+      (sftp) =>
         new Promise<number | null>((resolve, reject) => {
-          link.sftp.stat(path, (error, stats) => {
+          sftp.stat(path, (error, stats) => {
             if (error) reject(isNotFound(error) ? new TranscriptNotFoundError(path) : error);
             else resolve(stats.isFile() ? stats.size : null);
           });
@@ -608,6 +1011,7 @@ export class SshTranscriptReader
   async fileStart(path: string, max: number, held?: (wire: Promise<unknown>) => void): Promise<Uint8Array | null | undefined> {
     if (isStorePath(path) || this.relay === null || this.closed) return undefined;
     const relay = await this.relay();
+    this.trackRelay(relay);
     if (relay === null) return undefined;
     const length = Math.max(0, Math.min(Math.floor(max), relayReadChunkBytes));
     try {
@@ -620,7 +1024,7 @@ export class SshTranscriptReader
     }
     const size = await this.fileSize(path);
     if (size === null || size <= 0) return null;
-    return this.withLink("Reading a command", (link) => readRange(link.sftp, path, 0, Math.min(size, length)));
+    return this.withSftpLink("Reading a command", (sftp) => readRange(sftp, path, 0, Math.min(size, length)));
   }
 
   /** The login folder (SFTP's realpath of "."), or null when it does not answer. */
@@ -630,11 +1034,11 @@ export class SshTranscriptReader
 
   /** Where `path` really is (symlinks followed), or null when it is missing or does not resolve. */
   realpath(path: string): Promise<string | null> {
-    return this.withLink(
+    return this.withSftpLink(
       "Checking a settings file",
-      (link) =>
+      (sftp) =>
         new Promise<string | null>((resolve) => {
-          link.sftp.realpath(path, (error, real) => resolve(error || typeof real !== "string" ? null : real));
+          sftp.realpath(path, (error, real) => resolve(error || typeof real !== "string" ? null : real));
         }),
     ).catch(() => null);
   }
@@ -644,11 +1048,11 @@ export class SshTranscriptReader
    * connection" and "connection lost"); rejects when the request fails otherwise (a timeout, a dropped link).
    */
   realpathChecked(path: string): Promise<string | null> {
-    return this.withLink(
+    return this.withSftpLink(
       "Checking a settings file",
-      (link) =>
+      (sftp) =>
         new Promise<string | null>((resolve, reject) => {
-          link.sftp.realpath(path, (error, real) => {
+          sftp.realpath(path, (error, real) => {
             const code = error ? (error as { code?: unknown }).code : undefined;
             if (!error) resolve(typeof real === "string" ? real : null);
             else if (typeof code === "number" && code !== 6 && code !== 7) resolve(null);
@@ -663,7 +1067,7 @@ export class SshTranscriptReader
     if (length === 0) return Promise.resolve(new Uint8Array(0));
     const from = Math.max(0, Math.floor(offset));
     const store = this.stores.of(path);
-    if (store !== null) return store.read(path, from, length);
+    if (store !== null) return this.evictingOnMissing(path, store.read(path, from, length));
     return this.fileRead(path, from, length, options.background);
   }
 
@@ -673,7 +1077,13 @@ export class SshTranscriptReader
    */
   private fileRead(path: string, from: number, length: number, background?: "shown" | "warming"): Promise<Uint8Array> {
     if (length === 0) return Promise.resolve(new Uint8Array(0));
-    const sftp = (): Promise<Uint8Array> => this.withLink("Reading the transcript", (link) => readRange(link.sftp, path, from, length));
+    const sftp = (): Promise<Uint8Array> =>
+      this.withSftpLink("Reading the transcript", (wrapper) =>
+        readRange(wrapper, path, from, length).catch((error) => {
+          if (error instanceof TranscriptNotFoundError) this.invalidatePath(path);
+          throw error;
+        }),
+      );
     // Relay reads (one trip) while the relay is up; SFTP otherwise.
     if (this.relay === null) return sftp();
     const relayed = (relay: RelayClient): Promise<Uint8Array> =>
@@ -693,9 +1103,16 @@ export class SshTranscriptReader
         if (parts.length > 0) await between();
         const ask = Math.min(relayReadChunkBytes, length - at);
         const answer = await relay.read(path, offset + at, ask, this.timeoutMs);
-        if (answer === null) throw new TranscriptNotFoundError(path);
+        if (answer === null) {
+          this.invalidatePath(path);
+          throw new TranscriptNotFoundError(path);
+        }
+        this.noteInode(path, answer.ino);
         // Another file, or this one cut short, since the frame before: no range of two versions.
-        if (before !== null && !sameFileAfter(before, answer)) throw new RangeChangedError();
+        if (before !== null && !sameFileAfter(before, answer)) {
+          this.invalidatePath(path);
+          throw new RangeChangedError();
+        }
         before = answer;
         parts.push(answer.data);
         at += answer.data.length;
@@ -710,7 +1127,7 @@ export class SshTranscriptReader
    * sweep: src/main/uploads), under its own deadline, which covers connecting.
    */
   withSftp<T>(what: string, work: (sftp: SFTPWrapper) => Promise<T>, timeoutMs: number): Promise<T> {
-    return this.withLink(what, (link) => work(link.sftp), timeoutMs);
+    return this.withSftpLink(what, work, timeoutMs);
   }
 
   /**
@@ -718,9 +1135,9 @@ export class SshTranscriptReader
    * when there is none. Nothing is written, made or removed.
    */
   readSmallFile(path: string, limit: number): Promise<Uint8Array | null> {
-    return this.withLink("Reading the start commands", async (link) => {
+    return this.withSftpLink("Reading the start commands", async (sftp) => {
       try {
-        return await readRange(link.sftp, path, 0, limit);
+        return await readRange(sftp, path, 0, limit);
       } catch (error) {
         if (error instanceof TranscriptNotFoundError) return null;
         throw error;
@@ -735,7 +1152,7 @@ export class SshTranscriptReader
    * channel is closed and the call rejects. The operation deadline still
    * bounds it.
    *
-   * The wait for the link (SSH connecting, SFTP opening)
+   * The wait for the link (SSH connecting)
    * ends at once when the signal fires, and right before the exec the signal
    * and the deadline are checked again: a command cancelled or timed out
    * while the link was being made is never sent. Changes' gate releases its
@@ -748,10 +1165,10 @@ export class SshTranscriptReader
     const what = "Running git";
     const deadline = Date.now() + this.timeoutMs;
     let ended = false;
-    const running = this.withLink(what, (link) => {
+    const running = this.withClient(what, (client) => {
       if (ended || signal?.aborted === true) return Promise.reject(cancelled());
       if (Date.now() >= deadline) return Promise.reject(new OperationTimedOut(what, this.timeoutMs));
-      return execBounded(link.client, command, maxOutputBytes, signal);
+      return execBounded(client, command, maxOutputBytes, signal);
     });
     if (signal === undefined) return running;
     return new Promise<string>((resolve, reject) => {
@@ -781,7 +1198,7 @@ export class SshTranscriptReader
    */
   run(command: RemoteCommand, maxOutputBytes: number, signal?: AbortSignal): Promise<RemoteCommandOutput> {
     if (signal?.aborted === true) return Promise.reject(new CancelledError());
-    const work = this.withLink("Running a command", (link) => cappedExec(link.client, command.text, maxOutputBytes, signal));
+    const work = this.withClient("Running a command", (client) => cappedExec(client, command.text, maxOutputBytes, signal));
     if (signal === undefined) return work;
     return new Promise<RemoteCommandOutput>((resolve, reject) => {
       const cancel = (): void => reject(new CancelledError());
@@ -790,10 +1207,64 @@ export class SshTranscriptReader
     });
   }
 
+  /**
+   * Probes the held non-relay transcript SSH connection on wake/focus and
+   * resets a stale half-open socket immediately instead of stalling on the
+   * next read. When the connection answers within `timeoutMs`, it stays open.
+   */
+  async wake(timeoutMs = 1_500): Promise<boolean> {
+    if (this.closed || this.wakeInFlight) return true;
+    const attempt = this.attempt;
+    if (attempt === null || !attempt.isAuthenticated()) return true;
+    this.wakeInFlight = true;
+    try {
+      let client: Client;
+      try {
+        client = await attempt.client;
+      } catch {
+        return false;
+      }
+      if (this.attempt !== attempt || this.closed) return true;
+      const alive =
+        typeof client.exec === "function"
+          ? await execWakeProbe(client, timeoutMs)
+          : await new Promise<boolean>((resolve) => {
+              let settled = false;
+              const finish = (ok: boolean): void => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(ok);
+              };
+              const timer = setTimeout(() => finish(false), timeoutMs);
+              attempt.sftp().then(
+                (sftp) => {
+                  if (settled || this.attempt !== attempt || this.closed) {
+                    finish(true);
+                    return;
+                  }
+                  sftp.realpath(".", (error) => finish(!error));
+                },
+                () => finish(false),
+              );
+            });
+      if (!alive && this.attempt === attempt && !this.closed) {
+        this.attempt = null;
+        attempt.abort(new Error("the transcript connection stopped answering after wake"));
+        this.bumpConnectionEpoch();
+      }
+      return alive;
+    } finally {
+      this.wakeInFlight = false;
+    }
+  }
+
   close(): void {
     this.closed = true;
     this.attempt?.abort(new Error("the transcript reader is closed"));
     this.attempt = null;
+    this.trackedRelay = null;
+    this.bumpConnectionEpoch();
   }
 }
 

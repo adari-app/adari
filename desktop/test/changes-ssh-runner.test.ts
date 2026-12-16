@@ -7,7 +7,7 @@
 import { EventEmitter } from "node:events";
 
 import type { Client } from "ssh2";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SshTranscriptReader, execBounded } from "../src/main/chat/ssh-reader";
 import { changesLimits } from "../src/shared/changes/git";
@@ -126,18 +126,16 @@ describe("Changes' git over the SSH transcript connection", () => {
   });
 });
 
-// A Changes command whose signal or deadline
-// fires while the transcript connection is being made (SSH connecting, or
-// SFTP opening) is never sent: the call ends at once, and when the link comes
-// nothing is run on it. Through the gate (3 at once, 5 s made 10 ms here), six
-// timed-out reads leave no command to start later.
+// Cancellation and timeout apply before SSH connects and right up to exec on a
+// connected client, even while Chat opens SFTP independently. Through the gate
+// (3 at once, 5 s made 10 ms here), six timed-out reads leave no late commands.
 const pause = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 const config = { host: "box", port: 22, username: "me", privateKeyPath: "/k", herdrSession: "default" };
 /** Settles within `ms` or says it is still waiting. */
 const within = <T>(promise: Promise<T>, ms = 50) => Promise.race([promise, pause(ms).then(() => "still waiting" as const)]);
 
-/** A reader whose SSH connection (or, with `holdSftp`, its SFTP) waits for the test. */
-function heldReader(options: { timeoutMs?: number; holdSftp?: boolean } = {}) {
+/** Hold SSH authentication, or open a separate transcript read to hold SFTP on a connected client. */
+async function heldReader(options: { timeoutMs?: number; holdSftp?: boolean } = {}) {
   const client = new FakeClient();
   client.holdSftp = options.holdSftp === true;
   let connect: ((client: Client) => void) | null = null;
@@ -150,10 +148,17 @@ function heldReader(options: { timeoutMs?: number; holdSftp?: boolean } = {}) {
             connect = resolve;
           }),
   });
+  const transcript = options.holdSftp ? instance.size("/chat.jsonl") : null;
+  if (transcript !== null) {
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(client.heldSftp, "Chat is opening SFTP").not.toBeNull();
+  }
   const release = async (): Promise<void> => {
-    if (options.holdSftp === true) client.heldSftp?.(undefined, {});
-    else connect!(client as unknown as Client);
-    await pause(10);
+    if (transcript !== null) {
+      client.heldSftp!(undefined, { stat: (_path: string, done: (error: null, stats: { size: number }) => void) => done(null, { size: 42 }) });
+      expect(await transcript).toBe(42);
+    } else connect!(client as unknown as Client);
+    await new Promise((resolve) => setImmediate(resolve));
   };
   return { instance, client, release };
 }
@@ -163,24 +168,32 @@ describe("no Changes command after its signal or deadline fires during link setu
     const holdSftp = held === "SFTP";
 
     it(`a signal fired while ${held} is being set up ends the call at once and nothing is sent when it comes`, async () => {
-      const { instance, client, release } = heldReader({ holdSftp });
+      const { instance, client, release } = await heldReader({ holdSftp });
       const control = new AbortController();
       const call = instance.runReadOnlyCommand("status", 100, control.signal);
-      await pause(5);
-      if (holdSftp) expect(client.heldSftp, "SFTP is being opened").not.toBeNull();
+      if (!holdSftp) await pause(5);
       control.abort();
       await expect(within(call)).rejects.toThrow("cancelled");
-      await release();
+      if (!holdSftp) await release();
       expect(client.commands, "nothing sent after the signal").toEqual([]);
-      // The link itself is fine: the next command runs on it.
+      // The next command runs on this link even if Chat is still waiting for SFTP.
       expect(await instance.runReadOnlyCommand("next", 100)).toBe("out");
+      if (holdSftp) await release();
       expect(client.commands).toEqual(["next"]);
     });
 
     it(`the deadline passing while ${held} is being set up ends the call and nothing is sent when it comes`, async () => {
-      const { instance, client, release } = heldReader({ holdSftp, timeoutMs: 20 });
-      const call = instance.runReadOnlyCommand("status", 100);
-      await expect(within(call, 200)).rejects.toThrow("did not finish within");
+      const { instance, client, release } = await heldReader({ holdSftp, timeoutMs: holdSftp ? 1_000 : 20 });
+      const now = Date.now();
+      const clock = holdSftp ? vi.spyOn(Date, "now").mockReturnValue(now) : null;
+      try {
+        const call = instance.runReadOnlyCommand("status", 100);
+        // On an authenticated link, expire the deadline before the queued exec can run.
+        clock?.mockReturnValue(now + 1_000);
+        await expect(within(call, 200)).rejects.toThrow("did not finish within");
+      } finally {
+        clock?.mockRestore();
+      }
       await release();
       expect(client.commands, "nothing sent after the deadline").toEqual([]);
       expect(client.channels).toEqual([]);
@@ -196,7 +209,7 @@ describe("no Changes command after its signal or deadline fires during link setu
   });
 
   it("six reads through the 3-permit gate time out while SSH connects; none starts when it comes, and the permits are free", async () => {
-    const { instance, client, release } = heldReader();
+    const { instance, client, release } = await heldReader();
     const gate = new CommandGate(3);
     const git = new AgentChangesGitReader(instance, gate, changesLimits({ timeoutMs: 10 }));
     const results = await Promise.all(Array.from({ length: 6 }, () => git.status("/fixture/repo")));
@@ -208,7 +221,7 @@ describe("no Changes command after its signal or deadline fires during link setu
   });
 
   it("a signal fired after the exec is sent still closes its channel (unchanged)", async () => {
-    const { instance, client, release } = heldReader();
+    const { instance, client, release } = await heldReader();
     const control = new AbortController();
     client.script = () => undefined;
     const call = instance.runReadOnlyCommand("slow", 100, control.signal);

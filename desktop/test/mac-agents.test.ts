@@ -174,10 +174,10 @@ describe("New agent: every agent Herdr can start on that machine", () => {
     expect(kinds.find((choice) => choice.kind === "aider")).toMatchObject({ title: "Aider", detail: "Runs aider" });
   });
 
-  it("a herdr-core machine: the kinds its start takes (Claude Code, Codex, Grok Build), extras, a shell", () => {
+  it("a herdr-core machine: the kinds its start takes (Claude Code, Codex, OpenCode, Grok Build, Kilo), extras, a shell", () => {
     const commands = startCommandsWith({ type: "read" }, { aider: "aider", gemini: "gemini" });
-    expect(newAgentKinds(absentStartCommands, "hc:space-1").map((choice) => choice.kind)).toEqual(["claude", "codex", "grok", "shell"]);
-    expect(newAgentKinds(commands, "hc:space-1").map((choice) => choice.kind)).toEqual(["claude", "codex", "grok", "aider", "gemini", "shell"]);
+    expect(newAgentKinds(absentStartCommands, "hc:space-1").map((choice) => choice.kind)).toEqual(["claude", "codex", "opencode", "grok", "kilo", "shell"]);
+    expect(newAgentKinds(commands, "hc:space-1").map((choice) => choice.kind)).toEqual(["claude", "codex", "opencode", "grok", "kilo", "aider", "gemini", "shell"]);
     expect(newAgentKinds(absentStartCommands, "w1").map((choice) => choice.kind)).toEqual([...herdrAppFirst, ...restByName, "shell"]);
   });
 

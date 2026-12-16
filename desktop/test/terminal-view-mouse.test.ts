@@ -119,13 +119,21 @@ vi.mock("ghostty-web", async (importOriginal) => {
         return 0;
       }
       scrollLines() {}
-      onData() {}
+      dataListener: ((data: string) => void) | null = null;
+      keyHandler: ((event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat?: boolean }) => boolean) | null = null;
+      onData(listener: (data: string) => void) {
+        this.dataListener = listener;
+      }
       attachCustomWheelEventHandler() {}
-      attachCustomKeyEventHandler() {}
+      attachCustomKeyEventHandler(handler: (event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat?: boolean }) => boolean) {
+        this.keyHandler = handler;
+      }
       resize() {}
       focus() {
         this.focused += 1;
       }
+      hasBracketedPaste() { return this.getMode(2004); }
+      hasMouseTracking() { return this.getMode(1000); }
       hasSelection() {
         return this.selectionManager?.hasSelection() ?? false;
       }
@@ -143,7 +151,7 @@ vi.mock("ghostty-web", async (importOriginal) => {
   };
 });
 
-import { HookHost } from "./support/fake-hooks";
+import { elements, HookHost } from "./support/fake-hooks";
 
 const { Ghostty } = await import("ghostty-web");
 const { TerminalView } = await import("../src/renderer/terminal/TerminalView");
@@ -154,6 +162,8 @@ interface MadeTerminal {
   renderer: { getCanvas(): FakeNode };
   selectionManager: import("ghostty-web").SelectionManager;
   focused: number;
+  dataListener: ((data: string) => void) | null;
+  keyHandler: ((event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat?: boolean }) => boolean) | null;
 }
 
 beforeAll(async () => {
@@ -169,18 +179,23 @@ async function settle(): Promise<void> {
 let root: FakeNode & { activeElement: unknown; windowFocused: boolean };
 let clipboard: string[];
 let opened: string[];
+let observed: unknown[];
 
 function fakePort() {
   const subscribers = new Set<(bytes: Uint8Array) => void>();
   const inputs: (string | number[])[] = [];
+  const resizes: [number, number][] = [];
   return {
     inputs,
+    resizes,
     port: {
       subscribe(onData: (bytes: Uint8Array) => void) {
         subscribers.add(onData);
         return () => subscribers.delete(onData);
       },
-      resize() {},
+      resize(c: number, r: number) {
+        resizes.push([c, r]);
+      },
       input(data: string | Uint8Array) {
         inputs.push(typeof data === "string" ? data : [...data]);
       },
@@ -192,11 +207,11 @@ function fakePort() {
 }
 
 /** A terminal tile up in its frame, the program's bytes on its screen, the keyboard in it. */
-async function tile(program: string) {
-  const { port, send, inputs } = fakePort();
+async function tile(program: string, review?: Props["review"]) {
+  const { port, send, inputs, resizes } = fakePort();
   const frame = root.append(new FakeNode("term-frame"));
   const hostElement = frame.append(new FakeNode("term-host"));
-  const view = new HookHost(TerminalView as (props: Props) => unknown, { port, autoFocus: true });
+  const view = new HookHost(TerminalView as (props: Props) => unknown, { port, autoFocus: true, review });
   const slots = (view as unknown as { slots: unknown[] }).slots;
   slots[1] = { current: frame };
   slots[2] = { current: hostElement };
@@ -214,13 +229,14 @@ async function tile(program: string) {
     canvas.dispatchEvent(mouse("mouseup", { ...xy(col, row), buttons: 0, ...init }, canvas));
     canvas.dispatchEvent(mouse("click", { ...xy(col, row), buttons: 0, ...init }, canvas));
   };
-  return { view, terminal, canvas, hostElement, frame, send, inputs, press, release };
+  return { view, port, terminal, canvas, hostElement, frame, send, inputs, resizes, press, release };
 }
 
 beforeEach(() => {
   shared.made.length = 0;
   clipboard = [];
   opened = [];
+  observed = [];
   vi.useFakeTimers();
   const document = Object.assign(new FakeNode("document"), {
     fonts: { load: async () => undefined },
@@ -231,7 +247,7 @@ beforeEach(() => {
   });
   root = document;
   vi.stubGlobal("document", document);
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("ResizeObserver", class { observe(target: unknown) { observed.push(target); } disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", (run: () => void) => run());
   vi.stubGlobal("window", { herdrDesktop: { copyText: (text: string) => clipboard.push(text), openLink: (url: string) => opened.push(url) } });
   vi.stubGlobal("navigator", {
@@ -251,6 +267,86 @@ afterEach(() => {
 
 const osc52 = (text: string): string => `\x1b]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`;
 const tracking = "\x1b[?1000;1002;1006h";
+
+it("only pastes reviewed single lines into a ready drawer terminal, without sending Return", async () => {
+  const dismiss = vi.fn();
+  const t = await tile("", { shellId: "new", text: "echo hi", dismiss });
+  const review = elements(t.view.tree).find(item => typeof item.props.paste === "function")!;
+  const paste = review.props.paste as (text: string) => void;
+  expect(t.inputs).toEqual([]);
+  paste("echo hi");
+  t.send("\x1b[?2004h");
+  paste("echo hi\necho bye");
+  paste("\x1b[201~");
+  expect(t.inputs).toEqual([]);
+  expect(dismiss).not.toHaveBeenCalled();
+  paste("echo hi");
+  expect(t.inputs).toEqual(["\x1b[200~echo hi\x1b[201~"]);
+  expect(dismiss).toHaveBeenCalledOnce();
+  t.view.unmount();
+});
+
+it("blocks held Enter repeats from submitting CR after keyboard paste and submits only on a fresh Return", async () => {
+  const dismiss = vi.fn();
+  const t = await tile("\x1b[?2004h", { shellId: "new", text: "echo review", dismiss });
+  const reviewEl = elements(t.view.tree).find(item => typeof item.props.paste === "function")!;
+  const reviewHost = new HookHost(reviewEl.type as (props: Record<string, unknown>) => unknown, reviewEl.props as Record<string, unknown>);
+  reviewHost.render();
+  const pasteBtn = elements(reviewHost.tree).find(item => item.type === "button" && item.props.children === "Paste into shell")!;
+
+  const deliverToTerminal = (event: { key: string; repeat: boolean }) => {
+    const consumed = t.terminal.keyHandler?.({
+      key: event.key,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: event.repeat,
+    }) ?? false;
+    if (!consumed && event.key === "Enter") t.terminal.dataListener?.("\r");
+  };
+
+  // Part 1: Keyboard Enter keydown + repeats on the Paste button are consumed until keyup.
+  const firstDown = { key: "Enter", repeat: false, nativeEvent: { isComposing: false }, preventDefault: vi.fn() };
+  (pasteBtn.props.onKeyDown as (event: unknown) => void)(firstDown);
+  expect(firstDown.preventDefault).toHaveBeenCalledOnce();
+  expect(t.inputs).toEqual([]);
+  expect(dismiss).not.toHaveBeenCalled();
+
+  const repeatDown = { key: "Enter", repeat: true, nativeEvent: { isComposing: false }, preventDefault: vi.fn() };
+  (pasteBtn.props.onKeyDown as (event: unknown) => void)(repeatDown);
+  expect(repeatDown.preventDefault).toHaveBeenCalledOnce();
+  expect(t.inputs).toEqual([]);
+
+  const enterUp = { key: "Enter", preventDefault: vi.fn() };
+  (pasteBtn.props.onKeyUp as (event: unknown) => void)(enterUp);
+  expect(enterUp.preventDefault).toHaveBeenCalledOnce();
+  expect(t.inputs).toEqual(["\x1b[200~echo review\x1b[201~"]);
+  expect(dismiss).toHaveBeenCalledOnce();
+
+  // Part 2: Even if a repeated Enter reaches the newly focused terminal before keyup, TerminalInput consumes it (zero CR).
+  deliverToTerminal({ key: "Enter", repeat: true });
+  deliverToTerminal({ key: "Enter", repeat: true });
+  expect(t.inputs).toEqual(["\x1b[200~echo review\x1b[201~"]);
+
+  // After releasing Enter, a fresh deliberate Return submits CR once.
+  t.frame.dispatchEvent(Object.assign(new Event("keyup"), { key: "Enter" }));
+  deliverToTerminal({ key: "Enter", repeat: false });
+  expect(t.inputs).toEqual(["\x1b[200~echo review\x1b[201~", "\r"]);
+
+  reviewHost.unmount();
+  t.view.unmount();
+});
+
+it("observes the terminal host and refits when the Run review bar dismisses", async () => {
+  const dismiss = vi.fn();
+  const t = await tile("", { shellId: "new", text: "echo fit", dismiss });
+  expect(observed).toContain(t.hostElement);
+  const before = t.resizes.length;
+  t.view.render({ port: t.port, autoFocus: true, review: undefined });
+  expect(t.resizes.length).toBeGreaterThan(before);
+  t.view.unmount();
+});
 
 describe("a press in a terminal tile whose program asked for the mouse", () => {
   it("handed over with Option, goes to the program through the pane, its drag and release too, and makes no selection", async () => {

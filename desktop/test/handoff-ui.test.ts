@@ -148,15 +148,15 @@ describe("Send to… in Chat", () => {
     const md = mounted({ type: Markdown, props: { source: "Run:\n\n```sh\nmake test\n```\n", onCopy: () => undefined, onSendCode: (...args: unknown[]) => sent.push(args) } });
     const block = mounted(named(md.tree, "CodeBlock")[0] as never);
     const buttons = elements(block.tree).filter((e) => e.type === "button");
-    // In the header group, Send to… comes first, then Wrap and Copy.
-    expect(buttons.map((b) => b.props["className"])).toEqual(["md-act md-send", "md-act", "md-act"]);
-    expect(buttons.map((b) => b.props["aria-label"])).toEqual(["Send code to…", "Wrap lines", "Copy code"]);
-    (buttons[0]!.props["onClick"] as (event: unknown) => void)({ currentTarget: { getBoundingClientRect: () => ({ left: 300, bottom: 120 }) } });
+    // In a shell block's header group, Copy command comes first, then Send to…, Wrap and Copy.
+    expect(buttons.map((b) => b.props["className"])).toEqual(["md-act qol-run-btn", "md-act md-send", "md-act", "md-act"]);
+    expect(buttons.map((b) => b.props["aria-label"])).toEqual(["Copy command", "Send code to…", "Wrap lines", "Copy code"]);
+    (buttons[1]!.props["onClick"] as (event: unknown) => void)({ currentTarget: { getBoundingClientRect: () => ({ left: 300, bottom: 120 }) } });
     expect(sent).toEqual([["sh", "make test", 300, 124]]);
     // Without a hand-off context (no onSendCode) there is no Send to….
     const plain = mounted({ type: Markdown, props: { source: "```sh\nx\n```", onCopy: () => undefined } });
     const plainBlock = mounted(named(plain.tree, "CodeBlock")[0] as never);
-    expect(elements(plainBlock.tree).filter((e) => e.type === "button").map((b) => b.props["aria-label"])).toEqual(["Wrap lines", "Copy code"]);
+    expect(elements(plainBlock.tree).filter((e) => e.type === "button").map((b) => b.props["aria-label"])).toEqual(["Copy command", "Wrap lines", "Copy code"]);
   });
 });
 

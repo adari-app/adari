@@ -5,8 +5,8 @@
 // for "No, go back"), "Yes" while the mark is on "No" in the Terminal. Its
 // footer stays out of the general footers: the folder trust question and any
 // other list under it stay unmatched. The screens are drawn from a screenshot
-// (Tests/HerdrCompanionTests/Fixtures/ClaudeSwitchModel, `S`); the same cases
-// and expected results as Tests/HerdrCompanionTests/CompanionClaudeSwitchModelTests.swift.
+// (Fixtures/ClaudeSwitchModel, `S`); the same cases
+// and expected results as CompanionClaudeSwitchModelTests.swift.
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";

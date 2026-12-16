@@ -422,69 +422,24 @@ class FakeChannel extends EventEmitter {
   }
 }
 
-describe("the SSH reader's command run", () => {
-  function client(chunks: string[]) {
-    const channel = new FakeChannel();
-    const fake = {
-      commands: [] as string[],
-      exec(command: string, cb: (error: Error | undefined, channel: FakeChannel) => void) {
-        fake.commands.push(command);
-        cb(undefined, channel);
-        queueMicrotask(() => {
-          for (const chunk of chunks) if (!channel.closed) channel.emit("data", Buffer.from(chunk));
-          channel.close();
-        });
-      },
-    };
-    return { fake, channel, asClient: fake as unknown as Client };
-  }
-
-  it("gives stdout up to the cap and closes the channel past it", async () => {
-    const { fake, channel, asClient } = client(["hello ", "world, and more"]);
-    const output = await cappedExec(asClient, "/bin/sh -c 'x'", 8);
-    expect(Buffer.from(output.bytes).toString()).toBe("hello wo");
-    expect(output.truncated).toBe(true);
-    expect(channel.closed).toBe(true);
-    expect(fake.commands).toEqual(["/bin/sh -c 'x'"]);
-  });
-
-  it("gives all of a short output", async () => {
-    const { asClient } = client(["a\n", "b\n"]);
-    const output = await cappedExec(asClient, "true", 64);
-    expect([Buffer.from(output.bytes).toString(), output.truncated]).toEqual(["a\nb\n", false]);
-  });
-
-  it("an abort closes the channel and rejects", async () => {
-    const channel = new FakeChannel();
-    const asClient = { exec: (_: string, cb: (error: undefined, channel: FakeChannel) => void) => cb(undefined, channel) } as unknown as Client;
-    const abort = new AbortController();
-    const running = cappedExec(asClient, "sleep 9", 64, abort.signal);
-    abort.abort();
-    await expect(running).rejects.toBeInstanceOf(CancelledError);
-    expect(channel.closed).toBe(true);
-  });
-});
-
-/** An SSH client whose SFTP setup waits until the test lets it finish. */
-class HeldSsh extends EventEmitter {
+/** Hold authentication until "ready" and answer each exec with the supplied chunks. */
+class CommandClient extends EventEmitter {
   readonly commands: string[] = [];
+  readonly channels: FakeChannel[] = [];
   ended = false;
-  private ready: ((error: Error | undefined, sftp: object) => void) | null = null;
-  sftp(cb: (error: Error | undefined, sftp: object) => void): void {
-    this.ready = cb;
+  constructor(private readonly chunks: string[] = ["out"]) {
+    super();
   }
-  get waiting(): boolean {
-    return this.ready !== null;
-  }
-  finishSetup(): void {
-    this.ready?.(undefined, {});
-  }
+  readonly connect = (): Promise<Client> => new Promise((resolve) => {
+    this.once("ready", () => resolve(this as unknown as Client));
+  });
   exec(command: string, cb: (error: Error | undefined, channel: FakeChannel) => void): void {
     this.commands.push(command);
     const channel = new FakeChannel();
+    this.channels.push(channel);
     cb(undefined, channel);
     queueMicrotask(() => {
-      if (!channel.closed) channel.emit("data", Buffer.from("out"));
+      for (const chunk of this.chunks) if (!channel.closed) channel.emit("data", Buffer.from(chunk));
       channel.close();
     });
   }
@@ -493,24 +448,47 @@ class HeldSsh extends EventEmitter {
   }
 }
 
+describe("the SSH reader's command run", () => {
+  it("gives stdout up to the cap and closes the channel past it", async () => {
+    const fake = new CommandClient(["hello ", "world, and more"]);
+    const output = await cappedExec(fake as unknown as Client, "/bin/sh -c 'x'", 8);
+    expect(Buffer.from(output.bytes).toString()).toBe("hello wo");
+    expect(output.truncated).toBe(true);
+    expect(fake.channels[0]!.closed).toBe(true);
+    expect(fake.commands).toEqual(["/bin/sh -c 'x'"]);
+  });
+
+  it("gives all of a short output", async () => {
+    const fake = new CommandClient(["a\n", "b\n"]);
+    const output = await cappedExec(fake as unknown as Client, "true", 64);
+    expect([Buffer.from(output.bytes).toString(), output.truncated]).toEqual(["a\nb\n", false]);
+  });
+
+  it("an abort closes the channel and rejects", async () => {
+    const fake = new CommandClient();
+    const abort = new AbortController();
+    const running = cappedExec(fake as unknown as Client, "sleep 9", 64, abort.signal);
+    abort.abort();
+    // Check before the fake's queued output can close the channel on its own.
+    expect(fake.channels[0]!.closed).toBe(true);
+    await expect(running).rejects.toBeInstanceOf(CancelledError);
+  });
+});
+
 describe("the SSH reader's command run during link setup", () => {
   const config = { host: "box", port: 22, username: "me", privateKeyPath: "/k", herdrSession: "default" };
   const grep: RemoteCommand = { text: "/bin/sh -c 'grep needle'", intent: { kind: "git-log", folder: "/srv", since: 0, maxCount: 1 } };
-  const settle = async (): Promise<void> => {
-    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
-  };
-
   it("a command cancelled while the link is made settles at once, is never sent, and leaves the link to Chat", async () => {
-    const ssh = new HeldSsh();
-    const reader = new SshTranscriptReader(config, {} as never, { timeoutMs: 60_000, connect: async () => ssh as unknown as Client });
+    const ssh = new CommandClient();
+    const reader = new SshTranscriptReader(config, {} as never, { timeoutMs: 60_000, connect: ssh.connect });
     const abort = new AbortController();
     const running = reader.run(grep, 64, abort.signal).catch((error: unknown) => error);
-    await settle();
-    expect(ssh.waiting).toBe(true);
+    await flush();
+    expect(ssh.listenerCount("ready")).toBe(1);
     abort.abort();
     expect(await running).toBeInstanceOf(CancelledError);
-    ssh.finishSetup();
-    await settle();
+    ssh.emit("ready");
+    await flush();
     expect(ssh.commands).toEqual([]);
     expect(ssh.ended).toBe(false);
     // The same link runs the next command.
@@ -521,22 +499,22 @@ describe("the SSH reader's command run during link setup", () => {
   });
 
   it("a command whose deadline passed while the link was made is never sent", async () => {
-    const ssh = new HeldSsh();
-    const reader = new SshTranscriptReader(config, {} as never, { timeoutMs: 60_000, connect: async () => ssh as unknown as Client });
+    const ssh = new CommandClient();
+    const reader = new SshTranscriptReader(config, {} as never, { timeoutMs: 60_000, connect: ssh.connect });
     const result = await withDeadline(
       5,
       (signal) => reader.run(grep, 64, signal),
       () => new Error("deadline"),
     ).catch((error: unknown) => error);
     expect((result as Error).message).toBe("deadline");
-    ssh.finishSetup();
-    await settle();
+    ssh.emit("ready");
+    await flush();
     expect(ssh.commands).toEqual([]);
     reader.close();
   });
 
   it("cappedExec sends nothing for a signal already aborted", async () => {
-    const ssh = new HeldSsh();
+    const ssh = new CommandClient();
     const abort = new AbortController();
     abort.abort();
     await expect(cappedExec(ssh as unknown as Client, "true", 64, abort.signal)).rejects.toBeInstanceOf(CancelledError);

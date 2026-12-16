@@ -20,6 +20,13 @@ function Icon({ size, children, strokeWidth = 1.6 }: { size: number; children: R
   );
 }
 
+export const PhoneIcon = ({ size = 16 }: { size?: number }) => (
+  <Icon size={size}>
+    <rect x="5.5" y="2" width="13" height="20" rx="3" />
+    <path d="M10 18.5h4" />
+  </Icon>
+);
+
 export const FolderOpenIcon = ({ size = 15 }: { size?: number }) => (
   <Icon size={size}>
     <path d="M3 17.5V7.5A1.5 1.5 0 0 1 4.5 6h4.2l1.8 2h7A1.5 1.5 0 0 1 19 9.5V11" />
@@ -77,7 +84,7 @@ export const TerminalIcon = ({ size = 15 }: { size?: number }) => (
   </Icon>
 );
 
-/** The terminal drawer's button (T3 Code's terminal toggle): a window with a shell along its bottom. */
+/** The terminal drawer's button: a window with a shell along its bottom. */
 export const TerminalDrawerIcon = ({ size = 15 }: { size?: number }) => (
   <Icon size={size}>
     <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
@@ -243,6 +250,12 @@ export const RefreshIcon = ({ size = 14 }: { size?: number }) => (
   </Icon>
 );
 
+export const UsageIcon = ({ size = 15 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M4.5 19V13.5M9.5 19V9.5M14.5 19V11.5M19.5 19V5" />
+  </Icon>
+);
+
 /** A model's star in the picker (filled while it is a favourite). */
 export const StarIcon = ({ size = 13, filled = false }: { size?: number; filled?: boolean }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -264,7 +277,7 @@ export const ZoomIcon = ({ size = 15 }: { size?: number }) => (
   </Icon>
 );
 
-// The Permissions chip's icons, T3 Code's (lucide: Lock, PenLine,
+// The Permissions chip's icons (lucide: Lock, PenLine,
 // Sparkles, ShieldOff), a plan icon (ListTodo) and a plain shield while no
 // mode reads.
 export type ModeIconName = "lock" | "pen" | "sparkles" | "shieldOff" | "plan" | "unknown";

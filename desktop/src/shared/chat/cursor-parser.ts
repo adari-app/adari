@@ -220,7 +220,7 @@ export class CursorStoreParser {
       switch (part.type) {
         case "reasoning": {
           const text = asString(part.text) ?? "";
-          if (!blank(text)) events.push({ type: "agentProgress", text: { id: this.nextID("thought"), markdown: text, time: null } });
+          if (!blank(text)) events.push({ type: "agentThinking", thinking: { id: this.nextID("thought"), text, time: null, streaming: false } });
           break;
         }
         case "text": {

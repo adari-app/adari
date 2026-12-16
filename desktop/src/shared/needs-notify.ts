@@ -264,10 +264,21 @@ export function needsCountLine(total: number): string {
 /** The menu shows at most this many agents, then "and N more". */
 export const menuBarAgents = 20;
 
+/** Compact Usage & Quotas summary rendered inside the macOS menu bar dropdown. */
+export interface MenuBarUsageSummary {
+  /** The tightest runway ("Claude seat-b · Session: cap in 52m"). */
+  readonly headerLine: string;
+  readonly lines: readonly string[];
+  /** Beside the mark while a window projects to cap within the hour ("cap 52m"): no name, no address. */
+  readonly titleAlert?: string;
+}
+
 export type MenuBarItem =
   | { readonly kind: "line"; readonly label: string }
   | { readonly kind: "agent"; readonly label: string; readonly hostId: string; readonly paneId: string }
   | { readonly kind: "separator" }
+  | { readonly kind: "usage"; readonly label: string }
+  | { readonly kind: "refresh-usage"; readonly label: string }
   | { readonly kind: "open"; readonly label: string }
   | { readonly kind: "settings"; readonly label: string }
   | { readonly kind: "quit"; readonly label: string };
@@ -285,21 +296,41 @@ export function menuBarAgentLabel(entry: NeedsYouEntry): string {
 }
 
 /** The menu bar item: its count, and its menu in the sidebar's Needs you order. */
-export function menuBarView(report: NeedsYouReport): MenuBarView {
+export function menuBarView(report: NeedsYouReport, usageSummary?: MenuBarUsageSummary | null): MenuBarView {
   const shown = report.rows.slice(0, menuBarAgents);
   const more = report.total - shown.length;
+  const usageItems: MenuBarItem[] =
+    usageSummary === undefined
+      ? []
+      : [
+          { kind: "separator" },
+          ...(usageSummary === null
+            ? []
+            : [
+                { kind: "line", label: usageSummary.headerLine } as const,
+                ...usageSummary.lines.map((label): MenuBarItem => ({ kind: "line", label })),
+              ]),
+          { kind: "usage", label: "Open Usage Deck" },
+          { kind: "refresh-usage", label: "Refresh Usage" },
+        ];
   const items: MenuBarItem[] = [
     { kind: "line", label: needsCountLine(report.total) },
     ...shown.map((entry): MenuBarItem => ({ kind: "agent", label: menuBarAgentLabel(entry), hostId: entry.hostId, paneId: entry.paneId })),
     ...(more > 0 ? [{ kind: "line", label: `and ${more} more` } as const] : []),
+    ...usageItems,
     { kind: "separator" },
     { kind: "open", label: "Open Adari" },
     { kind: "settings", label: "Settings…" },
     { kind: "quit", label: "Quit Adari" },
   ];
+  const alert = usageSummary?.titleAlert ?? "";
+  const title = [report.total > 0 ? String(report.total) : "", alert].filter((part) => part !== "").join("  ");
+  const tooltipParts = [report.total > 0 ? needsCountLine(report.total) : "", alert !== "" && usageSummary ? usageSummary.headerLine : ""].filter(
+    (part) => part !== "",
+  );
   return {
-    title: report.total > 0 ? String(report.total) : "",
-    tooltip: report.total > 0 ? `Adari: ${needsCountLine(report.total)}` : "Adari",
+    title,
+    tooltip: tooltipParts.length > 0 ? `Adari: ${tooltipParts.join(" · ")}` : "Adari",
     items,
   };
 }

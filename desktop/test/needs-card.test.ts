@@ -305,7 +305,7 @@ describe("the card rendered", () => {
     needsCards.receive([prompt(L.claude2_1_303Bash)]);
     const html = render();
     expect(html).toContain('data-needs-card="run"');
-    expect(html).toContain('<span class="nc-t">Claude Code wants to run</span>');
+    expect(html).toContain('<span class="nc-t">Claude needs you</span><span class="nc-action">to run</span>');
     expect(html).toContain('<code class="nc-target" title="echo shapes-c &gt; /private/tmp/z-shapes/c.txt">');
     expect(html).toContain('<div class="nc-q">Do you want to proceed?</div>');
     expect(html.match(/class="nc-opt on"/g)).toHaveLength(1);
@@ -316,7 +316,7 @@ describe("the card rendered", () => {
   it("an edit: its diff rows and N more", () => {
     needsCards.receive([prompt(Launch.pairingPrompt)]);
     const html = render();
-    expect(html).toContain('<span class="nc-t">Claude Code wants to edit</span>');
+    expect(html).toContain('<span class="nc-t">Claude needs you</span><span class="nc-action">to edit</span>');
     expect(html.match(/class="dl added"/g)).toHaveLength(6);
     expect(html).toContain('<div class="dl more">12 more lines</div>');
   });

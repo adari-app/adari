@@ -180,7 +180,7 @@ describe("the Mac Chat's reads with the relay up (v1.2)", () => {
     const { run, feed } = await coldFeedOpen({ mode: "relay", text });
     const link = run.link;
     const first = readFrames(link)[0]!;
-    expect(first).toMatchObject({ relay: "read", path: coldPath, tail: 512 * 1_024, max: 512 * 1_024, omit: 1_024 });
+    expect(first).toMatchObject({ relay: "read", path: coldPath, tail: 1_536 * 1_024, max: 1_536 * 1_024, omit: 1_024 });
     expect(first["offset"]).toBeUndefined();
     expect(link.readsOf()[0]).toMatchObject({ omit: true, offset: 0, covered: link.file.length });
     // Far less on the wire than the file: the pictures and the hex dump were left out.
@@ -251,9 +251,11 @@ describe("the Mac Chat's reads with the relay up (v1.2)", () => {
     // The open sent no byte twice (its read backs carry the line tail they ended inside).
     expect(relay.run.link.readsOf().length).toBeGreaterThan(1);
     expect(rereadBytes(relay.run.link.readsOf())).toBe(0);
-    await coldLoadEarlier(sftp.run.link, sftp.feed);
-    await coldLoadEarlier(relay.run.link, relay.feed);
-    expect(strip(relay.feed.timeline.turns)).toEqual(strip(sftp.feed.timeline.turns));
+    while (sftp.feed.timeline.earlier === "available") await coldLoadEarlier(sftp.run.link, sftp.feed);
+    while (relay.feed.timeline.earlier === "available") await coldLoadEarlier(relay.run.link, relay.feed);
+    const stripBatch = (turns: ChatTimeline["turns"]): unknown =>
+      JSON.parse(JSON.stringify(turns, (key, value: unknown) => (key === "blob" ? undefined : key === "id" && typeof value === "string" ? value.replace(/^turn-e\d+-/, "turn-e-") : value)));
+    expect(stripBatch(relay.feed.timeline.turns)).toEqual(stripBatch(sftp.feed.timeline.turns));
     // Every transcript read with the relay up asked to leave runs out (no range to put back here).
     expect(relay.run.link.readsOf().every((read) => read.omit)).toBe(true);
     // Each picture on show comes whole from its ranges.
@@ -301,7 +303,7 @@ describe("plain reads without v1.2", () => {
     const sftp = await coldFeedOpen({ mode: "sftp", text });
     const { run, feed } = await coldFeedOpen({ mode: "relay", text, relayKind: "refusesOmit" });
     const frames = run.link.frames.filter((frame) => frame["relay"] === "read" || frame["relay"] === "watch");
-    expect(frames[0]).toMatchObject({ omit: 1_024, tail: 512 * 1_024 });
+    expect(frames[0]).toMatchObject({ omit: 1_024, tail: 1_536 * 1_024 });
     for (const frame of frames.slice(1)) {
       expect(frame["omit"]).toBeUndefined();
       expect(frame["tail"]).toBeUndefined();
@@ -318,7 +320,7 @@ describe("plain reads without v1.2", () => {
     const sftp = await coldFeedOpen({ mode: "sftp", text });
     const { run, feed } = await coldFeedOpen({ mode: "relay", text, relayKind: "v1.1" });
     const frames = readFrames(run.link);
-    expect(frames[0]).toMatchObject({ omit: 1_024, tail: 512 * 1_024 });
+    expect(frames[0]).toMatchObject({ omit: 1_024, tail: 1_536 * 1_024 });
     for (const frame of frames.slice(1)) expect(frame["omit"]).toBeUndefined();
     expect(strip(feed.timeline.turns)).toEqual(strip(sftp.feed.timeline.turns));
     expect(shownBlobs(feed.timeline)).toEqual([]);

@@ -215,7 +215,7 @@ describe("live shape: two queued, one Up, one popAll line per message", () => {
 
   it("a popAll line for text that is not the user's (a Terminal line queued with theirs) is not proof: nothing cleared", async () => {
     const claude = new FakeClaudeQueue({ queued: ["one", "from the terminal"] });
-    expect(await takeBackQueued(siteOf(claude), forTexts(claude, ["one"]))).toEqual({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true });
+    expect(await takeBackQueued(siteOf(claude), forTexts(claude, ["one"]))).toEqual({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true, pulledTexts: ["one"] });
     expect(claude.keysSent()).toEqual(["Up"]);
     expect(claude.state.input).toBe("one\nfrom the terminal");
   });

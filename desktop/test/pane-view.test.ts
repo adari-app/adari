@@ -27,6 +27,7 @@ import {
   saveLastPane,
 } from "../src/shared/pane-view";
 import { HookHost, elements } from "./support/fake-hooks";
+import { shownPane } from "./support/pane-area";
 
 class MemoryStorage {
   readonly values = new Map<string, string>();
@@ -201,7 +202,7 @@ function window_(storage: MemoryStorage, hosts: HostView[]) {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const named = (tree: unknown, name: string) =>
   elements(tree).filter((candidate) => typeof candidate.type === "function" && (candidate.type as { name: string }).name === name);
-const main = (tree: unknown) => named(tree, "MainPane")[0]?.props as { tab: string; row: { paneID: string }; onTab(tab: string): void } | undefined;
+const main = (tree: unknown) => shownPane(tree)?.props as { tab: string; row: { paneID: string }; onTab(tab: string): void } | undefined;
 const sidebarOf = (tree: unknown) => named(tree, "Sidebar")[0]!.props as { onSelect(hostId: string, paneId: string): void };
 
 afterEach(() => vi.unstubAllGlobals());

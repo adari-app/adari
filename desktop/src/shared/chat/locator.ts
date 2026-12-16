@@ -6,6 +6,9 @@
 // (ChatFeed.swift), plus a desktop addition: with no session named, a Claude
 // pane's newest transcript in its project folder.
 
+import { parseSeat, quoteSeatDirectory, type AgentSeat } from "../start-commands";
+import { portableEncodedPosixCommand } from "../backends/shell";
+import { quoteWord as shellQuote } from "../model-choices";
 import { cursorChatIDOfStore, cursorFolderHash, isCursorStorePath } from "./cursor-store";
 import { isPiFormat, piFolderCommand, piFormats, piLocatedPath, piSessionIDOfPath, piTranscriptGlobs } from "./agents/pi-locator";
 import { kimiAmbiguousNote, kimiLocateCommand, kimiLookupExcludes, kimiLookupValid, kimiParseLocateOutput, kimiArgvSession, kimiSessionIDOf } from "./agents/kimi-locate";
@@ -164,9 +167,7 @@ export function isUsableFolder(value: string): boolean {
 }
 
 /** POSIX single-quote escaping (the transport's own rule, commands.ts shellQuote). */
-export function shellQuote(value: string): string {
-  return "'" + value.split("'").join("'\"'\"'") + "'";
-}
+export { shellQuote };
 
 /** At most this many peers' sessions are skipped; more is refused. */
 export const maxExcluded = 64;
@@ -336,18 +337,52 @@ export function claudeProjectSlug(folder: string): string {
 
 const home = '"$HOME"';
 
+/** Validates and normalizes one literal seat directory root (`~/...` or `/...`), or null when unsafe. */
+export function normalizeSeatDirectory(path: string): string | null {
+  if (!path || utf8Length(path) > maxPathBytes || !/^~?\//.test(path)) return null;
+  const root = path.replace(/\/+$/, "");
+  const parts = root.split("/").slice(1);
+  if (
+    !parts.length ||
+    parts.some(
+      (part) =>
+        !/^[\p{L}\p{M}\p{N}_.@+' -]+$/u.test(part) || !part.trim() || part === "." || part === ".." || utf8Length(part) > 255,
+    )
+  ) {
+    return null;
+  }
+  return root;
+}
+
+/** Only literal directory components. Never expand variables, globs, traversal or relative names. */
+export function transcriptSeatDirectories(format: TranscriptFormat, seat?: AgentSeat): string[] {
+  const env = parseSeat(seat)?.env;
+  if (!env) return [];
+  const paths = format === "claude" ? [env.CLAUDE_CONFIG_DIR] : format === "codex" ? [env.CODEX_HOME]
+    : isOpenCodeFormat(format) ? [env.OPENCODE_DATA_HOME, env.XDG_DATA_HOME] : [];
+  const roots: string[] = [];
+  for (const path of paths) {
+    if (!path) continue;
+    const root = normalizeSeatDirectory(path);
+    if (root !== null && !roots.includes(root)) roots.push(root);
+  }
+  return roots;
+}
+
+function claudeProjects(roots: readonly string[]): string[] {
+  return [...roots.map(quoteSeatDirectory), home + "/" + shellQuote(".claude"), home + "/" + shellQuote(".claude-seats") + "/*"]
+    .map(config => config + "/" + shellQuote("projects"));
+}
+
 /**
  * The globs for a session id, every literal part quoted: Claude Code
  * `<config>/projects/<slug>/<id>.jsonl` with config `~/.claude` or
  * `~/.claude-seats/<account>`; Codex `~/.codex/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl`.
  */
-export function transcriptGlobs(format: TranscriptFormat, id: string): string[] {
+export function transcriptGlobs(format: TranscriptFormat, id: string, roots: readonly string[] = []): string[] {
   if (format === "claude") {
     const file = shellQuote(id + ".jsonl");
-    return [
-      home + "/" + shellQuote(".claude") + "/" + shellQuote("projects") + "/*/" + file,
-      home + "/" + shellQuote(".claude-seats") + "/*/" + shellQuote("projects") + "/*/" + file,
-    ];
+    return claudeProjects(roots).map(projects => projects + "/*/" + file);
   }
   if (isPiFormat(format)) return piTranscriptGlobs(format, id);
   if (format === "grok") return [home + "/" + shellQuote(".grok") + "/" + shellQuote("sessions") + "/*/" + shellQuote(id) + "/" + shellQuote("updates.jsonl")];
@@ -355,7 +390,8 @@ export function transcriptGlobs(format: TranscriptFormat, id: string): string[] 
   if (format === "cursor") return [home + "/" + shellQuote(".cursor") + "/" + shellQuote("chats") + "/*/" + shellQuote(id) + "/" + shellQuote("store.db")];
   if (format === "copilot") return copilotGlobs(id); // `~/.copilot/session-state/<id>/events.jsonl`
   if (format === "droid") return droidGlobs(id); // `~/.factory/sessions/[<folder>/]<id>.jsonl`
-  return [home + "/" + shellQuote(".codex") + "/" + shellQuote("sessions") + "/*/*/*/" + shellQuote("rollout-") + "*" + shellQuote("-" + id + ".jsonl")];
+  return [...roots.map(quoteSeatDirectory), home + "/" + shellQuote(".codex")]
+    .map(config => config + "/" + shellQuote("sessions") + "/*/*/*/" + shellQuote("rollout-") + "*" + shellQuote("-" + id + ".jsonl"));
 }
 
 /** A trailing slash is not the folder's. */
@@ -495,13 +531,10 @@ function grokFolderCommand(folder: string, exclude: readonly string[]): string {
 }
 
 /** The globs for a Claude folder: every transcript in its project directory, in either config. */
-export function folderGlobs(folder: string): string[] {
+export function folderGlobs(folder: string, roots: readonly string[] = []): string[] {
   const slug = shellQuote(claudeProjectSlug(folder));
   const file = "*" + shellQuote(".jsonl");
-  return [
-    home + "/" + shellQuote(".claude") + "/" + shellQuote("projects") + "/" + slug + "/" + file,
-    home + "/" + shellQuote(".claude-seats") + "/*/" + shellQuote("projects") + "/" + slug + "/" + file,
-  ];
+  return claudeProjects(roots).map(projects => projects + "/" + slug + "/" + file);
 }
 
 /** The one regular file the globs match, or nothing (none, or two distinct). */
@@ -510,13 +543,13 @@ function onlyOf(globs: readonly string[]): string {
   return "/bin/sh -c " + shellQuote(script);
 }
 
-function newestOf(globs: readonly string[]): string {
+function newestOf(globs: readonly string[], encoded = false): string {
   const script =
     "set --; for f in " +
     globs.join(" ") +
     '; do [ -f "$f" ] && set -- "$@" "$f"; done; ' +
     '[ "$#" -gt 0 ] && /bin/ls -t -- "$@" | /usr/bin/head -n 1; exit 0';
-  return "/bin/sh -c " + shellQuote(script);
+  return encoded ? portableEncodedPosixCommand(script) : "/bin/sh -c " + shellQuote(script);
 }
 
 /**
@@ -524,8 +557,9 @@ function newestOf(globs: readonly string[]): string {
  * globs' matches that are regular files and prints the newest by modification
  * time, or nothing. Always exits 0. Null for a path lookup or anything not valid.
  */
-export function locateCommand(ref: TranscriptSessionRef): string | null {
-  if (isOpenCodeFormat(ref.format)) return openCodeLocateCommand(ref);
+export function locateCommand(ref: TranscriptSessionRef, seat?: AgentSeat): string | null {
+  const roots = transcriptSeatDirectories(ref.format, seat);
+  if (isOpenCodeFormat(ref.format)) return openCodeLocateCommand(ref, roots);
   if (isGeminiFamilyFormat(ref.format)) return geminiFamilyLocateCommand(ref);
   if (ref.format === "kimi") return kimiLocateCommand(ref.lookup);
   if (isHermesFormat(ref.format)) return hermesLocateCommand(ref);
@@ -540,7 +574,7 @@ export function locateCommand(ref: TranscriptSessionRef): string | null {
       // For Pi, omp, Copilot and Droid an id names one file: two copies (another folder's, a
       // migrated one) are neither, never the newer.
       if (isPiFormat(ref.format) || ref.format === "copilot" || ref.format === "droid") return isValidSessionID(lookup.id) ? onlyOf(transcriptGlobs(ref.format, lookup.id)) : null;
-      return isValidSessionID(lookup.id) ? newestOf(transcriptGlobs(ref.format, lookup.id)) : null;
+      return isValidSessionID(lookup.id) ? newestOf(transcriptGlobs(ref.format, lookup.id, roots), roots.length > 0) : null;
     case "folder":
       if (!isUsableFolder(lookup.folder)) return null;
       // The newest Maki session whose header names the folder.
@@ -550,7 +584,7 @@ export function locateCommand(ref: TranscriptSessionRef): string | null {
       if (isPiFormat(ref.format)) return piFolderCommand(ref.format, lookup.folder, lookup.exclude ?? []);
       if (ref.format === "copilot") return copilotFolderCommand(lookup.folder, lookup.exclude ?? []);
       if (ref.format === "droid") return droidFolderCommand(lookup.folder, lookup.exclude ?? []);
-      return ref.format === "claude" ? newestOf(folderGlobs(lookup.folder)) : null;
+      return ref.format === "claude" ? newestOf(folderGlobs(lookup.folder, roots), roots.length > 0) : null;
     case "path":
       return null;
   }

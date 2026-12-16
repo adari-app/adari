@@ -7,6 +7,7 @@
 // hosts are in-memory projections of the core's terminals; the lookups are
 // fakes or the real one on a synthetic home (support/core-chat-home.ts).
 
+import nodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { herdrSession, chatSession as changesSession } from "../src/main/changes/service";
@@ -228,6 +229,43 @@ describe("a plain core Claude or Codex pane gets its folder's newest transcript"
     const after = host.snapshot();
     expect(agentOf(after)?.coreFound).toMatchObject({ source: "herdr:codex", agent: "codex", kind: "id", value: y });
     expect(changesSession(after, "hc:t1")).toEqual({ format: "codex", lookup: { kind: "id", id: y } });
+  });
+
+  it("discovers custom-only Claude and Codex seat transcripts and rejects unconfigured custom roots", async () => {
+    const at = home();
+    const claudeRoot = nodePath.join(at, "team's claude");
+    const codexRoot = nodePath.join(at, "team's codex");
+    const x = "019a3c2e-7d41-7b20-9f3e-2c1d0e9f8a7b";
+    transcript(at, "claude", c, { customRoot: claudeRoot, age: 20 });
+    transcript(at, "codex", x, { customRoot: codexRoot, age: 20 });
+
+    // Without configured seat roots, neither custom-only transcript is discovered.
+    const unconfiguredClaudeHost = new FakeCoreHost([terminal("t1", { kind: "claude", pid: me })]);
+    await observe(new CoreSessionFinder(unconfiguredClaudeHost, new LocalHomeReader(at)), unconfiguredClaudeHost);
+    expect(agentOf(unconfiguredClaudeHost.snapshot())?.coreFound).toBeUndefined();
+    expect(paneSession(unconfiguredClaudeHost.snapshot(), "hc:t1")).toBeNull();
+
+    const unconfiguredCodexHost = new FakeCoreHost([terminal("t1", { kind: "codex", pid: me })]);
+    await observe(new CoreSessionFinder(unconfiguredCodexHost, new LocalHomeReader(at)), unconfiguredCodexHost);
+    expect(agentOf(unconfiguredCodexHost.snapshot())?.coreFound).toBeUndefined();
+    expect(paneSession(unconfiguredCodexHost.snapshot(), "hc:t1")).toBeNull();
+
+    // With configured seat roots, both unnamed core panes discover their custom-only sessions.
+    const claudeHost = new FakeCoreHost([terminal("t1", { kind: "claude", pid: me })]);
+    await observe(
+      new CoreSessionFinder(claudeHost, new LocalHomeReader(at, (format) => (format === "claude" ? ["~/team's claude"] : []))),
+      claudeHost,
+    );
+    expect(agentOf(claudeHost.snapshot())?.coreFound).toMatchObject({ source: "herdr:claude", agent: "claude", kind: "id", value: c });
+    expect(paneSession(claudeHost.snapshot(), "hc:t1")).toMatchObject({ ref: { format: "claude", lookup: { kind: "id", id: c } } });
+
+    const codexHost = new FakeCoreHost([terminal("t1", { kind: "codex", pid: me })]);
+    await observe(
+      new CoreSessionFinder(codexHost, new LocalHomeReader(at, (format) => (format === "codex" ? ["~/team's codex"] : []))),
+      codexHost,
+    );
+    expect(agentOf(codexHost.snapshot())?.coreFound).toMatchObject({ source: "herdr:codex", agent: "codex", kind: "id", value: x });
+    expect(paneSession(codexHost.snapshot(), "hc:t1")).toMatchObject({ ref: { format: "codex", lookup: { kind: "id", id: x } } });
   });
 
   it("two plain Claude panes in one folder are both refused with the note, and nothing is looked up", async () => {

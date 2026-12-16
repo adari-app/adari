@@ -98,14 +98,14 @@ export class PinStorageError extends Error {
 /**
  * The only write path is compareAndPin; `pinned` and `compare` are read-only.
  * A store that persists throws PinStorageError when a new pin cannot be saved,
- * and then has not pinned it. A connection only compares; compareAndPin runs
- * for the person's Trust.
+ * and then has not pinned it. A connection may associate an additional endpoint only
+ * when the machine already has a matching pin.
  */
 export interface PinStore {
   pinned(key: string): string | undefined;
   /** The pin's verdict on `presented` without writing: "ask" when nothing is pinned. */
   compare(key: string, presented: string): HostKeyDecision;
-  compareAndPin(key: string, presented: string): "trust" | "reject";
+  compareAndPin(key: string, presented: string, machine?: string): "trust" | "reject";
 }
 
 export class MemoryPinStore implements PinStore {
@@ -121,10 +121,10 @@ export class MemoryPinStore implements PinStore {
     return existing === presented ? "trust" : "reject";
   }
 
-  compareAndPin(key: string, presented: string): "trust" | "reject" {
-    const existing = this.pins.get(key);
-    if (existing !== undefined) return existing === presented ? "trust" : "reject";
+  compareAndPin(key: string, presented: string, machine?: string): "trust" | "reject" {
+    if (this.compare(key, presented) === "reject" || (machine && this.compare(machine, presented) === "reject")) return "reject";
     this.pins.set(key, presented);
+    if (machine) this.pins.set(machine, presented);
     return "trust";
   }
 }
@@ -192,13 +192,14 @@ export class FilePinStore implements PinStore {
     return existing === presented ? "trust" : "reject";
   }
 
-  compareAndPin(key: string, presented: string): "trust" | "reject" {
+  compareAndPin(key: string, presented: string, machine?: string): "trust" | "reject" {
     const pins = this.load();
     if (pins === null) return "reject";
-    const existing = pins.get(key);
-    if (existing !== undefined) return existing === presented ? "trust" : "reject";
+    if (this.compare(key, presented) === "reject" || (machine && this.compare(machine, presented) === "reject")) return "reject";
+    if (pins.has(key) && (!machine || pins.has(machine))) return "trust";
     const candidate = new Map(pins);
     candidate.set(key, presented);
+    if (machine) candidate.set(machine, presented);
     this.save(candidate);
     this.pins = candidate;
     return "trust";
@@ -237,9 +238,56 @@ export class FilePinStore implements PinStore {
 export class PinningHostKeyPolicy {
   constructor(private readonly store: PinStore) {}
 
-  /** Compared with the pin, nothing written: "ask" when the endpoint has none. */
-  evaluate(host: string, port: number, presented: string): HostKeyDecision {
-    return this.store.compare(pinKey(host, port), presented);
+  private machineSlot(id: string): string { return `machine:${id}:identity`; }
+
+  // Machine slots cannot collide with endpoint keys, which always end in :<port>.
+  // The SHA256 wire digest includes the algorithm tag. Never search unrelated machines for a match.
+  evaluate(host: string, port: number, presented: string, machineId?: string): HostKeyDecision {
+    const endpoint = pinKey(host, port);
+    const route = this.store.compare(endpoint, presented);
+    if (!machineId || route === "reject") return route;
+    const slot = this.machineSlot(machineId);
+    const machine = this.store.compare(slot, presented);
+    if (machine === "reject" || (machine === "ask" && route === "ask")) return machine;
+    if (route === "trust" && machine === "trust") return "trust";
+    return this.store.compareAndPin(endpoint, presented, slot);
+  }
+
+  /** Bind an existing pre-upgrade pin before its saved address changes (only when the machine lacks a pin). */
+  bindSavedRoute(machineId: string, host: string, port: number): void {
+    const slot = this.machineSlot(machineId);
+    if (this.store.pinned(slot) !== undefined) return;
+    const existing = this.pinnedFingerprint(host, port);
+    if (existing && this.store.compareAndPin(pinKey(host, port), existing, slot) !== "trust") {
+      throw new Error("The saved machine and address have different SSH host keys.");
+    }
+  }
+
+  /**
+   * Checks a route change before committing a new address to hosts.json:
+   * rejects if the destination endpoint is already pinned to a different key than this machine,
+   * and seeds the machine pin from the previous endpoint only when the machine lacks one.
+   */
+  prepareRouteChange(
+    machineId: string,
+    previousHost: string,
+    previousPort: number,
+    nextHost: string,
+    nextPort: number,
+  ): void {
+    const slot = this.machineSlot(machineId);
+    const machinePin = this.store.pinned(slot);
+    const previousPin = this.pinnedFingerprint(previousHost, previousPort);
+    const expectedPin = machinePin ?? previousPin;
+    const destinationPin = this.pinnedFingerprint(nextHost, nextPort);
+    if (expectedPin !== undefined && destinationPin !== undefined && destinationPin !== expectedPin) {
+      throw new Error("That address already has a different SSH host key than this saved machine.");
+    }
+    if (machinePin === undefined && previousPin !== undefined) {
+      if (this.store.compareAndPin(pinKey(previousHost, previousPort), previousPin, slot) !== "trust") {
+        throw new Error("The saved machine and address have different SSH host keys.");
+      }
+    }
   }
 
   /**
@@ -248,8 +296,8 @@ export class PinningHostKeyPolicy {
    * one compare-and-pin. "trust": that key is the pin now; "reject": another key
    * got there first. Throws PinStorageError when the pin cannot be saved.
    */
-  trustNewKey(host: string, port: number, fingerprint: string): "trust" | "reject" {
-    return this.store.compareAndPin(pinKey(host, port), fingerprint);
+  trustNewKey(host: string, port: number, fingerprint: string, machineId?: string): "trust" | "reject" {
+    return this.store.compareAndPin(pinKey(host, port), fingerprint, machineId ? this.machineSlot(machineId) : undefined);
   }
 
   pinnedFingerprint(host: string, port = 22): string | undefined {
@@ -296,6 +344,7 @@ export class NewHostKeyError extends Error {
     readonly fingerprint: string,
     readonly display: string,
     readonly keyType: string,
+    readonly machineId?: string,
   ) {
     super(`${host}:${port} presented a host key this computer has not trusted (${keyType} ${display}); nothing was sent. Check it and trust it to connect.`);
     this.name = "NewHostKeyError";
@@ -316,13 +365,14 @@ export class PinningHostKeyValidator {
     private readonly host: string,
     private readonly port: number,
     private readonly policy: PinningHostKeyPolicy,
+    private readonly machineId?: string,
   ) {}
 
   readonly verify = (wireKey: Buffer): boolean => {
     const fingerprint = sshHostKeyFingerprintSHA256(wireKey);
     let decision: HostKeyDecision;
     try {
-      decision = this.policy.evaluate(this.host, this.port, fingerprint);
+      decision = this.policy.evaluate(this.host, this.port, fingerprint, this.machineId);
     } catch (error) {
       // Pins that could not be read are not trusted; the connection error names the storage problem.
       const detail = error instanceof PinStorageError ? error.detail : error instanceof Error ? error.message : String(error);
@@ -332,7 +382,7 @@ export class PinningHostKeyValidator {
     if (decision === "trust") return true;
     this.lastRejection =
       decision === "ask"
-        ? new NewHostKeyError(this.host, this.port, fingerprint, openSSHFingerprint(wireKey), sshKeyType(wireKey) ?? "unknown")
+        ? new NewHostKeyError(this.host, this.port, fingerprint, openSSHFingerprint(wireKey), sshKeyType(wireKey) ?? "unknown", this.machineId)
         : new HostKeyRejectedError(this.host, this.port, fingerprint, openSSHFingerprint(wireKey));
     return false;
   };

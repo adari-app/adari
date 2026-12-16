@@ -5,7 +5,7 @@
 // match and, when due, one corrective Return.
 //
 // The same cases as the phone's (Tests/HerdrKitTests/ClaudeImage*Tests.swift,
-// Tests/HerdrCompanionTests/CompanionImgSend*Tests.swift): Claude Code takes
+// CompanionImgSend*Tests.swift): Claude Code takes
 // in each picture whose path the prompt carries and draws its chip first,
 // then the text (its own layout), and a Return that lands before the last
 // chip is lost. One Return goes only once the box shows exactly our text with

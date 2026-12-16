@@ -1,0 +1,705 @@
+[
+  {
+    "name": "added",
+    "rows": [
+      {"kind":"file","text":"b/ui.ts"},
+      {"kind":"hunk","text":"@@ -10,3 +30,3 @@ render"},
+      {"kind":"context","text":"before"},
+      {"kind":"removed","text":"stale"},
+      {"kind":"added","text":"ready"},
+      {"kind":"context","text":"after"}
+    ],
+    "selections": [
+      {"start":4,"end":4,"text":"Check this.","line":31,"side":"new","fingerprint":"b1c8df136f843365","key":"8af1043081dc51a6"}
+    ],
+    "prompt": "Diff review: ui.ts:31 (new)\n```diff\n@@ -10,3 +30,3 @@ render\n before\n-stale\n+ready\n after\n```\nComment: Check this."
+  },
+  {
+    "name": "removed",
+    "rows": [
+      {"kind":"file","text":"b/ui.ts"},
+      {"kind":"hunk","text":"@@ -10,3 +30,3 @@ render"},
+      {"kind":"context","text":"before"},
+      {"kind":"removed","text":"stale"},
+      {"kind":"added","text":"ready"},
+      {"kind":"context","text":"after"}
+    ],
+    "selections": [
+      {"start":3,"end":3,"text":"Why remove it?","line":11,"side":"old","fingerprint":"0f315853599b57b9","key":"4f9ed21dd772973f"}
+    ],
+    "prompt": "Diff review: ui.ts:11 (removed line 11)\n```diff\n@@ -10,3 +30,3 @@ render\n before\n-stale\n+ready\n after\n```\nComment: Why remove it?"
+  },
+  {
+    "name": "mixed",
+    "rows": [
+      {"kind":"file","text":"b/ui.ts"},
+      {"kind":"hunk","text":"@@ -10,3 +30,3 @@ render"},
+      {"kind":"context","text":"before"},
+      {"kind":"removed","text":"stale"},
+      {"kind":"added","text":"ready"},
+      {"kind":"context","text":"after"}
+    ],
+    "selections": [
+      {"start":3,"end":5,"text":"Keep the guard.","side":"mixed","line":31,"endLine":32,"fingerprint":"fff6875ddb0c2473","key":"61d0c88212a30d33"}
+    ],
+    "prompt": "Diff review: ui.ts:31-32 (mixed, old 11-12)\n```diff\n@@ -10,3 +30,3 @@ render\n before\n-stale\n+ready\n after\n```\nComment: Keep the guard."
+  },
+  {
+    "name": "reversed",
+    "rows": [
+      {"kind":"file","text":"b/ui.ts"},
+      {"kind":"hunk","text":"@@ -10,3 +30,3 @@ render"},
+      {"kind":"context","text":"before"},
+      {"kind":"removed","text":"stale"},
+      {"kind":"added","text":"ready"},
+      {"kind":"context","text":"after"}
+    ],
+    "selections": [
+      {"start":5,"end":4,"text":"Check both.","line":31,"endLine":32}
+    ],
+    "prompt": "Diff review: ui.ts:31-32 (new)\n```diff\n@@ -10,3 +30,3 @@ render\n before\n-stale\n+ready\n after\n```\nComment: Check both."
+  },
+  {
+    "name": "context",
+    "rows": [
+      {"kind":"file","text":"b/ui.ts"},
+      {"kind":"hunk","text":"@@ -10,3 +30,3 @@ render"},
+      {"kind":"context","text":"before"},
+      {"kind":"removed","text":"stale"},
+      {"kind":"added","text":"ready"},
+      {"kind":"context","text":"after"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Keep."}
+    ],
+    "prompt": "Diff review: ui.ts:30 (context)\n```diff\n@@ -10,3 +30,3 @@ render\n before\n-stale\n+ready\n```\nComment: Keep."
+  },
+  {
+    "name": "reject every non-code kind",
+    "rows": [
+      {"kind":"section","text":"section"},
+      {"kind":"file","text":"file"},
+      {"kind":"meta","text":"meta"},
+      {"kind":"hunk","text":"hunk"},
+      {"kind":"noNewline","text":"noNewline"},
+      {"kind":"notice","text":"notice"}
+    ],
+    "selections": [
+      {"start":0,"error":"nonCode"},
+      {"start":1,"error":"nonCode"},
+      {"start":2,"error":"nonCode"},
+      {"start":3,"error":"nonCode"},
+      {"start":4,"error":"nonCode"},
+      {"start":5,"error":"nonCode"}
+    ],
+    "prompt": ""
+  },
+  {
+    "name": "group by file then line",
+    "rows": [
+      {"kind":"file","text":"z"},
+      {"kind":"hunk","text":"@@ -1 +0,0 @@"},
+      {"kind":"removed","text":"gone"},
+      {"kind":"file","text":"a"},
+      {"kind":"hunk","text":"@@ -0,0 +2,2 @@"},
+      {"kind":"added","text":"two"},
+      {"kind":"added","text":"three"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Last"},
+      {"start":6,"end":6,"text":"Next"},
+      {"start":5,"end":5,"text":"First"}
+    ],
+    "prompt": "Please address these 3 diff review comments:\n\nFile: a\n1. a:2 (new)\n```diff\n@@ -0,0 +2,2 @@\n+two\n+three\n```\nComment: First\n\n2. a:3 (new)\n```diff\n@@ -0,0 +2,2 @@\n+two\n+three\n```\nComment: Next\n\nFile: z\n3. z:1 (removed line 1)\n```diff\n@@ -1 +0,0 @@\n-gone\n```\nComment: Last",
+    "failSend": true
+  },
+  {
+    "name": "safe code and comment fences",
+    "rows": [
+      {"kind":"file","text":"a/doc"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"```js"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Use ````\nplease"}
+    ],
+    "prompt": "Diff review: doc:1 (new)\n````diff\n@@ -0,0 +1 @@\n+```js\n````\nComment:\n`````text\nUse ````\nplease\n`````"
+  },
+  {
+    "name": "terminal hygiene",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@ \u001b[1mfn\u001b[0m"},
+      {"kind":"added","text":"\tgo\u0000\u001b]0;title\u0007!"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"\u001b[32mFix\u001b[0m\u0003\tit\r\nnow"}
+    ],
+    "prompt": "Diff review: x:1 (new)\n```diff\n@@ -0,0 +1 @@ fn\n+\tgo!\n```\nComment:\n```text\nFix\tit\nnow\n```"
+  },
+  {
+    "name": "rename to target",
+    "rows": [
+      {"kind":"file","text":"old/a.ts -> new/b.ts"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Rename?"}
+    ],
+    "prompt": "Diff review: new/b.ts:1 (new)\n```diff\n@@ -0,0 +1 @@\n+first\n```\nComment: Rename?"
+  },
+  {
+    "name": "exact",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Note","status":"anchored","row":2}
+    ],
+    "prompt": "Diff review: x:1 (new)\n```diff\n@@ -0,0 +1 @@\n+first\n```\nComment: Note",
+    "refresh": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ]
+  },
+  {
+    "name": "unique move",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Note","status":"relocated","row":3,"line":12}
+    ],
+    "prompt": "Diff review: x:12 (new)\n```diff\n@@ -0,0 +11,2 @@\n+extra\n+first\n```\nComment: Note",
+    "refresh": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -0,0 +11,2 @@"},
+      {"kind":"added","text":"extra"},
+      {"kind":"added","text":"first"}
+    ]
+  },
+  {
+    "name": "changed",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Note","status":"outdated"}
+    ],
+    "prompt": "",
+    "refresh": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"second"}
+    ]
+  },
+  {
+    "name": "deleted",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Note","status":"outdated"}
+    ],
+    "prompt": "",
+    "refresh": []
+  },
+  {
+    "name": "other file",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Note","status":"outdated"}
+    ],
+    "prompt": "",
+    "refresh": [
+      {"kind":"file","text":"y"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ]
+  },
+  {
+    "name": "ambiguous move",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Note","status":"outdated"}
+    ],
+    "prompt": "",
+    "refresh": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -0,0 +11,2 @@"},
+      {"kind":"added","text":"first"},
+      {"kind":"added","text":"first"}
+    ]
+  },
+  {
+    "name": "different sign",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Note","status":"outdated"}
+    ],
+    "prompt": "",
+    "refresh": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -1 +0,0 @@"},
+      {"kind":"removed","text":"first"}
+    ]
+  },
+  {
+    "name": "failed send",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Note"}
+    ],
+    "prompt": "Diff review: x:1 (new)\n```diff\n@@ -0,0 +1 @@\n+first\n```\nComment: Note",
+    "failSend": true
+  },
+  {
+    "name": "bounded range",
+    "rows": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -0,0 +1,22 @@"},
+      {"kind":"added","text":"1"},
+      {"kind":"added","text":"2"},
+      {"kind":"added","text":"3"},
+      {"kind":"added","text":"4"},
+      {"kind":"added","text":"5"},
+      {"kind":"added","text":"6"},
+      {"kind":"added","text":"7"},
+      {"kind":"added","text":"8"},
+      {"kind":"added","text":"9"},
+      {"kind":"added","text":"10"},
+      {"kind":"added","text":"11"},
+      {"kind":"added","text":"12"},
+      {"kind":"added","text":"13"},
+      {"kind":"added","text":"14"},
+      {"kind":"added","text":"15"},
+      {"kind":"added","text":"16"},
+      {"kind":"added","text":"17"},
+      {"kind":"added","text":"18"},
+      {"kind":"added","text":"19"},
+      {"kind":"added","text":"20"},
+      {"kind":"added","text":"21"},
+      {"kind":"added","text":"22"}
+    ],
+    "selections": [
+      {"start":2,"end":23,"text":"Short"}
+    ],
+    "prompt": "Diff review: x:1-22 (new)\n```diff\n@@ -0,0 +1,22 @@\n+1\n+2\n+3\n+4\n+5\n+6\n+7\n+8\n+9\n+10\n+11\n+12\n+13\n+14\n+15\n+16\n+17\n+18\n+19\n+20\n```\n[Snippet truncated]\nComment: Short"
+  },
+  {
+    "name": "oversized UTF-8 batch",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"1{wide}"},
+      {"start":2,"end":2,"text":"2{wide}"},
+      {"start":2,"end":2,"text":"3{wide}"}
+    ],
+    "prompt": "Please address these 2 diff review comments:\n\nFile: x\n1. x:1 (new)\n```diff\n@@ -0,0 +1 @@\n+first\n```\nComment: 1{wide}\n\n2. x:1 (new)\n```diff\n@@ -0,0 +1 @@\n+first\n```\nComment: 2{wide}\n\n[Review truncated to fit. Remaining comments still pending.]",
+    "pending": 1
+  },
+  {
+    "name": "separate hunks",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"},
+      {"kind":"hunk","text":"@@ -1 +2 @@"},
+      {"kind":"context","text":"first"}
+    ],
+    "selections": [
+      {"start":2,"end":4,"error":"differentHunk"}
+    ],
+    "prompt": ""
+  },
+  {
+    "name": "separate files",
+    "rows": [
+      {"kind":"file","text":"z"},
+      {"kind":"hunk","text":"@@ -1 +0,0 @@"},
+      {"kind":"removed","text":"gone"},
+      {"kind":"file","text":"a"},
+      {"kind":"hunk","text":"@@ -0,0 +2,2 @@"},
+      {"kind":"added","text":"two"},
+      {"kind":"added","text":"three"}
+    ],
+    "selections": [
+      {"start":2,"end":5,"error":"differentHunk"}
+    ],
+    "prompt": ""
+  },
+  {
+    "name": "no newline inside range",
+    "rows": [
+      {"kind":"file","text":"a/x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"first"},
+      {"kind":"noNewline","text":"\\ No newline at end of file"},
+      {"kind":"added","text":"next"}
+    ],
+    "selections": [
+      {"start":2,"end":4,"error":"nonCode"}
+    ],
+    "prompt": ""
+  },
+  {
+    "name": "shifted mixed range after a repeated prefix",
+    "rows": [
+      {"kind":"file","text":"b/ui.ts"},
+      {"kind":"hunk","text":"@@ -10,3 +30,3 @@ render"},
+      {"kind":"context","text":"before"},
+      {"kind":"removed","text":"stale"},
+      {"kind":"added","text":"ready"},
+      {"kind":"context","text":"after"}
+    ],
+    "selections": [
+      {"start":3,"end":5,"text":"Check","row":4,"line":45,"endLine":46,"status":"relocated"}
+    ],
+    "refresh": [
+      {"kind":"file","text":"b/ui.ts"},
+      {"kind":"hunk","text":"@@ -8,4 +43,4 @@"},
+      {"kind":"context","text":"before"},
+      {"kind":"context","text":"before"},
+      {"kind":"removed","text":"stale"},
+      {"kind":"added","text":"ready"},
+      {"kind":"context","text":"after"}
+    ],
+    "prompt": "Diff review: ui.ts:45-46 (mixed, old 10-11)\n```diff\n@@ -8,4 +43,4 @@\n before\n before\n-stale\n+ready\n after\n```\nComment: Check"
+  },
+  {
+    "name": "tool edit without coordinates isolates selection",
+    "rows": [
+      {"kind":"file","text":"lib/x"},
+      {"kind":"hunk","text":"Turn 1 · Edit"},
+      {"kind":"added","text":"old"},
+      {"kind":"removed","text":"́changed"},
+      {"kind":"added","text":"new"}
+    ],
+    "selections": [
+      {"start":3,"end":3,"side":"old","text":"Keep it"}
+    ],
+    "prompt": "Diff review: lib/x (removed, edit #1, row 2)\n```diff\nTurn 1 · Edit\n-́changed\n```\nComment: Keep it"
+  },
+  {
+    "name": "reject control and escape bytes in paths",
+    "rows": [
+      {"kind":"file","text":"a/\u001b[31mx\u001b[0m\u0001"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"v"},
+      {"kind":"file","text":"out","fileName":"out","copyText":"--- /dev/null\n+++ \"b/..\\001/out\"\n@@ -0,0 +1 @@\n+v\n"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"v"},
+      {"kind":"file","text":"abs","fileName":"abs","copyText":"--- /dev/null\n+++ \"b/\\033[31m/abs\"\n@@ -0,0 +1 @@\n+v\n"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"v"},
+      {"kind":"file","text":"cr","fileName":"cr","copyText":"--- /dev/null\n+++ \"b/foo\\rbar\"\n@@ -0,0 +1 @@\n+v\n"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"v"}
+    ],
+    "selections": [
+      {"start":2,"error":"invalidPath"},
+      {"start":5,"error":"invalidPath"},
+      {"start":8,"error":"invalidPath"},
+      {"start":11,"error":"invalidPath"}
+    ],
+    "prompt": ""
+  },
+  {
+    "name": "combining mark path delimiters",
+    "rows": [
+      {"kind":"file","text":"../\u0301out"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"bad"},
+      {"kind":"file","text":"./\u0301ok"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"good"}
+    ],
+    "selections": [
+      {"start":2,"error":"invalidPath"},
+      {"start":5,"end":5,"text":"Check"}
+    ],
+    "prompt": "Diff review: \u0301ok:1 (new)\n```diff\n@@ -0,0 +1 @@\n+good\n```\nComment: Check"
+  },
+  {
+    "name": "disappearing duplicate stays outdated",
+    "rows": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -3 +3 @@"},
+      {"kind":"removed","text":"old"},
+      {"kind":"added","text":"v"},
+      {"kind":"hunk","text":"@@ -20 +20 @@"},
+      {"kind":"removed","text":"old"},
+      {"kind":"added","text":"v"}
+    ],
+    "selections": [
+      {"start":3,"end":3,"text":"First copy","status":"outdated"},
+      {"start":6,"end":6,"text":"Second copy","status":"anchored","row":3,"line":20}
+    ],
+    "refresh": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -20 +20 @@"},
+      {"kind":"removed","text":"old"},
+      {"kind":"added","text":"v"}
+    ],
+    "prompt": "Diff review: x:20 (new)\n```diff\n@@ -20 +20 @@\n-old\n+v\n```\nComment: Second copy",
+    "pending": 1
+  },
+  {
+    "name": "arrow filename preserved and not aliased on refresh",
+    "rows": [
+      {"kind":"file","text":"name -> x","fileName":"name -> x","copyText":"diff --git a/name -> x b/name -> x\n--- a/name -> x\n+++ b/name -> x\n@@ -0,0 +1 @@\n+v\n"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"v"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Check arrow","status":"outdated"}
+    ],
+    "refresh": [
+      {"kind":"file","text":"x","fileName":"x","copyText":"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+v\n"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"v"}
+    ],
+    "prompt": ""
+  },
+  {
+    "name": "rename to arrow target uses git headers",
+    "rows": [
+      {"kind":"file","text":"old file → name -> x","fileName":"old file → name -> x","copyText":"diff --git a/old file b/name -> x\nrename from old file\nrename to name -> x\n--- a/old file\n+++ b/name -> x\n@@ -0,0 +1 @@\n+v\n"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"v"}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Check rename"}
+    ],
+    "prompt": "Diff review: name -> x:1 (new)\n```diff\n@@ -0,0 +1 @@\n+v\n```\nComment: Check rename"
+  },
+  {
+    "name": "ambiguous headerless display label fails closed",
+    "rows": [
+      {"kind":"file","text":"old → name -> x"},
+      {"kind":"hunk","text":"@@ -0,0 +1 @@"},
+      {"kind":"added","text":"v"}
+    ],
+    "selections": [
+      {"start":2,"error":"invalidPath"}
+    ],
+    "prompt": ""
+  },
+  {
+    "name": "compact unnumbered tool comments retain locator",
+    "fallbackPath": "x",
+    "copyText": "# Turn 1 · Edit\n+content1\n\n# Turn 2 · Edit\n+content2\n",
+    "rows": [
+      {"kind":"hunk","text":"Turn 1 · Edit"},
+      {"kind":"added","text":"content1"},
+      {"kind":"hunk","text":"Turn 2 · Edit"},
+      {"kind":"added","text":"content2"}
+    ],
+    "selections": [
+      {"start":1,"end":1,"text":"{wide2640}"},
+      {"start":3,"end":3,"text":"{wide2640}"}
+    ],
+    "prompt": "Diff review: x (new, edit #1, row 1)\n```diff\nTurn 1 · Edit\n+content1\n```\nComment: {wide2640}\n\n[Review truncated to fit. Remaining comments still pending.]",
+    "pending": 1
+  },
+  {
+    "name": "long context plus added line labeled new",
+    "rows": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -1,20 +1,21 @@"},
+      {"kind":"context","text":"1"},
+      {"kind":"context","text":"2"},
+      {"kind":"context","text":"3"},
+      {"kind":"context","text":"4"},
+      {"kind":"context","text":"5"},
+      {"kind":"context","text":"6"},
+      {"kind":"context","text":"7"},
+      {"kind":"context","text":"8"},
+      {"kind":"context","text":"9"},
+      {"kind":"context","text":"10"},
+      {"kind":"context","text":"11"},
+      {"kind":"context","text":"12"},
+      {"kind":"context","text":"13"},
+      {"kind":"context","text":"14"},
+      {"kind":"context","text":"15"},
+      {"kind":"context","text":"16"},
+      {"kind":"context","text":"17"},
+      {"kind":"context","text":"18"},
+      {"kind":"context","text":"19"},
+      {"kind":"context","text":"20"},
+      {"kind":"added","text":"21"}
+    ],
+    "selections": [
+      {"start":2,"end":22,"text":"Added at bottom","line":1,"endLine":21,"side":"new"}
+    ],
+    "prompt": "Diff review: x:1-21 (new)\n```diff\n@@ -1,20 +1,21 @@\n 1\n 2\n 3\n 4\n 5\n 6\n 7\n 8\n 9\n 10\n 11\n 12\n 13\n 14\n 15\n 16\n 17\n 18\n 19\n 20\n```\n[Snippet truncated]\nComment: Added at bottom"
+  },
+  {
+    "name": "capped file disables text-only relocation",
+    "rows": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -0,0 +1,3 @@"},
+      {"kind":"added","text":"v"},
+      {"kind":"added","text":"z"},
+      {"kind":"notice","text":"1 more line not shown here. Copy copies them."}
+    ],
+    "selections": [
+      {"start":2,"end":2,"text":"Deleted copy","status":"outdated"}
+    ],
+    "refresh": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -0,0 +1,2 @@"},
+      {"kind":"added","text":"z"},
+      {"kind":"added","text":"v"}
+    ],
+    "prompt": ""
+  },
+  {
+    "name": "exact sections distinguish identical coordinates",
+    "rows": [
+      {"kind":"section","text":"Staged"},
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -1,5 +1,5 @@"},
+      {"kind":"added","text":"l"},
+      {"kind":"added","text":"m"},
+      {"kind":"added","text":"v"},
+      {"kind":"added","text":"n"},
+      {"kind":"added","text":"o"},
+      {"kind":"section","text":"Not staged"},
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -1,5 +1,5 @@"},
+      {"kind":"added","text":"n"},
+      {"kind":"added","text":"o"},
+      {"kind":"added","text":"v"},
+      {"kind":"added","text":"l"},
+      {"kind":"added","text":"m"}
+    ],
+    "selections": [
+      {"start":5,"end":5,"text":"Staged note","status":"outdated"},
+      {"start":13,"end":13,"text":"Unstaged note","status":"anchored","row":5,"line":3}
+    ],
+    "refresh": [
+      {"kind":"section","text":"Not staged"},
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -1,5 +1,5 @@"},
+      {"kind":"added","text":"n"},
+      {"kind":"added","text":"o"},
+      {"kind":"added","text":"v"},
+      {"kind":"added","text":"l"},
+      {"kind":"added","text":"m"}
+    ],
+    "prompt": "Diff review: x:3 (new)\n```diff\n@@ -1,5 +1,5 @@\n+n\n+o\n+v\n+l\n+m\n```\nComment: Unstaged note",
+    "pending": 1
+  },
+  {
+    "name": "identical unnumbered same-turn edits stay outdated",
+    "fallbackPath": "x",
+    "rows": [
+      {"kind":"hunk","text":"Turn 1 · Edit"},
+      {"kind":"added","text":"v"},
+      {"kind":"hunk","text":"Turn 1 · Edit"},
+      {"kind":"added","text":"v"}
+    ],
+    "selections": [
+      {"start":1,"end":1,"text":"First edit","status":"outdated"}
+    ],
+    "refresh": [
+      {"kind":"hunk","text":"Turn 1 · Edit"},
+      {"kind":"added","text":"v"}
+    ],
+    "prompt": ""
+  },
+  {
+    "name": "single oversized numbered comment omits snippet",
+    "rows": [
+      {"kind":"file","text":"x"},
+      {"kind":"hunk","text":"@@ -0,0 +1,15 @@"},
+      {"kind":"added","text":"{q450}1"},
+      {"kind":"added","text":"{q450}2"},
+      {"kind":"added","text":"{q450}3"},
+      {"kind":"added","text":"{q450}4"},
+      {"kind":"added","text":"{q450}5"},
+      {"kind":"added","text":"{q450}6"},
+      {"kind":"added","text":"{q450}7"},
+      {"kind":"added","text":"{q450}8"},
+      {"kind":"added","text":"{q450}9"},
+      {"kind":"added","text":"{q450}10"},
+      {"kind":"added","text":"{q450}11"},
+      {"kind":"added","text":"{q450}12"},
+      {"kind":"added","text":"{q450}13"},
+      {"kind":"added","text":"{q450}14"},
+      {"kind":"added","text":"{q450}15"}
+    ],
+    "selections": [
+      {"start":2,"end":16,"text":"{wide4000}","line":1,"endLine":15,"side":"new"}
+    ],
+    "prompt": "Diff review: x:1-15 (new)\nComment: {wide4000}\n\n[Review truncated to fit. Snippets omitted.]"
+  },
+  {
+    "name": "same-turn shared prefix compact edit keeps occurrence ref",
+    "fallbackPath": "x",
+    "rows": [
+      {"kind":"hunk","text":"Turn 1 · Edit"},
+      {"kind":"added","text":"{q450}first"},
+      {"kind":"added","text":"{q450}2"},
+      {"kind":"added","text":"{q450}3"},
+      {"kind":"added","text":"{q450}4"},
+      {"kind":"added","text":"{q450}5"},
+      {"kind":"added","text":"{q450}6"},
+      {"kind":"added","text":"{q450}7"},
+      {"kind":"added","text":"{q450}8"},
+      {"kind":"added","text":"{q450}9"},
+      {"kind":"added","text":"{q450}10"},
+      {"kind":"added","text":"{q450}11"},
+      {"kind":"added","text":"{q450}12"},
+      {"kind":"added","text":"{q450}13"},
+      {"kind":"hunk","text":"Turn 1 · Edit"},
+      {"kind":"added","text":"{q450}second"},
+      {"kind":"added","text":"{q450}2"},
+      {"kind":"added","text":"{q450}3"},
+      {"kind":"added","text":"{q450}4"},
+      {"kind":"added","text":"{q450}5"},
+      {"kind":"added","text":"{q450}6"},
+      {"kind":"added","text":"{q450}7"},
+      {"kind":"added","text":"{q450}8"},
+      {"kind":"added","text":"{q450}9"},
+      {"kind":"added","text":"{q450}10"},
+      {"kind":"added","text":"{q450}11"},
+      {"kind":"added","text":"{q450}12"},
+      {"kind":"added","text":"{q450}13"}
+    ],
+    "selections": [
+      {"start":15,"end":27,"text":"{wide4000}","side":"new"}
+    ],
+    "prompt": "Diff review: x (new, edit #2, rows 1-13)\n```diff\nTurn 1 · Edit\n+{q156}…\n+{q156}…\n+{q156}…\n```\n[Snippet truncated]\nComment: {wide4000}\n\n[Review truncated to fit. Compact locators kept for unnumbered edits.]"
+  }
+]

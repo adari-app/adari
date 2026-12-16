@@ -251,8 +251,8 @@ describe("Codex: /clear accepted from Chat's box, the snapshot naming the conver
     await run.done();
     expect(writes(run.log)).toEqual([["fresh"], ["text", "w1:p1", "/clear"], ["fresh"], ["agentKeys", "w1:p1", ["Enter"]]]);
     expect(run.log.findIndex((entry) => entry[0] === "read")).toBeLessThan(run.log.findIndex((entry) => entry[0] === "text"));
-    // The reads after the Return go on to the 10 s bound: no command row on the start screen, so no answer.
-    expect(run.reads() - 1).toBe(commandAnswerDeadlineMs / 2_500);
+    // Once the cleared start screen shows for /clear, polling stops immediately (no 40-RPC wait to the deadline).
+    expect(run.reads() - 1).toBe(1);
     expect(run.answers).toEqual([{ answer: { kind: "none" }, word: "notFound" }]);
     // Told once, at the first read after the Return (before: never told).
     expect(run.cleared()).toBe(1);
@@ -459,12 +459,25 @@ describe("a /clear to a Codex pane starts nothing unless the read after its Retu
     // The pane changed by the check after the read.
     let checks = 0;
     await readCodexCommandAnswer({ command: "/clear", beforeScreen: codexBefore, read: async () => codexCleared, check: () => (checks++ === 0 ? null : "pane changed"), wait: async () => undefined, now: steps(2_500), cleared });
-    // No read from before the line: nothing read at all.
-    await readCodexCommandAnswer({ command: "/clear", beforeScreen: null, read: async () => codexCleared, check: () => null, wait: async () => undefined, cleared });
     expect(told).toBe(0);
+    // No read from before the line: /clear does not need beforeScreen and still tells cleared once!
+    let readsNoBefore = 0;
+    await readCodexCommandAnswer({
+      command: "/clear",
+      beforeScreen: null,
+      read: async () => {
+        readsNoBefore += 1;
+        return codexCleared;
+      },
+      check: () => null,
+      wait: async () => undefined,
+      cleared,
+    });
+    expect(readsNoBefore).toBe(1);
+    expect(told).toBe(1);
   });
 
-  it("a failure telling it never escapes: the answer is read and handled as for any command", async () => {
+  it("a failure telling it never escapes: stops immediately on cleared screen with no extra reads", async () => {
     let reads = 0;
     let clock = 0;
     const answer = await readCodexCommandAnswer({
@@ -484,7 +497,7 @@ describe("a /clear to a Codex pane starts nothing unless the read after its Retu
       },
     });
     expect(answer).toEqual({ kind: "none" });
-    expect(reads).toBe(commandAnswerDeadlineMs / 2_500);
+    expect(reads).toBe(1);
   });
 
   it("a send while the read after the Return runs: the same requests and bytes as before; the read ends, telling nothing after it", async () => {

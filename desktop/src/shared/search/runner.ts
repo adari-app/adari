@@ -45,6 +45,9 @@ export interface SearchUpdate {
 /** The command and the first pass of reads are over (a pane's "N more" may still read on). */
 export const isFinal = (update: SearchUpdate): boolean => update.phase === "done" || update.phase === "timedOut" || update.phase === "failed";
 
+/** Minimum interval between intermediate per-hit progress publishes; phase changes and final states flush at once. */
+export const searchPublishIntervalMs = 75;
+
 class SearchTimedOut extends Error {}
 
 export class SearchRun {
@@ -74,12 +77,17 @@ export class SearchRun {
   /** Targets whose "N more" was asked for: read to the end. */
   private readonly expanded = new Set<number>();
   private pumping = false;
+  private lastPublishedAt: number | null = null;
+  private publishTimer: ReturnType<typeof setTimeout> | null = null;
+  private publishPending = false;
 
   constructor(
     private readonly query: SearchQuery,
     private readonly targets: readonly SearchTarget[],
     private readonly remote: SearchRemote,
     private readonly timeoutMs: number = searchBounds.timeoutMs,
+    private readonly publishIntervalMs: number = searchPublishIntervalMs,
+    private readonly now: () => number = Date.now,
   ) {
     this.results = new SearchResults(targets.map((target) => target.paneID));
   }
@@ -106,6 +114,9 @@ export class SearchRun {
   cancel(): void {
     if (this.cancelled) return;
     this.cancelled = true;
+    if (this.publishTimer !== null) clearTimeout(this.publishTimer);
+    this.publishTimer = null;
+    this.publishPending = false;
     this.abort.abort();
     this.listeners.clear();
   }
@@ -115,7 +126,11 @@ export class SearchRun {
   }
 
   private publish(): void {
+    if (this.publishTimer !== null) clearTimeout(this.publishTimer);
+    this.publishTimer = null;
+    this.publishPending = false;
     if (this.cancelled) return;
+    this.lastPublishedAt = this.now();
     const update: SearchUpdate = {
       phase: this.phase,
       results: this.results.clone(),
@@ -127,6 +142,29 @@ export class SearchRun {
     };
     this.last = update;
     for (const listener of Array.from(this.listeners)) listener(update);
+  }
+
+  /** Coalesces rapid per-hit intermediate updates to `publishIntervalMs` instead of cloning on every hit. */
+  private publishProgress(): void {
+    if (this.cancelled) return;
+    if (this.publishIntervalMs <= 0) {
+      this.publish();
+      return;
+    }
+    const elapsed = this.lastPublishedAt === null ? this.publishIntervalMs : this.now() - this.lastPublishedAt;
+    if (elapsed >= this.publishIntervalMs) {
+      this.publish();
+      return;
+    }
+    this.publishPending = true;
+    if (this.publishTimer !== null) return;
+    const wait = Math.max(1, this.publishIntervalMs - elapsed);
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = null;
+      if (this.cancelled || !this.publishPending) return;
+      this.publish();
+    }, wait);
+    (this.publishTimer as { unref?: () => void }).unref?.();
   }
 
   private async run(): Promise<void> {
@@ -214,7 +252,7 @@ export class SearchRun {
             this.inFlight.set(index, (this.inFlight.get(index) ?? 1) - 1);
             if (this.cancelled) return;
             this.settle(outcome, index);
-            this.publish();
+            this.publishProgress();
           });
           running.add(tracked);
         }
@@ -237,7 +275,7 @@ export class SearchRun {
         changed = true;
       }
     }
-    if (changed && this.phase === "done") this.publish();
+    if ((changed || this.publishPending) && this.phase === "done") this.publish();
   }
 
   private async readOne(index: number, hit: SearchHit, path: string): Promise<SearchHitOutcome> {

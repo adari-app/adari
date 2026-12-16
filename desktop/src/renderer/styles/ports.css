@@ -1,0 +1,6 @@
+/* The port-forward toast (ports/PortForwardToast.tsx): quiet, top right, under the header. */
+.pf-toast { position: fixed; z-index: 46; right: 16px; top: 58px; max-width: 460px; display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 14px; border-radius: 10px; background: var(--bg-raise-2); border: 1px solid var(--line-2); box-shadow: 0 12px 32px rgba(0,0,0,0.55); font-size: 13px; font-weight: 500; }
+.pf-toast .tx { line-height: 18px; overflow-wrap: anywhere; }
+.pf-toast.failed .tx { color: var(--ink-2); }
+.pf-toast .op { height: 28px; padding: 0 6px; font-weight: 600; color: var(--accent-text); flex: none; }
+.pf-toast .x { width: 28px; height: 28px; color: var(--ink-3); font-size: 16px; flex: none; }

@@ -12,6 +12,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { standardColdLoad } from "../src/shared/chat/feed";
 import { firstDraw, loadingGone, longRunSession, markDelay, openLongRun, readsBy, type OpenMeasure } from "./support/long-run";
 import { rereadBytes, type LinkRead } from "./support/cold-link";
 
@@ -25,12 +26,14 @@ afterEach(() => {
 
 const megabyte = 1_000_000;
 const frame = 512 * 1_024;
+const readBackCold = { cold: { ...standardColdLoad, omitWindow: frame } };
 const plain = longRunSession(8 * megabyte);
 
 /** The frames nobody waits on (the other panes' reads, and the chat on show's read back) that arrived in (from, to]. */
 function backgroundBetween(run: OpenMeasure, from: number, to: number): LinkRead[] {
   const path = run.reads[0]?.path;
-  return run.allReads.filter((read) => read.covered > 0 && read.doneAt > from && read.doneAt <= to && (read.path !== path || read.offset < run.fileBytes - frame));
+  const firstOffset = run.reads[0]?.offset ?? run.fileBytes - frame;
+  return run.allReads.filter((read) => read.covered > 0 && read.doneAt > from && read.doneAt <= to && (read.path !== path || read.offset < firstOffset));
 }
 
 describe("a long agent run opened while it is written", () => {
@@ -41,7 +44,7 @@ describe("a long agent run opened while it is written", () => {
     expect(run.execs).toBe(1);
     const before = readsBy(run, first.at);
     expect(before).toHaveLength(1);
-    expect(before[0]!.covered).toBeLessThanOrEqual(512 * 1_024);
+    expect(before[0]!.covered).toBeLessThanOrEqual(standardColdLoad.omitWindow!);
     expect(before[0]!.offset).toBe(run.fileBytes - before[0]!.covered);
     // Nothing live was sent before it.
     expect(run.updates.filter((update) => update.status === "live" && update.at < first.at)).toHaveLength(0);
@@ -49,7 +52,7 @@ describe("a long agent run opened while it is written", () => {
 
   it("reads back a screenful of the one-message shape in frames of 512 KB, every byte once, nowhere near the whole file", async () => {
     const session = longRunSession(40 * megabyte);
-    const run = await openLongRun({ link: "far", text: session.text, label: "plain 40 MB" });
+    const run = await openLongRun({ link: "far", text: session.text, label: "plain 40 MB", feedOptions: readBackCold });
     const gone = loadingGone(run)!;
     expect(gone).toBeDefined();
     expect(gone.items).toBeGreaterThanOrEqual(20);
@@ -63,7 +66,7 @@ describe("a long agent run opened while it is written", () => {
 
   it("shows a line written while the screenful still reads back before the loading line goes, near", async () => {
     const session = longRunSession(40 * megabyte);
-    const run = await openLongRun({ link: "near", text: session.text, label: "plain 40 MB" });
+    const run = await openLongRun({ link: "near", text: session.text, label: "plain 40 MB", feedOptions: readBackCold });
     const first = firstDraw(run)!;
     const goneAt = run.updates.findIndex((update) => update.at >= first.at && update.earlier !== "loading");
     const shownAt = run.updates.findIndex((update) => update.mark >= 0);
@@ -78,7 +81,7 @@ describe("a long agent run opened while it is written", () => {
 
   it("shows each line written while the screenful still reads back before the loading line goes, behind one frame of it at most, far", async () => {
     const session = longRunSession(40 * megabyte);
-    const run = await openLongRun({ link: "far", text: session.text, label: "plain 40 MB" });
+    const run = await openLongRun({ link: "far", text: session.text, label: "plain 40 MB", feedOptions: readBackCold });
     const first = firstDraw(run)!;
     const gone = loadingGone(run)!;
     const during = run.marksWritten.map((at, index) => ({ at, index })).filter((mark) => mark.at >= first.at && mark.at < gone.at);
@@ -96,27 +99,34 @@ describe("a long agent run opened while it is written", () => {
   it("keeps a pane's screen and the chat on show's first read behind one 512 KB frame of warming reads at most, far", async () => {
     const session = longRunSession(40 * megabyte);
     for (const warmFirstMs of [undefined, 1_500]) {
-      const run = await openLongRun({ link: "far", text: session.text, label: "busy", contention: true, ...(warmFirstMs === undefined ? {} : { warmFirstMs }) });
+      const run = await openLongRun({ link: "far", text: session.text, label: "busy", contention: true, marksAfter: 10, ...(warmFirstMs === undefined ? {} : { warmFirstMs }) });
       expect(run.paneReadSpans.length).toBeGreaterThanOrEqual(5);
       expect(run.warmingReads).toBeGreaterThan(0);
+      const tail = run.reads[0]!;
+      expect(tail.covered).toBeGreaterThan(frame);
+      expect(tail.covered).toBeLessThanOrEqual(standardColdLoad.omitWindow!);
       for (const span of run.paneReadSpans) {
         const ahead = backgroundBetween(run, span.sentAt, span.doneAt);
         expect(ahead.reduce((total, read) => total + read.covered, 0), `a pane read at ${span.sentAt - run.startedAt} ms`).toBeLessThanOrEqual(frame);
       }
-      const tail = run.reads[0]!;
       const ahead = backgroundBetween(run, tail.sentAt, tail.doneAt);
       expect(ahead.reduce((total, read) => total + read.covered, 0), "ahead of the first read").toBeLessThanOrEqual(frame);
+      // Every warming frame stays within the 512 KB budget.
+      const warmingFrames = run.allReads.filter((read) => read.covered > 0 && read.path !== tail.path);
+      expect(warmingFrames.length).toBeGreaterThan(0);
+      for (const read of warmingFrames) expect(read.covered).toBeLessThanOrEqual(frame);
     }
   });
 
   it("shows a line written after the open in the first update after it was written", async () => {
     const run = await openLongRun({ link: "near", text: plain.text, label: "plain", marksAfter: 3 });
     const gone = loadingGone(run)!;
+    const goneIndex = run.updates.indexOf(gone);
     const after = run.marksWritten.map((at, index) => ({ at, index })).filter((mark) => mark.at >= gone.at);
     expect(after.length).toBeGreaterThanOrEqual(3);
     for (const mark of after.slice(0, 3)) {
       expect(markDelay(run, mark.index)).not.toBeNull();
-      const next = run.updates.find((update) => update.at >= mark.at);
+      const next = run.updates.find((update, index) => index > goneIndex && update.at >= mark.at);
       expect(next?.mark, `mark ${mark.index}`).toBeGreaterThanOrEqual(mark.index);
     }
   });

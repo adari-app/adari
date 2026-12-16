@@ -5,13 +5,16 @@
 
 import { randomUUID } from "node:crypto";
 
+import { platformLabelForOs } from "../shared/backends/types";
 import type { HostKeyQuestion, HostNotRunning, HostView, SharedSidebarRead } from "../shared/ipc-contract";
 import type { HostIntegrations, IntegrationBinding } from "../shared/integrations";
 import type { HostStartScreens } from "../shared/prompt/start-screen";
 import { madePaneKeptMs } from "../shared/new-agent";
 import { PaneLife } from "../shared/pane-life";
 import type { HerdrHostBackend } from "./herdr/backend";
+import { wakeCoreConnections } from "./herdr/core-connection";
 import { dottedKind, relayOffReason, type EventSubscription } from "./herdr/events";
+import { wakeSshTerminals } from "./herdr/ssh";
 import { sidebarEventKinds, sidebarPaneEventKind } from "./herdr/pane-methods";
 import { AuthenticationFailedError, ConnectTimedOutError, HerdrNotRunningHereError, RequestTimedOutError } from "./herdr/errors";
 import { SpeedWatch, type ConnectOutcome, type SpeedRecord } from "../shared/speed-record";
@@ -38,7 +41,7 @@ interface OpenHostKeyQuestion {
 }
 
 interface HostEntry {
-  readonly descriptor: HostDescriptor;
+  descriptor: HostDescriptor;
   readonly backend: HerdrHostBackend;
   state: HostView["state"];
   error: string | null;
@@ -109,6 +112,12 @@ export const sendTrustMs = 10_000;
 export interface HostRegistryHooks {
   /** A snapshot landed (the launch cache keeps it; nothing is written here). */
   snapshot?(hostId: string, topology: SessionTopology): void;
+  /**
+   * Fires on every successful snapshot delivery even when the visible HostView
+   * fingerprint is unchanged and UI `onChange` was suppressed (`emitted === false`).
+   * Used for time-based background recovery (due transcript lookups, update watches).
+   */
+  delivered?(hostId: string, hosts: HostView[], emitted: boolean): void;
   /** Where each connection's timings go (speed-record.ts; main: logged and the last 20 kept); absent: none made. */
   speed?: { record(record: SpeedRecord): void };
   /** The connect timing's clock (a test's; absent: performance.now(), the transport's own clock). */
@@ -170,6 +179,24 @@ function questionOf({ id, key }: OpenHostKeyQuestion): HostKeyQuestion {
   };
 }
 
+/** Metadata describing what triggered a HostRegistry change callback. */
+export interface HostChangeMeta {
+  /** True when only sidebar metadata changed (update marks, integrations, start screens, shared sidebar), not host state or topology. */
+  readonly metadataOnly?: boolean;
+}
+
+/**
+ * Fast deterministic structural fingerprint for a HostView list, excluding
+ * volatile `fetchedAtMs` timestamps so identical backstop/poll snapshots do not
+ * trigger redundant change callbacks or IPC broadcasts.
+ */
+export function hostSnapshotFingerprint(hosts: readonly HostView[]): string {
+  return JSON.stringify(hosts, (key, value: unknown) => {
+    if (key === "fetchedAtMs") return undefined;
+    return typeof value === "bigint" ? `${value}n` : value;
+  });
+}
+
 export class HostRegistry {
   private readonly entries: HostEntry[] = [];
   private timer: NodeJS.Timeout | null = null;
@@ -179,9 +206,13 @@ export class HostRegistry {
   private connections = 0;
   /** Machines added so far (HostEntry.incarnation). */
   private incarnations = 0;
+  /** Structural fingerprint of the last emitted host list (excluding fetchedAtMs). */
+  private lastEmittedFingerprint: string | null = null;
+  /** Per-host in-flight wake/reconnect deduplication so rapid double wakes never open duplicate SSH clients. */
+  private readonly wakeInFlight = new Map<string, Promise<void>>();
 
   constructor(
-    private readonly onChange: (hosts: HostView[]) => void,
+    private readonly onChange: (hosts: HostView[], meta?: HostChangeMeta) => void,
     private readonly now: () => number = Date.now,
     /** Takes the saved secrets out of an error text before it is kept for the page. */
     private readonly redact: (text: string) => string = (text) => text,
@@ -266,6 +297,18 @@ export class HostRegistry {
     void this.refresh(descriptor.id);
   }
 
+  /**
+   * Updates only the host's display descriptor in place without closing or
+   * replacing its live backend, active PTYs, or connection state.
+   */
+  updateDescriptor(descriptor: HostDescriptor): boolean {
+    const entry = this.entries.find((candidate) => candidate.descriptor.id === descriptor.id);
+    if (entry === undefined) return false;
+    entry.descriptor = descriptor;
+    this.changed();
+    return true;
+  }
+
   remove(id: string): void {
     const index = this.entries.findIndex((entry) => entry.descriptor.id === id);
     if (index < 0) return;
@@ -281,37 +324,47 @@ export class HostRegistry {
   }
 
   list(): HostView[] {
-    return this.entries.map((entry) => ({
-      ...entry.descriptor,
-      state: entry.state,
-      error: entry.error,
-      // The cached topology until the first snapshot lands, marked as catching up.
-      topology: entry.topology ?? entry.cached,
-      ...(this.showsCache(entry) ? { catchingUp: true } : {}),
-      fetchedAtMs: entry.fetchedAtMs,
-      authRefused: entry.authRefused,
-      ...(entry.question === null ? {} : { hostKey: questionOf(entry.question) }),
-      ...(entry.hostKeyDeclined ? { hostKeyDeclined: true } : {}),
-      ...(entry.topology === null
-        ? {}
-        : {
-            run: {
-              connection: this.life.connection(entry.descriptor.id),
-              arrivals: Object.fromEntries(entry.topology.panes.map((pane) => [pane.paneID, this.life.arrival(entry.descriptor, pane.paneID)])),
-            },
-          }),
-      connection: entry.connection,
-      incarnation: entry.incarnation,
-      epoch: entry.epoch,
-      ...(entry.updateReady.length === 0 ? {} : { updateReady: entry.updateReady }),
-      ...(Object.keys(entry.updateSuggestions).length === 0 ? {} : { updateSuggestions: entry.updateSuggestions }),
-      ...(this.integrationsShown(entry) ? { integrations: entry.integrations! } : {}),
-      ...(this.unreadShown(entry) ? { integrationsUnread: entry.integrationsUnread! } : {}),
-      ...(this.startScreensShown(entry) ? { startScreens: entry.startScreens! } : {}),
-      ...this.sharedSidebarField(entry),
-      ...(entry.notRunning === null ? {} : { notRunning: entry.notRunning }),
-      ...madeField(this.madeOf(entry)),
-    }));
+    return this.entries.map((entry) => {
+      const doctor = entry.backend.doctorReport?.() ?? null;
+      const activeBackend = entry.backend.activeBackendKind?.();
+      const backendPreference = entry.backend.backendPreference?.();
+      const platform = entry.descriptor.platform ?? (doctor === null ? null : platformLabelForOs(doctor.os));
+      return {
+        ...entry.descriptor,
+        platform,
+        state: entry.state,
+        error: entry.error,
+        // The cached topology until the first snapshot lands, marked as catching up.
+        topology: entry.topology ?? entry.cached,
+        ...(this.showsCache(entry) ? { catchingUp: true } : {}),
+        fetchedAtMs: entry.fetchedAtMs,
+        authRefused: entry.authRefused,
+        ...(entry.question === null ? {} : { hostKey: questionOf(entry.question) }),
+        ...(entry.hostKeyDeclined ? { hostKeyDeclined: true } : {}),
+        ...(entry.topology === null
+          ? {}
+          : {
+              run: {
+                connection: this.life.connection(entry.descriptor.id),
+                arrivals: Object.fromEntries(entry.topology.panes.map((pane) => [pane.paneID, this.life.arrival(entry.descriptor, pane.paneID)])),
+              },
+            }),
+        connection: entry.connection,
+        incarnation: entry.incarnation,
+        epoch: entry.epoch,
+        ...(entry.updateReady.length === 0 ? {} : { updateReady: entry.updateReady }),
+        ...(Object.keys(entry.updateSuggestions).length === 0 ? {} : { updateSuggestions: entry.updateSuggestions }),
+        ...(this.integrationsShown(entry) ? { integrations: entry.integrations! } : {}),
+        ...(this.unreadShown(entry) ? { integrationsUnread: entry.integrationsUnread! } : {}),
+        ...(this.startScreensShown(entry) ? { startScreens: entry.startScreens! } : {}),
+        ...this.sharedSidebarField(entry),
+        ...(entry.notRunning === null ? {} : { notRunning: entry.notRunning }),
+        ...madeField(this.madeOf(entry)),
+        ...(activeBackend === undefined ? {} : { activeBackend }),
+        ...(backendPreference === undefined ? {} : { backendPreference }),
+        ...(doctor === null ? {} : { doctor }),
+      };
+    });
   }
 
   /** The machine's panes marked "Update ready" now; the window hears only a change. */
@@ -324,7 +377,7 @@ export class HostRegistry {
     if (same && sameSuggestions) return;
     entry.updateReady = next;
     entry.updateSuggestions = { ...suggestions };
-    this.changed();
+    this.changed(true);
   }
 
   /**
@@ -334,8 +387,9 @@ export class HostRegistry {
   setIntegrations(hostId: string, integrations: HostIntegrations | null): void {
     const entry = this.entries.find((candidate) => candidate.descriptor.id === hostId);
     if (entry === undefined || (entry.integrations === null && integrations === null)) return;
+    if (JSON.stringify(entry.integrations) === JSON.stringify(integrations)) return;
     entry.integrations = integrations;
-    this.changed();
+    this.changed(true);
   }
 
   /**
@@ -348,7 +402,7 @@ export class HostRegistry {
     const was = entry.integrationsUnread;
     if (was === unread || (was !== null && unread !== null && was.incarnation === unread.incarnation && was.connection === unread.connection && was.epoch === unread.epoch)) return;
     entry.integrationsUnread = unread;
-    this.changed();
+    this.changed(true);
   }
 
   /**
@@ -359,8 +413,9 @@ export class HostRegistry {
   setStartScreens(hostId: string, screens: HostStartScreens | null): void {
     const entry = this.entries.find((candidate) => candidate.descriptor.id === hostId);
     if (entry === undefined || (entry.startScreens === null && screens === null)) return;
+    if (JSON.stringify(entry.startScreens) === JSON.stringify(screens)) return;
     entry.startScreens = screens;
-    this.changed();
+    this.changed(true);
   }
 
   /**
@@ -370,8 +425,9 @@ export class HostRegistry {
   setSharedSidebar(hostId: string, read: BoundSharedSidebarRead | null): void {
     const entry = this.entries.find((candidate) => candidate.descriptor.id === hostId);
     if (entry === undefined || (entry.sharedSidebar === null && read === null)) return;
+    if (JSON.stringify(entry.sharedSidebar) === JSON.stringify(read)) return;
     entry.sharedSidebar = read;
-    this.changed();
+    this.changed(true);
   }
 
   private sharedSidebarField(entry: HostEntry): { sharedSidebar?: SharedSidebarRead } {
@@ -554,8 +610,8 @@ export class HostRegistry {
   /**
    * One snapshot of `entry`, asked now (a send's fresh() asks its own instead of waiting for
    * one in flight; only an answer newer than the last one applied counts, so replies in any order agree).
-   * `onceMore` (the sidebar's own asks, never a send's check): a connected machine whose snapshot passed its deadline
-   * while its session held is asked once more at once, and turns Offline only when that one fails too.
+   * `onceMore`: a connected machine whose snapshot passed its deadline while its session held is asked once more
+   * at once, and turns Offline only when that one fails too.
    */
   private ask(entry: HostEntry, onceMore = false): Promise<void> {
     const self: { asking: Promise<void> | null } = { asking: null };
@@ -587,7 +643,8 @@ export class HostRegistry {
         }
         if (number > entry.answered) {
           outcome = "connected";
-          entry.epoch = epoch;
+          // Re-sample after snapshot() completes so cold SSH connects or auto-fallback publish the real non-null epoch.
+          entry.epoch = epochOf(entry.backend) ?? epoch;
           if (entry.state !== "connected" || entry.connection === 0) {
             this.connections += 1;
             entry.connection = this.connections;
@@ -628,8 +685,11 @@ export class HostRegistry {
       if (this.entries.includes(entry)) this.life.observe(this.lifeHost(entry));
       if (this.entries.includes(entry)) {
         this.follow(entry);
-        this.changed();
-        if (outcome === "connected") watch?.mark("sidebar");
+        const emitted = this.changed();
+        if (outcome === "connected") {
+          watch?.mark("sidebar");
+          this.hooks.delivered?.(entry.descriptor.id, this.list(), emitted);
+        }
       } else outcome = "cancelled";
       if (watch !== null) this.connectEnded(entry, watch, outcome);
       // Events that came while this one was out get one more, now (the latest wins).
@@ -787,6 +847,8 @@ export class HostRegistry {
     if (entry === undefined) return Promise.resolve();
     entry.authRefused = false;
     entry.hostKeyDeclined = false;
+    // Allow adaptive auto-detection to re-check Herdr on explicit retry/reconnect.
+    entry.backend.resetBackendDetection?.();
     // Your Try again is timed whatever came before it.
     entry.lastConnect = null;
     return this.refresh(id);
@@ -847,9 +909,9 @@ export class HostRegistry {
     const entry = this.entries.find((candidate) => candidate.descriptor.id === id);
     if (entry === undefined) return false;
     if (entry.authRefused || entry.question !== null || entry.hostKeyDeclined) return false;
-    // Its own snapshot, at once (never one in flight first and then another).
+    // Its own snapshot, at once (never one in flight first and then another); one retry on a live session if a single request times out.
     const before = entry.asked;
-    await this.ask(entry);
+    await this.ask(entry, true);
     if (!this.entries.includes(entry)) return false;
     return entry.answered > before;
   }
@@ -891,9 +953,52 @@ export class HostRegistry {
     }, intervalMs);
   }
 
+  /**
+   * Reconnects and probes all enabled hosts in parallel (`Promise.allSettled`)
+   * after wake, screen unlock, or explicit reconnect-all. Rapid repeated calls
+   * reuse each host's in-flight wake task so duplicate SSH clients are never opened.
+   */
+  async reconnectAllOnWake(): Promise<PromiseSettledResult<void>[]> {
+    const tasks: Promise<void>[] = [];
+    const snapshot = Array.from(this.entries);
+    for (const entry of snapshot) {
+      if (entry.authRefused || entry.question !== null || entry.hostKeyDeclined) continue;
+      const hostId = entry.descriptor.id;
+      const existing = this.wakeInFlight.get(hostId);
+      if (existing !== undefined) {
+        tasks.push(existing);
+        continue;
+      }
+      const wakeOne = (async (): Promise<void> => {
+        const subTasks: Promise<unknown>[] = [];
+        const livenessResult = entry.backend.liveness?.("wake");
+        if (livenessResult !== undefined) subTasks.push(Promise.resolve(livenessResult));
+        const reader = entry.backend.transcripts?.() as { wake?: () => unknown } | null | undefined;
+        if (typeof reader?.wake === "function") subTasks.push(Promise.resolve(reader.wake()));
+        if (subTasks.length > 0) await Promise.allSettled(subTasks);
+        if (!this.entries.includes(entry)) return;
+        if (entry.state === "offline" && !entry.authRefused && entry.question === null && !entry.hostKeyDeclined) {
+          await this.refresh(hostId);
+        }
+      })().finally(() => {
+        if (this.wakeInFlight.get(hostId) === wakeOne) this.wakeInFlight.delete(hostId);
+      });
+      this.wakeInFlight.set(hostId, wakeOne);
+      tasks.push(wakeOne);
+    }
+    tasks.push(wakeSshTerminals(), wakeCoreConnections());
+    return Promise.allSettled(tasks);
+  }
+
   /** A window on screen or not, or focus or wake, to every machine's connection. */
   liveness(event: "visible" | "hidden" | "wake"): void {
-    for (const entry of this.entries) entry.backend.liveness?.(event);
+    if (event === "wake") {
+      void this.reconnectAllOnWake();
+      return;
+    }
+    for (const entry of this.entries) {
+      void entry.backend.liveness?.(event);
+    }
   }
 
   stop(): void {
@@ -903,13 +1008,20 @@ export class HostRegistry {
 
   close(): void {
     this.stop();
+    this.lastEmittedFingerprint = null;
+    this.wakeInFlight.clear();
     for (const entry of this.entries.splice(0)) {
       this.unfollow(entry);
       entry.backend.close();
     }
   }
 
-  private changed(): void {
-    this.onChange(this.list());
+  private changed(metadataOnly = false): boolean {
+    const hosts = this.list();
+    const fingerprint = hostSnapshotFingerprint(hosts);
+    if (fingerprint === this.lastEmittedFingerprint) return false;
+    this.lastEmittedFingerprint = fingerprint;
+    this.onChange(hosts, { metadataOnly });
+    return true;
   }
 }

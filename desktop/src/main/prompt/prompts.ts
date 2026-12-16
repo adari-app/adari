@@ -65,7 +65,8 @@ import { agentKind, agentSession } from "../../shared/send-binding";
 import { PaneReadGate } from "../../shared/chat/live-reader";
 import { episodeOf, type StopBinding } from "../../shared/agent-stop";
 import { agyInputClear, agyViewHintRow, agyViewOpenText, readAgyView } from "../../shared/agy-input";
-import { answerPrompt, readWithColumns } from "../../shared/prompt/answerer";
+import { answerPrompt } from "../../shared/prompt/answerer";
+import { planSend } from "../herdr/send";
 import {
   agyKind,
   matchPrompt,
@@ -357,10 +358,14 @@ export class PromptService {
     let text: string | null;
     let columns: number | null = null;
     try {
-      // A Claude frame cut off at its top is read again, taller, once; the pane's width around it.
-      const screen = await readWithColumns(() => readPromptScreen((lines) => calls.paneRead(watch.paneId, lines), watch.kind), paneColumns(calls, watch.paneId, watch.kind));
-      text = screen.text;
-      columns = screen.columns;
+      // A Claude frame cut off at its top is read again, taller, once.
+      // For Codex, call pane.read FIRST and only fetch pane.layout when a Codex prompt pattern actually matches.
+      const first = await readPromptScreen((lines) => calls.paneRead(watch.paneId, lines), watch.kind);
+      text = first;
+      const getColumns = paneColumns(calls, watch.paneId, watch.kind);
+      if (getColumns !== undefined && readingMatch(matchPrompt(first, watch.paneId, watch.kind)) !== null) {
+        columns = await getColumns().catch(() => null);
+      }
     } catch {
       text = null;
     }
@@ -664,8 +669,19 @@ export class PromptService {
       // Right before the text, nothing awaited after: the same destination, still ready.
       const after = destination();
       if (after !== null) return notSent(after === "wait" ? `${binding.name} is not waiting for text now` : after);
+      const plan = planSend(text, { isAgent: true, kind: binding.kind });
+      if (plan.kind === "refused") return notSent(plan.reason);
       try {
-        await backend.prompt(paneId, text);
+        if (plan.kind === "prompt") {
+          await backend.prompt(paneId, plan.text);
+        } else if (plan.kind === "input") {
+          await backend.sendInput(paneId, plan.text, plan.keys);
+        } else {
+          await backend.sendText(paneId, plan.text);
+          const beforeReturn = destination();
+          if (beforeReturn !== null) return notSent(beforeReturn === "wait" ? `${binding.name} is not waiting for text now` : beforeReturn);
+          await backend.agentKeys(paneId, plan.keys);
+        }
       } catch (error) {
         return error instanceof APIError ? notSent(`Herdr refused the message (${error.code})`) : notSent(`${binding.name} did not take it`);
       }

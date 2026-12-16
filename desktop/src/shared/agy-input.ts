@@ -11,14 +11,180 @@ export const agyPreSendReadMs = 10_000;
 
 /** A rule: a row of `─` only, as wide as the screen (at least this many cells). */
 const ruleRow = /^─{8,}$/u;
-/** The mode line at the last row's right end: two to four parts joined by " · ", plain words only. */
-const modeLine = /^[\w.()/+-]+(?: [\w.()/+-]+)*(?: · [\w.()/+-]+(?: [\w.()/+-]+)*){1,3}$/u;
-/** The last row's left part with an empty box ("? for shortcuts") or a draft in it (blank). */
-const modeRowLeft = new Set(["", "? for shortcuts"]);
+/** One plain-word segment of Antigravity CLI's mode line (allows `%` for context usage indicators). */
+const modeSegment = /^[\w.%()/+-]+(?: [\w.%()/+-]+)*$/u;
+/** Antigravity CLI's background-task count segment ("1 task", "2 tasks", "2 task(s)", "1 background task", "2 running"). */
+const agyTaskCountPart = /^[0-9]+ (?:(?:background )?task(?:\(s\)|s)?|running)$/u;
+
+/** Antigravity CLI's `/tasks` footer segment, including narrow-pane ellipsis truncation like `/tas…`. */
+function isAgyTasksHint(part: string): boolean {
+  if (part === "/tasks") return true;
+  if (part.startsWith("/") && part.endsWith("…")) {
+    const prefix = part.slice(0, -1);
+    return prefix.length >= 2 && "/tasks".startsWith(prefix);
+  }
+  return false;
+}
+
+/**
+ * Strips Antigravity CLI's optional trailing background-task footer suffix (`· N task(s)` and optional `· /tasks`)
+ * from `" · "`-split mode parts, leaving only the core mode/model/level parts.
+ */
+function stripAgyTaskFooterParts(parts: readonly string[]): readonly string[] {
+  if (parts.length >= 2 && isAgyTasksHint(parts[parts.length - 1]!) && agyTaskCountPart.test(parts[parts.length - 2]!)) {
+    return parts.slice(0, -2);
+  }
+  if (parts.length >= 1 && agyTaskCountPart.test(parts[parts.length - 1]!)) {
+    return parts.slice(0, -1);
+  }
+  return parts;
+}
+
+/**
+ * Validates Antigravity CLI's mode line at the last row's right end after stripping any optional trailing
+ * background-task suffix, returning the two to four core `" · "`-separated parts or null.
+ */
+function agyCoreModeParts(text: string): readonly string[] | null {
+  const parts = text.split(" · ");
+  const core = stripAgyTaskFooterParts(parts);
+  if (core.length < 2 || core.length > 4) return null;
+  if (core.length < parts.length) {
+    const tail = core[core.length - 1]!;
+    if (isAgyTasksHint(tail) || agyTaskCountPart.test(tail)) return null;
+  }
+  return core.every((part) => modeSegment.test(part)) ? core : null;
+}
+
+/** The mode line at the last row's right end: two to four core parts joined by " · ", plus optional task suffix. */
+function isAgyModeLine(text: string): boolean {
+  return agyCoreModeParts(text) !== null;
+}
+/** True when `left` is "? for shortcuts" or a narrow-pane ellipsis truncation of it (e.g. "? for…", "?…"). */
+function isAgyShortcutsLeft(left: string): boolean {
+  if (left === "? for shortcuts") return true;
+  if (!left.startsWith("?")) return false;
+  let prefix: string | null = null;
+  if (left.endsWith("…")) prefix = left.slice(0, -1);
+  else if (left.endsWith("...")) prefix = left.slice(0, -3);
+  if (prefix === null || prefix.length === 0) return false;
+  return "? for shortcuts".startsWith(prefix);
+}
+/** True when `left` is blank or the shortcuts hint (full or narrow-pane truncated). */
+function isAgyModeRowLeft(left: string): boolean {
+  return left === "" || isAgyShortcutsLeft(left);
+}
+/** Splits an idle/working mode row into `{ left, right }`, handling single-space gaps on narrow panes. */
+function splitAgyModeRow(modeRow: string): { readonly left: string; readonly right: string } | null {
+  const trimmed = trimWhitespace(modeRow);
+  const parts = trimmed.split(/ {2,}/u);
+  if (parts.length === 2) {
+    return { left: parts[0]!, right: parts[1]! };
+  }
+  if (parts.length === 1) {
+    const only = parts[0]!;
+    if (isAgyModeLine(only)) return { left: "", right: only };
+    // Narrow 55-col pane where only one space separates "? for shortcuts" / "? for…" from the mode line.
+    if (!modeRow.startsWith(" ") && only.startsWith("?")) {
+      const fullPrefix = "? for shortcuts ";
+      if (only.startsWith(fullPrefix)) {
+        const rest = only.slice(fullPrefix.length).trim();
+        if (isAgyModeLine(rest)) return { left: "? for shortcuts", right: rest };
+      }
+      const ellip = /^(\?[^\n]*?(?:…|\.\.\.)) (\S.*)$/u.exec(only);
+      if (ellip !== null && isAgyShortcutsLeft(ellip[1]!) && isAgyModeLine(ellip[2]!)) {
+        return { left: ellip[1]!, right: ellip[2]! };
+      }
+    }
+  }
+  return null;
+}
 /** The box's first row: `>`, then nothing or a space and the draft (or a greyed hint). */
 const boxFirst = /^>(?: .*)?$/u;
-/** A longer draft's next rows: indented by two spaces. */
-const boxMore = /^ {2}\S/u;
+/** A longer draft's continuation rows inside a framed input box: blank or indented by at least two spaces. */
+function isBoxMore(row: string): boolean {
+  return row === "" || row.startsWith("  ");
+}
+/** A status/header row in Antigravity CLI 1.5.25-1.5.28's optional framed background-task strip under the input box. */
+const taskStripStatusRow = /^ {0,2}[○●✓✔✗✘×◌◉◎◐◓◑◒…•▸▶■▪⏱⏳⌛⚡⚙✻✶✳✢·\u2800-\u28FF] +\S/u;
+const taskStripHeaderRow = /^ {0,2}(?:Background tasks?|Running tasks?|\d+ background tasks?)\b/iu;
+/** A wrapped continuation line inside a background-task strip (indented 2+ spaces, not a prompt or view chrome). */
+function isTaskStripContinuation(row: string): boolean {
+  if (!/^ {2,}\S/u.test(row)) return false;
+  const trimmed = trimWhitespace(row);
+  if (ruleRow.test(trimmed)) return false;
+  if (trimmed.startsWith(">") || trimmed.startsWith("└ ") || trimmed.startsWith("↑/↓")) return false;
+  if (/^\d+\. \S/u.test(trimmed)) return false;
+  return true;
+}
+function isTaskStripStatus(row: string): boolean {
+  return taskStripStatusRow.test(row) || taskStripHeaderRow.test(row);
+}
+const maxTaskStripRows = 16;
+
+interface AgyInputBoxBounds {
+  readonly upperRule: number;
+  readonly firstRow: number;
+  readonly lowerRule: number;
+  readonly left: string;
+}
+
+/**
+ * Locates Antigravity CLI's closed idle input box at the bottom of `rows`: either directly above the bottom rule or
+ * above one optional framed background-task strip (1+ status-symbol rows, with optional wrapped continuation lines,
+ * between equal-width rules).
+ */
+function agyInputBoxBounds(rows: readonly string[]): AgyInputBoxBounds | null {
+  const last = rows.length - 1;
+  // The mode row, a rule, at least one box row, a rule.
+  if (last < 3) return null;
+  const modeRow = rows[last]!;
+  if (trimWhitespace(modeRow).startsWith("esc to cancel")) return null;
+  const split = splitAgyModeRow(modeRow);
+  if (split === null || !isAgyModeLine(split.right) || !isAgyModeRowLeft(split.left)) return null;
+  const { left } = split;
+  // The mode line sits at the right end: nothing but blanks after it (trimmed above), and the row starts at the edge.
+  if (modeRow.startsWith(" ") && left !== "") return null;
+  const bottomRule = rows[last - 1]!;
+  if (!ruleRow.test(bottomRule)) return null;
+
+  const boxAbove = (lowerRule: number): AgyInputBoxBounds | null => {
+    const lower = rows[lowerRule]!;
+    let at = lowerRule - 1;
+    while (at >= 0 && isBoxMore(rows[at]!)) at -= 1;
+    if (at < 1 || !boxFirst.test(rows[at]!)) return null;
+    const upper = rows[at - 1]!;
+    if (!ruleRow.test(upper) || upper.length !== lower.length) return null;
+    return { upperRule: at - 1, firstRow: at, lowerRule, left };
+  };
+
+  const direct = boxAbove(last - 1);
+  if (direct !== null) return direct;
+
+  let taskAt = last - 2;
+  let stripCount = 0;
+  let sawStatus = false;
+  while (taskAt >= 0 && stripCount < maxTaskStripRows) {
+    const row = rows[taskAt]!;
+    if (isTaskStripStatus(row)) {
+      sawStatus = true;
+      stripCount += 1;
+      taskAt -= 1;
+      continue;
+    }
+    if (isTaskStripContinuation(row)) {
+      stripCount += 1;
+      taskAt -= 1;
+      continue;
+    }
+    break;
+  }
+  if (!sawStatus || taskAt === last - 2 || taskAt < 2) return null;
+  // The first row directly under the box's lower rule must be a real task status/header row, never arbitrary text.
+  if (!isTaskStripStatus(rows[taskAt + 1]!)) return null;
+  const boxLower = rows[taskAt]!;
+  if (!ruleRow.test(boxLower) || boxLower.length !== bottomRule.length) return null;
+  return boxAbove(taskAt);
+}
 
 /**
  * True only when the read's very bottom is agy's input box, seen whole (the README of the samples, the last section):
@@ -30,33 +196,12 @@ const boxMore = /^ {2}\S/u;
  *     ? for shortcuts            auto · Gemini 4 Hydrogen · low
  *
  * The last row with words (blank rows under it dropped) ends in the mode line, its left part "? for shortcuts" or blank,
- * and it never starts with "esc to cancel" (agy working, or one of its questions); right above it a rule; above that
- * the box (a `>` row, then rows indented by two spaces); above the box a second rule as wide as the first. Anything else
- * is not clear: a question (its last rows are its choices, its navigation row and "esc to cancel", with no box between
- * two rules), a question drawn only through its choices, a frame cut anywhere, a screen this does not know.
+ * and it never starts with "esc to cancel" (agy working, or one of its questions); right above it a rule (or one
+ * optional framed background-task strip above that rule); above that the box (a `>` row, then continuation rows); above
+ * the box a second rule as wide as the first. Anything else is not clear.
  */
 export function agyInputClear(text: string): boolean {
-  const rows = readRows(text).map((row) => withoutEscapes(row).replace(/ /gu, " ").replace(/\s+$/u, ""));
-  let last = rows.length - 1;
-  while (last >= 0 && rows[last] === "") last -= 1;
-  // The mode row, a rule, at least one box row, a rule.
-  if (last < 3) return false;
-  const modeRow = rows[last]!;
-  if (trimWhitespace(modeRow).startsWith("esc to cancel")) return false;
-  const parts = trimWhitespace(modeRow).split(/ {2,}/u);
-  const mode = parts.at(-1)!;
-  const left = parts.length === 1 ? "" : parts.slice(0, -1).join("  ");
-  if (parts.length > 2 || !modeLine.test(mode) || !modeRowLeft.has(left)) return false;
-  // The mode line sits at the right end: nothing but blanks after it (trimmed above), and the row starts at the edge.
-  if (modeRow.startsWith(" ") && left !== "") return false;
-  const lowerRule = rows[last - 1]!;
-  if (!ruleRow.test(lowerRule)) return false;
-  // The box, bottom up: rows indented by two spaces, then its `>` row.
-  let at = last - 2;
-  while (at >= 0 && boxMore.test(rows[at]!)) at -= 1;
-  if (at < 1 || !boxFirst.test(rows[at]!)) return false;
-  const upperRule = rows[at - 1]!;
-  return ruleRow.test(upperRule) && upperRule.length === lowerRule.length;
+  return agyInputBoxBounds(agyRows(text)) !== null;
 }
 
 // MARK: - the last row's mode, model and level (agy 1.5.14), for the chips and the picks
@@ -73,21 +218,20 @@ export interface AgyStatusRow {
 
 /** The screen's rows as agyInputClear reads them, the blank rows under the last row with words dropped. */
 function agyRows(text: string): string[] {
-  const rows = readRows(text).map((row) => withoutEscapes(row).replace(/ /gu, " ").replace(/\s+$/u, ""));
+  const rows = readRows(text).map((row) => withoutEscapes(row).replace(/\u00A0/gu, " ").replace(/\s+$/u, ""));
   let last = rows.length - 1;
   while (last >= 0 && rows[last] === "") last -= 1;
   return rows.slice(0, last + 1);
 }
 
-/** The last row's left part and right end ("? for shortcuts", "esc to cancel" or blank; the mode line), or null. */
+/** The last row's left part ("? for shortcuts", narrow truncated "? for…", "esc to cancel" or blank) and right end (the mode line), or null. */
 function agyLastRow(rows: readonly string[]): { readonly left: string; readonly right: string } | null {
   if (rows.length < 2 || !ruleRow.test(rows[rows.length - 2]!)) return null;
   const row = rows[rows.length - 1]!;
-  const parts = trimWhitespace(row).split(/ {2,}/u);
-  if (parts.length > 2) return null;
-  const right = parts.at(-1)!;
-  const left = parts.length === 1 ? "" : parts[0]!;
-  if (!modeLine.test(right) || !(modeRowLeft.has(left) || left === "esc to cancel")) return null;
+  const split = splitAgyModeRow(row);
+  if (split === null) return null;
+  const { left, right } = split;
+  if (!isAgyModeLine(right) || !(isAgyModeRowLeft(left) || left === "esc to cancel")) return null;
   // The mode line sits at the right end: a row with words at its left starts at the edge.
   if (left !== "" && row.startsWith(" ")) return null;
   return { left, right };
@@ -102,7 +246,8 @@ function agyLastRow(rows: readonly string[]): { readonly left: string; readonly 
 export function readAgyStatusRow(text: string): AgyStatusRow | null {
   const last = agyLastRow(agyRows(text));
   if (last === null) return null;
-  const parts = last.right.split(" · ");
+  const parts = agyCoreModeParts(last.right);
+  if (parts === null) return null;
   const first = agyModeWords[parts[0]!];
   const mode = first ?? "default";
   const rest = first === undefined ? parts : parts.slice(1);
@@ -121,10 +266,9 @@ const emptyBox = /^>(?: .*\(shift\+tab to cycle\))?$/u;
  * "? for shortcuts" (blank while a draft is in the box). What a typed `/model` or a Shift+Tab needs before it goes.
  */
 export function agyBoxEmpty(text: string): boolean {
-  if (!agyInputClear(text)) return false;
   const rows = agyRows(text);
-  const last = agyLastRow(rows);
-  return last !== null && last.left === "? for shortcuts" && rows.length >= 4 && emptyBox.test(rows[rows.length - 3]!) && ruleRow.test(rows[rows.length - 4]!);
+  const bounds = agyInputBoxBounds(rows);
+  return bounds !== null && isAgyShortcutsLeft(bounds.left) && bounds.lowerRule - bounds.firstRow === 1 && emptyBox.test(rows[bounds.firstRow]!);
 }
 
 /** A row of the banner's logo: block-drawing cells (spaces between them), from the row's start after spaces. */
@@ -156,10 +300,13 @@ const bannerMore = new RegExp(`^ *${bannerLogo}(?: {2,}\\S.*)?$`, "u");
  * banner and the box (a message, a reply, a notice, a working row), the banner cut, a frame cut anywhere.
  */
 export function agyClearedScreen(text: string): boolean {
-  if (!agyBoxEmpty(text)) return false;
   const rows = agyRows(text);
-  // The box's upper rule (agyBoxEmpty: the fourth row from the bottom); everything above it is the banner and blanks.
-  const above = rows.slice(0, rows.length - 4);
+  const bounds = agyInputBoxBounds(rows);
+  if (bounds === null || !isAgyShortcutsLeft(bounds.left) || bounds.lowerRule - bounds.firstRow !== 1 || !emptyBox.test(rows[bounds.firstRow]!)) {
+    return false;
+  }
+  // Everything above the box's upper rule is the banner and blanks.
+  const above = rows.slice(0, bounds.upperRule);
   let at = 0;
   while (at < above.length && above[at] === "") at += 1;
   if (at >= above.length || !bannerTitle.test(above[at]!)) return false;
@@ -168,18 +315,64 @@ export function agyClearedScreen(text: string): boolean {
   return above.slice(at).every((row) => row === "");
 }
 
+/** Shown when a cancelled Antigravity CLI message came back to Adari's composer but agy's box was not proved empty. */
+export const agyBoxStillHasText = "Message is back in your box. Antigravity CLI's input still has text; open Terminal to clear it.";
+
+/** Collapses whitespace runs to a single space while preserving real word boundaries. */
+function agyNormWords(text: string): string {
+  return text.replace(/[\s\u00a0]+/gu, " ").trim();
+}
+
+/**
+ * True when Antigravity CLI's box text `box` holds our message `mine`, preserving word boundaries
+ * (soft wraps normalize to a single space, but `"runtests"` never matches `"run tests"`).
+ */
+export function isAgyOwn(box: string, mine: string): boolean {
+  const b = agyNormWords(box);
+  const m = agyNormWords(mine);
+  return b !== "" && b === m;
+}
+
+/** True when `box` is a non-empty word-boundary-preserving prefix of `pulled` after a partial box clear. */
+export function isAgyPulledStart(box: string, pulled: string): boolean {
+  const b = agyNormWords(box);
+  const p = agyNormWords(pulled);
+  return b !== "" && p.startsWith(b);
+}
+
+/** Screen facts for Antigravity CLI's bottom input box, mirroring ClaudeScreenFacts for post-Esc restore. */
+export interface AgyScreenFacts {
+  /** The draft text inside the closed idle input box ("" when empty), or null when working or no box is visible. */
+  readonly draft: string | null;
+  /** True when the bottom status row shows "esc to cancel" (agy is working). */
+  readonly working: boolean;
+  /** Number of rows inside the closed input box (0 when draft is null). */
+  readonly rows: number;
+}
+
+/** Reads Antigravity CLI's bottom screen state for post-Escape restore. */
+export function readAgyScreenFacts(text: string): AgyScreenFacts {
+  const rows = agyRows(text);
+  const bounds = agyInputBoxBounds(rows);
+  if (bounds !== null) {
+    const draft = agyBoxDraft(text) ?? "";
+    return { draft, working: false, rows: bounds.lowerRule - bounds.firstRow };
+  }
+  const last = agyLastRow(rows);
+  if (last !== null && last.left === "esc to cancel") {
+    return { draft: null, working: true, rows: 0 };
+  }
+  return { draft: null, working: false, rows: 0 };
+}
+
 /** The box's text when its input box is seen whole: its rows joined ("" when empty), or null. */
 export function agyBoxDraft(text: string): string | null {
-  if (!agyInputClear(text)) return null;
-  if (agyBoxEmpty(text)) return "";
   const rows = agyRows(text);
-  let at = rows.length - 3;
-  const more: string[] = [];
-  while (at >= 0 && boxMore.test(rows[at]!)) {
-    more.unshift(rows[at]!.slice(2));
-    at -= 1;
-  }
-  const head = rows[at]!.replace(/^> ?/u, "");
+  const bounds = agyInputBoxBounds(rows);
+  if (bounds === null) return null;
+  if (isAgyShortcutsLeft(bounds.left) && bounds.lowerRule - bounds.firstRow === 1 && emptyBox.test(rows[bounds.firstRow]!)) return "";
+  const head = rows[bounds.firstRow]!.replace(/^> ?/u, "");
+  const more = rows.slice(bounds.firstRow + 1, bounds.lowerRule).map((row) => (row === "" ? "" : row.slice(2)));
   return [head, ...more].join("\n");
 }
 
@@ -215,7 +408,7 @@ function agyOpenListRead(
   if (lastParts.length > 2) return null;
   const right = lastParts.at(-1)!;
   const left = lastParts.length === 1 ? "" : lastParts[0]!;
-  if (!modeLine.test(right)) return null;
+  if (!isAgyModeLine(right)) return null;
   if (!(left === "esc to cancel" || (allowBlankLeft && left === ""))) return null;
   if (left !== "" && lastRow.startsWith(" ")) return null;
   if (left === "" && right.startsWith("esc to cancel")) return null;
@@ -230,8 +423,8 @@ function agyOpenListRead(
   if (menuRows.length === 0) return null;
   let at = lower - 1;
   const more: string[] = [];
-  while (at >= 0 && boxMore.test(rows[at]!)) {
-    more.unshift(rows[at]!.slice(2));
+  while (at >= 0 && isBoxMore(rows[at]!)) {
+    more.unshift(rows[at] === "" ? "" : rows[at]!.slice(2));
     at -= 1;
   }
   if (at < 1 || !boxFirst.test(rows[at]!)) return null;
@@ -332,14 +525,12 @@ const viewCloseHint = /(?:^|[\s·])esc Close$/u;
 
 /** Classifies the last row of an open view: "idle" (`? for shortcuts` or blank on the left), "running" (`esc to cancel` at column 0), or null. */
 function viewModeKind(lastRow: string): "idle" | "running" | null {
-  const trimmed = trimWhitespace(lastRow);
-  const parts = trimmed.split(/ {2,}/u);
-  if (parts.length > 2) return null;
-  const right = parts.at(-1)!;
-  const left = parts.length === 1 ? "" : parts[0]!;
-  if (!modeLine.test(right)) return null;
+  const split = splitAgyModeRow(lastRow);
+  if (split === null) return null;
+  const { left, right } = split;
+  if (!isAgyModeLine(right)) return null;
   if (left === "esc to cancel") return lastRow.startsWith(" ") ? null : "running";
-  if (!modeRowLeft.has(left)) return null;
+  if (!isAgyModeRowLeft(left)) return null;
   return !(left !== "" && lastRow.startsWith(" ")) ? "idle" : null;
 }
 
@@ -370,7 +561,7 @@ export function readAgyView(screen: string): AgyOpenView | null {
     const cornerRow = rows[lower + 1]!;
     if (!cornerRow.startsWith("└ ")) continue;
     let at = lower - 1;
-    while (at >= 0 && boxMore.test(rows[at]!)) at -= 1;
+    while (at >= 0 && isBoxMore(rows[at]!)) at -= 1;
     if (at < 1 || !boxFirst.test(rows[at]!)) continue;
     const upperRule = rows[at - 1]!;
     if (!ruleRow.test(upperRule) || upperRule.length !== lowerRule.length) continue;
@@ -383,12 +574,11 @@ export function readAgyView(screen: string): AgyOpenView | null {
 
 /** Rows above Antigravity CLI's input box, or null when no closed idle box sits at the bottom. */
 function rowsAboveInputBox(screen: string): string[] | null {
-  if (readAgyView(screen) !== null || !agyInputClear(screen)) return null;
+  if (readAgyView(screen) !== null) return null;
   const rows = agyRows(screen);
-  let at = rows.length - 3;
-  while (at >= 0 && boxMore.test(rows[at]!)) at -= 1;
-  const upperRule = at - 1;
-  return upperRule > 0 ? rows.slice(0, upperRule) : [];
+  const bounds = agyInputBoxBounds(rows);
+  if (bounds === null) return null;
+  return bounds.upperRule > 0 ? rows.slice(0, bounds.upperRule) : [];
 }
 
 /** Extracts `> <command>` + `⎿` blocks from `aboveRows`. */

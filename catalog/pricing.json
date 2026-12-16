@@ -1,0 +1,438 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-13T17:00:00Z",
+  "models": {
+    "claude-opus-5-5": {
+      "inputPerMTokUSD": 4,
+      "outputPerMTokUSD": 20,
+      "cacheReadPerMTokUSD": 0.2,
+      "cacheCreationPerMTokUSD": 5,
+      "cacheCreation1hPerMTokUSD": 8,
+      "fastMultiplier": 2
+    },
+    "claude-opus-5": {
+      "inputPerMTokUSD": 5,
+      "outputPerMTokUSD": 25,
+      "cacheReadPerMTokUSD": 0.5,
+      "cacheCreationPerMTokUSD": 6.25,
+      "cacheCreation1hPerMTokUSD": 10,
+      "fastMultiplier": 2
+    },
+    "claude-fable-5-2": {
+      "inputPerMTokUSD": 8,
+      "outputPerMTokUSD": 40,
+      "cacheReadPerMTokUSD": 0.2,
+      "cacheCreationPerMTokUSD": 10,
+      "cacheCreation1hPerMTokUSD": 16,
+      "fastMultiplier": 2
+    },
+    "claude-fable-5-1": {
+      "inputPerMTokUSD": 10,
+      "outputPerMTokUSD": 50,
+      "cacheReadPerMTokUSD": 0.25,
+      "cacheCreationPerMTokUSD": 12.5,
+      "cacheCreation1hPerMTokUSD": 20,
+      "fastMultiplier": 2
+    },
+    "claude-fable-5": {
+      "inputPerMTokUSD": 10,
+      "outputPerMTokUSD": 50,
+      "cacheReadPerMTokUSD": 1,
+      "cacheCreationPerMTokUSD": 12.5,
+      "cacheCreation1hPerMTokUSD": 20
+    },
+    "claude-sonnet-5-5": {
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 0.1,
+      "cacheCreationPerMTokUSD": 2.5,
+      "cacheCreation1hPerMTokUSD": 4
+    },
+    "claude-sonnet-5": {
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 0.2,
+      "cacheCreationPerMTokUSD": 2.5,
+      "cacheCreation1hPerMTokUSD": 4
+    },
+    "claude-haiku-5-5": {
+      "inputPerMTokUSD": 0.1,
+      "outputPerMTokUSD": 0.5,
+      "cacheReadPerMTokUSD": 0.01,
+      "cacheCreationPerMTokUSD": 0.125,
+      "cacheCreation1hPerMTokUSD": 0.2,
+      "longContextThresholdTokens": 100000,
+      "inputAboveThresholdPerMTokUSD": 0.5,
+      "outputAboveThresholdPerMTokUSD": 2.5,
+      "cacheReadAboveThresholdPerMTokUSD": 0.05,
+      "cacheCreationAboveThresholdPerMTokUSD": 0.625,
+      "cacheCreation1hAboveThresholdPerMTokUSD": 1
+    },
+    "claude-opus-4-8": {
+      "inputPerMTokUSD": 5,
+      "outputPerMTokUSD": 25,
+      "cacheReadPerMTokUSD": 0.5,
+      "cacheCreationPerMTokUSD": 6.25,
+      "cacheCreation1hPerMTokUSD": 10,
+      "fastMultiplier": 2
+    },
+    "claude-opus-4-7": {
+      "inputPerMTokUSD": 5,
+      "outputPerMTokUSD": 25,
+      "cacheReadPerMTokUSD": 0.5,
+      "cacheCreationPerMTokUSD": 6.25,
+      "cacheCreation1hPerMTokUSD": 10
+    },
+    "claude-opus-4-6": {
+      "inputPerMTokUSD": 5,
+      "outputPerMTokUSD": 25,
+      "cacheReadPerMTokUSD": 0.5,
+      "cacheCreationPerMTokUSD": 6.25,
+      "cacheCreation1hPerMTokUSD": 10
+    },
+    "claude-opus-4-5": {
+      "inputPerMTokUSD": 5,
+      "outputPerMTokUSD": 25,
+      "cacheReadPerMTokUSD": 0.5,
+      "cacheCreationPerMTokUSD": 6.25,
+      "cacheCreation1hPerMTokUSD": 10
+    },
+    "claude-sonnet-4-6": {
+      "inputPerMTokUSD": 3,
+      "outputPerMTokUSD": 15,
+      "cacheReadPerMTokUSD": 0.3,
+      "cacheCreationPerMTokUSD": 3.75,
+      "cacheCreation1hPerMTokUSD": 6
+    },
+    "claude-sonnet-4-5": {
+      "inputPerMTokUSD": 3,
+      "outputPerMTokUSD": 15,
+      "cacheReadPerMTokUSD": 0.3,
+      "cacheCreationPerMTokUSD": 3.75,
+      "cacheCreation1hPerMTokUSD": 6
+    },
+    "claude-haiku-4-5": {
+      "inputPerMTokUSD": 1,
+      "outputPerMTokUSD": 5,
+      "cacheReadPerMTokUSD": 0.1,
+      "cacheCreationPerMTokUSD": 1.25,
+      "cacheCreation1hPerMTokUSD": 2
+    },
+    "gpt-6.3-astra": {
+      "inputPerMTokUSD": 8,
+      "outputPerMTokUSD": 40,
+      "cacheReadPerMTokUSD": 0.4,
+      "cacheCreationPerMTokUSD": 10,
+      "fastMultiplier": 2,
+      "cacheReadTokensAreInputSubset": true,
+      "longContextThresholdTokens": 272000,
+      "inputAboveThresholdPerMTokUSD": 16,
+      "outputAboveThresholdPerMTokUSD": 60,
+      "cacheReadAboveThresholdPerMTokUSD": 0.8,
+      "cacheCreationAboveThresholdPerMTokUSD": 20
+    },
+    "gpt-6.2-astra": {
+      "inputPerMTokUSD": 8,
+      "outputPerMTokUSD": 40,
+      "cacheReadPerMTokUSD": 0.4,
+      "cacheCreationPerMTokUSD": 10,
+      "fastMultiplier": 2,
+      "cacheReadTokensAreInputSubset": true,
+      "longContextThresholdTokens": 272000,
+      "inputAboveThresholdPerMTokUSD": 16,
+      "outputAboveThresholdPerMTokUSD": 60,
+      "cacheReadAboveThresholdPerMTokUSD": 0.8,
+      "cacheCreationAboveThresholdPerMTokUSD": 20
+    },
+    "gpt-6.1-sol": {
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 0.1,
+      "cacheCreationPerMTokUSD": 2.5,
+      "fastMultiplier": 2,
+      "cacheReadTokensAreInputSubset": true,
+      "longContextThresholdTokens": 272000,
+      "inputAboveThresholdPerMTokUSD": 4,
+      "outputAboveThresholdPerMTokUSD": 15,
+      "cacheReadAboveThresholdPerMTokUSD": 0.2,
+      "cacheCreationAboveThresholdPerMTokUSD": 5
+    },
+    "gpt-6-astra": {
+      "inputPerMTokUSD": 10,
+      "outputPerMTokUSD": 50,
+      "cacheReadPerMTokUSD": 1,
+      "cacheCreationPerMTokUSD": 12.5,
+      "fastMultiplier": 2,
+      "cacheReadTokensAreInputSubset": true,
+      "longContextThresholdTokens": 272000,
+      "inputAboveThresholdPerMTokUSD": 20,
+      "outputAboveThresholdPerMTokUSD": 75,
+      "cacheReadAboveThresholdPerMTokUSD": 2,
+      "cacheCreationAboveThresholdPerMTokUSD": 25
+    },
+    "gpt-6-sol": {
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 0.2,
+      "cacheCreationPerMTokUSD": 2.5,
+      "fastMultiplier": 2,
+      "cacheReadTokensAreInputSubset": true,
+      "longContextThresholdTokens": 272000,
+      "inputAboveThresholdPerMTokUSD": 4,
+      "outputAboveThresholdPerMTokUSD": 15,
+      "cacheReadAboveThresholdPerMTokUSD": 0.4,
+      "cacheCreationAboveThresholdPerMTokUSD": 5
+    },
+    "gpt-6-luna": {
+      "inputPerMTokUSD": 0.1,
+      "outputPerMTokUSD": 0.5,
+      "cacheReadPerMTokUSD": 0.01,
+      "cacheCreationPerMTokUSD": 0.125,
+      "fastMultiplier": 2,
+      "cacheReadTokensAreInputSubset": true,
+      "longContextThresholdTokens": 272000,
+      "inputAboveThresholdPerMTokUSD": 0.2,
+      "outputAboveThresholdPerMTokUSD": 0.75,
+      "cacheReadAboveThresholdPerMTokUSD": 0.02,
+      "cacheCreationAboveThresholdPerMTokUSD": 0.25
+    },
+    "gpt-5.6-sol": {
+      "inputPerMTokUSD": 4,
+      "outputPerMTokUSD": 20,
+      "cacheReadPerMTokUSD": 0.4,
+      "cacheCreationPerMTokUSD": 5,
+      "fastMultiplier": 2,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.6-terra": {
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 12,
+      "cacheReadPerMTokUSD": 0.2,
+      "cacheCreationPerMTokUSD": 2.5,
+      "fastMultiplier": 2,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.6-luna": {
+      "inputPerMTokUSD": 0.2,
+      "outputPerMTokUSD": 1.2,
+      "cacheReadPerMTokUSD": 0.02,
+      "cacheCreationPerMTokUSD": 0.25,
+      "fastMultiplier": 2,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.5": {
+      "inputPerMTokUSD": 5,
+      "outputPerMTokUSD": 30,
+      "cacheReadPerMTokUSD": 0.5,
+      "cacheCreationPerMTokUSD": 5,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.4": {
+      "inputPerMTokUSD": 2.5,
+      "outputPerMTokUSD": 15,
+      "cacheReadPerMTokUSD": 0.25,
+      "cacheCreationPerMTokUSD": 2.5,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.4-codex": {
+      "inputPerMTokUSD": 2.5,
+      "outputPerMTokUSD": 15,
+      "cacheReadPerMTokUSD": 0.25,
+      "cacheCreationPerMTokUSD": 2.5,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.4-mini": {
+      "inputPerMTokUSD": 0.75,
+      "outputPerMTokUSD": 4.5,
+      "cacheReadPerMTokUSD": 0.075,
+      "cacheCreationPerMTokUSD": 0.75,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.3-codex": {
+      "inputPerMTokUSD": 1.75,
+      "outputPerMTokUSD": 14,
+      "cacheReadPerMTokUSD": 0.175,
+      "cacheCreationPerMTokUSD": 1.75,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.2-codex": {
+      "inputPerMTokUSD": 1.75,
+      "outputPerMTokUSD": 14,
+      "cacheReadPerMTokUSD": 0.175,
+      "cacheCreationPerMTokUSD": 1.75,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.2": {
+      "inputPerMTokUSD": 1.75,
+      "outputPerMTokUSD": 14,
+      "cacheReadPerMTokUSD": 0.175,
+      "cacheCreationPerMTokUSD": 1.75,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.1-codex-max": {
+      "inputPerMTokUSD": 1.25,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 0.125,
+      "cacheCreationPerMTokUSD": 1.25,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5.1-codex-mini": {
+      "inputPerMTokUSD": 0.25,
+      "outputPerMTokUSD": 2,
+      "cacheReadPerMTokUSD": 0.025,
+      "cacheCreationPerMTokUSD": 0.25,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5-codex": {
+      "inputPerMTokUSD": 1.25,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 0.125,
+      "cacheCreationPerMTokUSD": 1.25,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "gpt-5": {
+      "inputPerMTokUSD": 1.25,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 0.125,
+      "cacheCreationPerMTokUSD": 1.25,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "o3": {
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 8,
+      "cacheReadPerMTokUSD": 0.5,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "o4-mini": {
+      "inputPerMTokUSD": 1.1,
+      "outputPerMTokUSD": 4.4,
+      "cacheReadPerMTokUSD": 0.275,
+      "cacheReadTokensAreInputSubset": true
+    },
+    "grok-4.7": {
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 6,
+      "cacheReadPerMTokUSD": 0.5,
+      "cacheCreationPerMTokUSD": 2,
+      "longContextThresholdTokens": 200000,
+      "inputAboveThresholdPerMTokUSD": 4,
+      "outputAboveThresholdPerMTokUSD": 12,
+      "cacheReadAboveThresholdPerMTokUSD": 1
+    },
+    "grok-4.7-500k": {
+      "inputPerMTokUSD": 4,
+      "outputPerMTokUSD": 12,
+      "cacheReadPerMTokUSD": 1,
+      "cacheCreationPerMTokUSD": 4
+    },
+    "grok-4.6": {
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 6,
+      "cacheReadPerMTokUSD": 0.5,
+      "cacheCreationPerMTokUSD": 2
+    },
+    "grok-4": {
+      "inputPerMTokUSD": 3,
+      "outputPerMTokUSD": 15,
+      "cacheReadPerMTokUSD": 0.75,
+      "cacheCreationPerMTokUSD": 3
+    },
+    "grok-3": {
+      "inputPerMTokUSD": 3,
+      "outputPerMTokUSD": 15,
+      "cacheReadPerMTokUSD": 0.75,
+      "cacheCreationPerMTokUSD": 3
+    },
+    "gemini-4-neon": {
+      "inputPerMTokUSD": 3,
+      "outputPerMTokUSD": 15,
+      "cacheReadPerMTokUSD": 0.15,
+      "cacheCreationPerMTokUSD": 3
+    },
+    "gemini-4-hydrogen": {
+      "inputPerMTokUSD": 1.5,
+      "outputPerMTokUSD": 7.5,
+      "cacheReadPerMTokUSD": 0.075,
+      "cacheCreationPerMTokUSD": 1.5
+    },
+    "gemini-4-argon": {
+      "inputPerMTokUSD": 4,
+      "outputPerMTokUSD": 20,
+      "cacheReadPerMTokUSD": 0.2,
+      "cacheCreationPerMTokUSD": 4
+    },
+    "gemini-3.8-flash": {
+      "inputPerMTokUSD": 0.75,
+      "outputPerMTokUSD": 3.75,
+      "cacheReadPerMTokUSD": 0.075,
+      "cacheCreationPerMTokUSD": 0.75
+    },
+    "gemini-2.5-pro": {
+      "inputPerMTokUSD": 1.25,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 0.125
+    },
+    "gemini-2.5-flash": {
+      "inputPerMTokUSD": 0.3,
+      "outputPerMTokUSD": 2.5,
+      "cacheReadPerMTokUSD": 0.03
+    }
+  },
+  "prefixFallbacks": [
+    {
+      "prefix": "claude-opus",
+      "target": "claude-opus-5-5"
+    },
+    {
+      "prefix": "claude-fable",
+      "target": "claude-fable-5-2"
+    },
+    {
+      "prefix": "claude-sonnet",
+      "target": "claude-sonnet-5-5"
+    },
+    {
+      "prefix": "claude-haiku",
+      "target": "claude-haiku-5-5"
+    },
+    {
+      "prefix": "grok-4.7",
+      "target": "grok-4.7"
+    },
+    {
+      "prefix": "grok-4-7",
+      "target": "grok-4.7"
+    },
+    {
+      "prefix": "grok-4",
+      "target": "grok-4.6"
+    },
+    {
+      "prefix": "gemini-",
+      "contains": "flash",
+      "target": "gemini-2.5-flash"
+    },
+    {
+      "prefix": "gemini-",
+      "target": "gemini-2.5-pro"
+    },
+    {
+      "prefix": "gpt-5",
+      "target": "gpt-5.4"
+    },
+    {
+      "prefix": "gpt-6",
+      "contains": "astra",
+      "target": "gpt-6.3-astra"
+    },
+    {
+      "prefix": "gpt-6",
+      "contains": "luna",
+      "target": "gpt-6-luna"
+    },
+    {
+      "prefix": "gpt-6",
+      "target": "gpt-6.1-sol"
+    }
+  ]
+}

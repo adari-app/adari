@@ -380,16 +380,15 @@ describe("Antigravity CLI: nothing written unless a fresh read shows the box emp
     expect(asking.writes).toEqual([]);
   });
 
-  it("a draft that comes between the pick's own read and the send's last read: nothing written at all", async () => {
+  it("a pick skips the duplicate agy pre-send read (command.ready already verified the box empty and idle)", async () => {
     const p = pane();
-    // The pick's ready read saw the box empty; the person types before the send's own read right before the text.
+    let sendReads = 0;
     p.sendReadHook = () => {
-      p.draft = "a person's draft";
+      sendReads += 1;
     };
-    await expect(p.pick(pick)).rejects.toThrow("Not sent: Antigravity CLI's box has text in it. Send or clear it, then pick again.");
-    expect(p.writes).toEqual([]);
-    expect(p.draft).toBe("a person's draft");
-    expect(p.submitted).toEqual([]);
+    await p.pick(pick);
+    expect(sendReads).toBe(0);
+    expect(p.submitted).toEqual(["/model gemini-4-neon-high"]);
   });
 
   it("an ordinary Send still goes with the box empty, and the send's own read is unchanged for it", async () => {

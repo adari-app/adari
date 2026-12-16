@@ -1,69 +1,92 @@
 # Adari
 
-Adari is a free, open-source Mac app for [Herdr](https://herdr.dev), the terminal workspace manager that runs AI coding agents in panes. It puts first-class Chat on top of Claude Code, Codex and Antigravity CLI, and the real terminal on every agent and shell Herdr runs, on this Mac and on the Macs you add. ([adari.ai](https://adari.ai))
+Adari is a free, open-source Mac app for working with AI coding agents. Read a conversation, answer a question, review a diff or open the terminal in the same pane. Use [Herdr](https://herdr.dev) on this Mac, or connect to Macs and Linux servers over SSH with Herdr, tmux or a plain shell. ([adari.ai](https://adari.ai))
 
-- **Claude Code** (Anthropic): Fable, Opus, Sonnet and Haiku
-- **Codex** (OpenAI): the GPT models Astra, Sol, Terra and Luna
-- **Antigravity CLI** (Google): Gemini 4 Neon, Carbon, Argon and Hydrogen
-
-**New in 0.1.4:** A menu above the message box lists the agent's commands and skills. Chat shows what a slash command prints and follows /clear, and Claude Code's "Background work is running" question is a card. See [CHANGELOG.md](CHANGELOG.md).
+**New in 0.2.0** · Jump between projects with Cmd+K, see how much quota each agent has left and send comments on lines of a diff. [See all changes](CHANGELOG.md#020).
 
 ![Adari's window: a demo workspace in the sidebar with Claude Code, Codex and Antigravity CLI panes, and the Claude Code pane in Chat with its model, effort and mode chips](docs/images/adari-overview.png)
 
 ## How it works
 
-Adari talks to Herdr directly: on this Mac, or over SSH to the Macs you add. There is no relay, no account and no telemetry. The signed download checks GitHub for updates, which you can turn off. Your passwords and key passphrases stay on your Mac, encrypted with a key in your login Keychain.
+Adari talks directly to your machines. You don't need an Adari account. Saved passwords and key passphrases stay on your Mac, encrypted with a key in your login Keychain. The signed download checks GitHub for updates, which you can turn off. Model and price updates have [their own switch](#model-and-price-updates).
 
-- **Chat** shows an agent's conversation as messages: replies, thinking, tool calls folded into one line and code in colour. Send new messages and images, and for the first-class agents use chips under the message box to show and change the model, effort and mode while the agent runs.
-- **Question cards** appear in Chat when an agent asks a question or for permission, so you answer it there.
-- **The sidebar** lists every workspace, tab and pane on every Mac you add. Its Priority view puts the panes that need you first.
+- **The Halo v2 sidebar** groups panes by machine, project or status. See how long an agent has been working, pin a pane or snooze it until the next reply. Hold Cmd for the Cmd+1 through Cmd+9 jump hints.
+- **Chat** shows replies, thinking and tool calls as they arrive. Send text and images, type `@` to find a file or use **Cite** to quote a reply. Type `/` for the agent's commands.
+- **Question cards** let you answer a question or give permission in Chat. Cmd+Shift+Enter sends your draft or accepts a supported approval and moves to the next waiting agent.
+- **Changes** follows edits on disk. Click the plus beside a line in a diff, write a comment and preview the review before sending it. Each pane keeps its own comments.
 
 ![Antigravity CLI asks in Chat to create hello.txt; after Yes, allow creation on its card, the card goes and the reply says the file has one line](docs/images/question-card.gif)
 
 ## Agents
 
-Chat is first class for Claude Code, Codex and Antigravity CLI. **New agent** lets you pick the agent, its model and its effort or level before it starts, and Chat, question cards, chips and Terminal work the same way for all three. Each model list is read from the agent on the Mac it runs on, so it is the one that agent gives for your sign-in; Antigravity CLI's effort is its model's level, and on a Mac reached over SSH its list is the one Adari knows.
+Chat has full support for **Claude Code**, **Codex** and **Antigravity CLI**. In **New agent**, pick a machine, folder, agent, model and effort or level. Chips under the message box let you change the model, effort and mode while the agent runs. The lists depend on the agent and your sign-in. Adari uses its saved or bundled list when a live list isn't available.
+
+To try several approaches on This Mac, turn on **Worktree fan-out** in Settings › Advanced. Choose **Fan out** in New agent to give each agent a separate Git worktree. Review the branches, choose which to keep and check the merge before applying it.
 
 ![New agent with Claude Code chosen and its Model list open: Fable, Opus, Sonnet and Haiku models](docs/images/new-agent-picker.png)
 
-**Terminal** is the pane itself, drawn by Ghostty, one click away from Chat. Every agent and shell Herdr runs works in Terminal, exactly as it does in Herdr.
+**Terminal** shows the pane itself, drawn by Ghostty. Press Cmd+F to find text in Chat or Terminal. A split shows up to four tiles. Cmd+Option+Enter focuses one tile in this window and brings the split back when you press it again.
 
 ![The Claude Code pane in the Terminal view, beside the sidebar, with its Chat and Claude Code tabs](docs/images/terminal-view.png)
 
 <details>
 <summary>Other agents: 14 with Early Chat, 7 in Terminal only</summary>
 
-**Early Chat** reads their sessions, but it can miss things. Their Chat tab and their row in New agent and Settings say **Early**:
-- Grok Build, Cursor Agent and OpenCode: the Model menu also works on a running agent, but they are not tested enough yet to promise.
+**Early Chat** reads sessions for these agents, including OpenCode V1 and V2 and Kilo Code CLI. It can miss things. Look for **Early** in Chat, New agent and Settings.
+
+- Grok Build, Cursor Agent and OpenCode also have a Model menu while the agent runs.
 - Pi, Oh My Pi, Kilo Code CLI, Gemini CLI (deprecated: Antigravity CLI is the agent for Google's models), Qwen Code, GitHub Copilot, Factory Droid, Kimi Code CLI, Hermes Agent, Mastra Code and Cline.
 
 **Terminal only** agents open on their own tab, which is the real terminal. Their Chat tab says Chat doesn't read their sessions yet: Amp, Kiro CLI, Muse Code, Devin CLI, Qoder CLI, Letta Code and Maki.
 
 </details>
 
-### Known limitations
+## Usage and quotas
 
-- **Mac only for now**, on Apple silicon, and Herdr is required. Adari 0.1.4 is for Herdr only. herdr-core comes after: its code is in 0.1.4, but it has not been tested against a live herdr-core.
-- **Amp has no Chat.** Amp keeps its threads on Amp's servers, not in files on your Mac, and a running Amp doesn't say which thread it is on, so Adari has nothing local to read. Amp works in its own tab. Chat for Amp can come if Amp offers a local thread file or Herdr reports the thread.
-- **Coming soon:** the iPhone and iPad app (not released yet), herdr-core and Chat out of Early for more agents, starting with Grok Build, Cursor Agent and OpenCode.
+Open **Usage & Quotas** with Cmd+Shift+U. Usage Deck V3 shows accounts across your machines, when each limit resets and the last seven days of estimated API spend. The Runway bars compare how much you've used with how much of the window has passed. The menu bar shows which limit you're likely to reach first.
+
+**New agent** shows what's left on the selected machine and suggests another agent when you're close to a limit. You choose whether to switch. For more than one account, open Settings › Usage › **Additional profiles & seats**. Quota readings depend on what each provider reports. Spend is an estimate from token counts and API prices. Your subscription bill can be different.
+
+### Model and price updates
+
+Adari includes [catalog/models.json](catalog/models.json) and [catalog/pricing.json](catalog/pricing.json). By default it checks these two files on GitHub at `raw.githubusercontent.com` 15 seconds after opening and every 30 minutes after that. This also applies to builds you make yourself. GitHub sees your IP address. When Adari has a file's ETag, it sends it with the request so GitHub can say the file hasn't changed. The request carries no account details, usage, prompts or code.
+
+To turn off those checks, go to Settings › Advanced › Catalog updates and switch off **Refresh model & pricing catalog automatically**. **Refresh now** still works. Offline, Adari uses the last good copy or the bundled files.
 
 ## Install on the Mac
 
-**What you need:** a Mac with Apple silicon running Herdr. Check it in Terminal with `herdr --version` and `herdr status server`. To reach another Mac, turn on Remote Login on it in System Settings → General → Sharing. Your Mac must be able to reach its address, for example on the same network or over a VPN such as Tailscale.
-
-1. Download `Adari-<version>-arm64.dmg` from [Releases](../../releases). Builds are for Apple silicon, signed with a Developer ID and notarized by Apple.
+1. On a Mac with Apple silicon, download `Adari-<version>-arm64.dmg` from [Releases](../../releases). The Mac builds are signed with a Developer ID and notarized by Apple.
 2. Open the DMG and drag Adari to Applications.
-3. Open Adari. Choose **Add a machine** and enter the Mac's address, your user name and a password or SSH key. The first time you connect, Adari shows the Mac's host key and asks you to trust it. If the key ever changes, Adari will not connect until you check and accept it.
+3. For **This Mac**, run Herdr locally. To work on another machine, choose **Add a machine**. Enter its address and user name, or pick a machine from **SSH Config** or **Tailscale**. Sign in with a password, a key or your SSH agent. For a jump host, enter **ProxyJump** and use your SSH agent for the hop.
+4. Check the host key before trusting it. Adari saves the key and blocks a changed key until you check and accept it.
+
+### Which connection to use
+
+A remote Mac needs Remote Login turned on in System Settings › General › Sharing. A Linux server or VPS needs an SSH server you can reach. **Auto** tries Herdr first, then tmux if Herdr is absent, then Plain SSH. To see what is installed, edit the machine and choose **Check machine**.
+
+| Connection | What you get |
+| --- | --- |
+| Herdr | Workspaces, tabs and panes on This Mac or over SSH. Adari reads the agent's session for Chat. |
+| tmux | Sessions, windows and panes over SSH. Adari uses the running command and pane text to identify agents, so it can miss one. |
+| Plain SSH | A login shell without a multiplexer. Start commands in the shell yourself. New agent and splits need Herdr or tmux. The shell depends on the connection. |
+
+Cmd+K opens the Command Palette. Search for a pane or setting, or type `>ports` to see listening ports. When you open a remote pane's localhost link, Adari forwards the port over SSH. For example, a link to `localhost:3000` from a Linux pane opens the Linux server in your Mac's browser, even if a different server is using port 3000 on your Mac.
+
+### Pairing and Usage sync
+
+The Mac app can show a QR code for a compatible copy of Adari on iPhone or iPad. The iPhone and iPad app hasn't been released yet. The code includes machine addresses and user names. It leaves out passwords and private keys. You can install Mosh on This Mac through Homebrew from the pairing window and include **Mosh Auto** for mobile terminals connecting to this Mac. Chat stays on SSH.
+
+Adari saves Usage profiles and each machine's own readings on that machine. They can include account labels, quotas and estimated spend. The mobile app reads them over SSH. If you set a custom quota feed, Adari also requests the URL you supply.
 
 ### Updates
 
-The signed download updates itself from this repository's Releases. About 15 seconds after it opens, and then every 30 minutes, it asks GitHub whether a newer version is out. When one is, a **Download** button appears at the bottom of the sidebar. Nothing downloads or installs until you click it. When the download is done the button reads **Restart**, and Adari asks before it quits and opens the new version. Your agents keep running in Herdr while Adari restarts.
+The signed download updates itself from this repository's Releases. About 15 seconds after it opens, and then every 30 minutes, it asks GitHub whether a newer version is out. When one is, a **Download** button appears at the bottom of the sidebar. Nothing downloads or installs until you click it. When the download is done the button reads **Restart**, and Adari asks before it quits and opens the new version. Agents in Herdr or tmux keep running while Adari restarts.
 
-To check only when you ask, turn off **Check for updates automatically** in Settings › Updates and use **Check for Updates…** in the Adari menu. A build you make yourself (below) is not signed, so it does not update itself.
+To check only when you ask, turn off **Check for updates automatically** in Settings › General › Updates and use **Check for Updates…** in the Adari menu. A build you make yourself (below) is not signed, so it does not update itself. The [model and price checks](#model-and-price-updates) have a separate switch in Advanced.
 
 ## Build from source
 
-The Mac app is in `desktop/`. It needs Node.js 22 or newer. There is more in [desktop/README.md](desktop/README.md).
+The Mac app is in `desktop/`. Use Node.js 22.18 or newer for the build and the catalog tests. There is more in [desktop/README.md](desktop/README.md).
 
 ```bash
 cd desktop
@@ -80,14 +103,15 @@ npm run dist:mac          # an unsigned DMG and zip in desktop/release/ (no upda
 
 ```
 desktop/      the Mac app (Electron, TypeScript, React)
+catalog/      the bundled model list, context windows and API prices
 App/          the fonts the Mac app bundles, with their licences
-Sources/      the relay script, the source of desktop/src/main/herdr/relay-script.ts
-scripts/      the script that writes relay-script.ts, and the fake Herdr its live test runs
+Sources/      the connection script and the Swift source used to check spend calculations
+scripts/      catalog and connection scripts, and the fake Herdr used in tests
 Tests/        recorded screens and fixtures that the Mac app's tests compare against
 docs/images/  the pictures on this page
 ```
 
-The files outside `desktop/` are shared with the iPhone and iPad app and keep their paths. The iPhone and iPad app's source comes with that app.
+Shared files keep their original paths so the Mac app can build and run its tests here.
 
 </details>
 
@@ -95,11 +119,13 @@ The files outside `desktop/` are shared with the iPhone and iPad app and keep th
 
 Adari has no analytics, tracking, crash reporting, account or server. Chats and terminals come straight from your machines: This Mac directly, the others over SSH, host keys checked. Adari itself sends your messages, agents' replies and code only to your machines. Your agents still talk to their providers as they do without Adari.
 
-- **Only the signed Mac app** asks GitHub for a newer version, 15 seconds after it opens, then every 30 minutes, while "Check for updates automatically" is on. GitHub sees your IP address and language setting. The check carries no identifier of you or your Mac. A download can show your current version. Settings › Updates › "Check for updates automatically" turns timed checks off. Checking by hand still works.
+- **Signed Mac app updates:** Only the signed Mac app asks GitHub for a newer version, 15 seconds after it opens, then every 30 minutes, while "Check for updates automatically" is on (see [Updates](#updates)). GitHub sees your IP address and language setting. The check carries no identifier of you or your Mac. A download can show your current version. Settings › General › Updates › "Check for updates automatically" turns timed checks off. Checking by hand still works.
+- **Model and pricing catalog updates:** Separate from app updates, the Mac app (including unsigned builds you make yourself) checks GitHub (`adari-app/adari`) for static model and pricing JSON 15 seconds after it opens, then every 30 minutes, using ETag caching while "Refresh model & pricing catalog automatically" is on (see [Model and price updates](#model-and-price-updates)). GitHub sees your IP address. The request carries no account details, identifier, usage, prompts or code, and downloads no executable code. Turn timed checks off in Settings › Advanced › Catalog updates; **Refresh now** still works on demand.
+- **Optional custom quota feeds:** If you configure a custom quota feed URL in Usage settings, Adari also requests the URL you supply (see [Pairing and Usage sync](#pairing-and-usage-sync)).
 - **"Report a problem" and "Send feedback"** open a filled-in GitHub issue outside Adari. It holds versions, build type and chip or device class. A problem report adds any diagnostic counts and records, with times and timings. It holds no message, reply or code. It reaches GitHub when the page opens. It is posted and public only if you submit it.
 - **Links** open in your browser, or on the iPhone and iPad in the app that owns them. Neither app loads pictures, fonts or scripts from websites.
 - **The Mac app's web engine** has Reporting API and Network Error Logging off.
-- **The iPhone and iPad app** has no update check and, in this version, sends no notifications.
+- **The iPhone and iPad app** has no app update check and, in this version, sends no notifications. For model and pricing catalog updates, it reads the cached catalog from a paired Mac over SSH first, and falls back to GitHub ETag requests only if no paired Mac provides a fresh copy while automatic refresh is on (or when you tap **Refresh now**).
 
 ## Security
 

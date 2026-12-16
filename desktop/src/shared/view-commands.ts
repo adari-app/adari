@@ -1,13 +1,40 @@
 // The View menu's commands to the page (the main process sends them on
 // IPC.viewCommand): the terminal's font size, kept per window, and the message
 // box over the terminal; the File menu's New Workspace…; the two screens the
-// sidebar's cards open (While You Were Away, What Each Agent Changed); and View ›
-// Terminal, the open pane's terminal drawer (⌘J). Pure, so the sizes are tested
-// without a window.
+// sidebar's cards open (While You Were Away, What Each Agent Changed); View ›
+// Terminal, the open pane's terminal drawer (⌘J); View › Focus Tile (⌥⌘↩) and
+// Restore Split, this window's own fill of the area with the focused tile; and
+// View › Usage & Quotas (⇧⌘U).
+// Pure, so the sizes are tested without a window.
 
-export type ViewCommand = "font-bigger" | "font-smaller" | "font-reset" | "toggle-box" | "toggle-changes" | "new-workspace" | "open-away" | "open-changes" | "toggle-terminal";
+export type ViewCommand =
+  | "font-bigger"
+  | "font-smaller"
+  | "font-reset"
+  | "toggle-box"
+  | "toggle-changes"
+  | "new-workspace"
+  | "open-away"
+  | "open-changes"
+  | "toggle-terminal"
+  | "focus-tile"
+  | "restore-split"
+  | "open-usage";
 
-export const viewCommands: readonly ViewCommand[] = ["font-bigger", "font-smaller", "font-reset", "toggle-box", "toggle-changes", "new-workspace", "open-away", "open-changes", "toggle-terminal"];
+export const viewCommands: readonly ViewCommand[] = [
+  "font-bigger",
+  "font-smaller",
+  "font-reset",
+  "toggle-box",
+  "toggle-changes",
+  "new-workspace",
+  "open-away",
+  "open-changes",
+  "toggle-terminal",
+  "focus-tile",
+  "restore-split",
+  "open-usage",
+];
 
 export function isViewCommand(value: unknown): value is ViewCommand {
   return typeof value === "string" && (viewCommands as readonly string[]).includes(value);
@@ -34,6 +61,9 @@ export function nextFontSize(current: number, command: ViewCommand): number {
     case "open-away":
     case "open-changes":
     case "toggle-terminal":
+    case "focus-tile":
+    case "restore-split":
+    case "open-usage":
       return size;
   }
 }

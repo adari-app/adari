@@ -39,7 +39,7 @@ export class RemoteTerminalPort implements TerminalPort {
 
   constructor(
     private readonly bridge: HerdrDesktopBridge,
-    private readonly hostId: string,
+    readonly hostId: string,
     private readonly paneId: string,
     private readonly onExit: (reason: string | null) => void,
     private readonly onError: (message: string) => void,

@@ -20,12 +20,16 @@ let added: AddHostRequest[] = [];
 let updated: EditHostRequest[] = [];
 let removed: string[] = [];
 let failWith: string | null = null;
+let checkedDoctor: string[] = [];
+let doctorSummaryResult: { summary: string } | Error = { summary: "Linux x86_64 · tmux 3.4 (2 sessions)" };
 const listed = [{ id: "h1" }] as HostView[];
 
 beforeEach(() => {
   added = [];
   updated = [];
   removed = [];
+  checkedDoctor = [];
+  doctorSummaryResult = { summary: "Linux x86_64 · tmux 3.4 (2 sessions)" };
   failWith = null;
   const answer = <T,>(record: () => void, value: T): Promise<T> => {
     record();
@@ -37,6 +41,10 @@ beforeEach(() => {
       updateHost: (request: EditHostRequest) => answer(() => updated.push(request), listed),
       removeHost: (id: string) => answer(() => removed.push(id), listed),
       pickKeyFile: () => Promise.resolve(pickedKey),
+      checkHostDoctor: (hostId: string) => {
+        checkedDoctor.push(hostId);
+        return doctorSummaryResult instanceof Error ? Promise.reject(doctorSummaryResult) : Promise.resolve(doctorSummaryResult);
+      },
     },
   });
 });
@@ -54,10 +62,11 @@ function text(node: unknown): string {
   return "";
 }
 
-function dialog(props: { editing?: HostSettings; passwordStorage?: boolean } = {}) {
+function dialog(props: { editing?: HostSettings; activeBackend?: "herdr" | "tmux" | "ssh"; passwordStorage?: boolean } = {}) {
   const saved: HostView[][] = [];
   const ui = new HookHost(AddHostDialog, {
     editing: props.editing ?? null,
+    activeBackend: props.activeBackend,
     passwordStorage: props.passwordStorage ?? true,
     onClose: () => undefined,
     onSaved: (hosts: HostView[]) => saved.push(hosts),
@@ -74,10 +83,11 @@ function dialog(props: { editing?: HostSettings; passwordStorage?: boolean } = {
     (node!.props["onClick"] as () => void)();
   };
   const method = (auth: "password" | "key"): Node => all().find((e) => e.props["data-auth"] === auth)!;
+  const backendBtn = (pref: "auto" | "herdr" | "tmux" | "ssh"): Node => all().find((e) => e.props["data-backend"] === pref)!;
   const save = (): Node => all().find((e) => e.type === "button" && e.props["className"] === "btn pri")!;
   const note = (): string =>
     text(all().find((e) => typeof e.props["className"] === "string" && (e.props["className"] as string).startsWith("note")));
-  return { ui, all, field, button, type, click, method, save, note, saved };
+  return { ui, all, field, button, type, click, method, backendBtn, save, note, saved };
 }
 
 function fillMachine(d: ReturnType<typeof dialog>): void {
@@ -238,5 +248,71 @@ describe("Edit a machine", () => {
     await flush();
     expect(removed).toEqual(["h1"]);
     expect(d.saved).toEqual([listed]);
+  });
+
+  it("lets the user pick a Backend preference, reset it to Auto, and run Check machine", async () => {
+    const addDlg = dialog();
+    fillMachine(addDlg);
+    addDlg.type("Password", "hunter2");
+    addDlg.click(addDlg.backendBtn("tmux"));
+    addDlg.click(addDlg.save());
+    await flush();
+    expect(added[0]).toMatchObject({ backendPreference: "tmux" });
+
+    const editDlg = dialog({ editing: { ...settings, backendPreference: "tmux" }, activeBackend: "tmux" });
+    expect(editDlg.backendBtn("tmux").props["aria-pressed"]).toBe(true);
+    expect(text(editDlg.ui.tree)).toContain("Active: tmux");
+
+    editDlg.click(editDlg.button("Check machine"));
+    await flush();
+    expect(checkedDoctor).toEqual(["h1"]);
+    expect(text(editDlg.ui.tree)).toContain("Linux x86_64 · tmux 3.4 (2 sessions)");
+
+    editDlg.click(editDlg.backendBtn("auto"));
+    editDlg.click(editDlg.save());
+    await flush();
+    expect(updated[0]).toMatchObject({ id: "h1", backendPreference: "auto" });
+  });
+});
+
+describe("Discover machines", () => {
+  it("only reads on click, disables self and duplicates, and prefills for review", async () => {
+    const machine = { name: "VPS", host: "box.test", port: 2022, username: "ops", proxyJump: "jump", backendPreference: "auto" as const, alreadyAdded: false };
+    const discover = vi.fn(async () => ({ available: true as const, machines: [
+      machine, { ...machine, name: "local", isSelf: true }, { ...machine, name: "saved", alreadyAdded: true },
+    ] }));
+    Object.assign(window.herdrDesktop, { discoverMachines: discover });
+    const d = dialog();
+    expect(discover).not.toHaveBeenCalled();
+    d.click(d.button("SSH Config"));
+    await flush();
+    expect(discover).toHaveBeenCalledWith("ssh");
+    const result = (name: string) => d.all().find((node) => node.type === "button" && text(node).startsWith(name));
+    expect(result("local")?.props.disabled).toBe(true);
+    expect(text(result("saved"))).toContain("Already added");
+    expect(result("saved")?.props.disabled).toBe(true);
+    d.click(result("VPS"));
+    expect(added).toHaveLength(0);
+    expect(["Name", "Address", "Port", "User", "ProxyJump"].map((label) => d.field(label)?.props.value))
+      .toEqual(["VPS", "box.test", "2022", "ops", "jump"]);
+    d.click(d.button("SSH agent"));
+    expect(d.save().props.disabled).toBe(false);
+    d.click(d.save());
+    expect(added[0]).toMatchObject({ useSshAgent: true, proxyJump: "jump", secret: "", keyPath: "" });
+  });
+
+  it("shows an unavailable result and preserves jump and agent on rename", async () => {
+    const discover = vi.fn(async () => ({ available: false, reason: "Sign in first" }));
+    Object.assign(window.herdrDesktop, { discoverMachines: discover });
+    const add = dialog();
+    add.click(add.button("Tailscale"));
+    await flush();
+    expect(discover).toHaveBeenCalledWith("tailscale");
+    expect(text(add.ui.tree)).toContain("Sign in first");
+    const edit = dialog({ editing: { id: "x", name: "A", host: "box", port: 22, username: "me", auth: "key", keyPath: "",
+      proxyJump: "hop", useSshAgent: true, herdrSession: "default", secretSaved: false } });
+    edit.type("Name", "B");
+    edit.click(edit.save());
+    expect(updated[0]).toMatchObject({ name: "B", proxyJump: "hop", useSshAgent: true });
   });
 });

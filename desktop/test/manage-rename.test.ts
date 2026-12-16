@@ -120,17 +120,19 @@ describe("Rename… in the menus", () => {
   });
 
   it("a row's menu: Rename… before Close pane, greyed with the reason while the machine does not answer", async () => {
+    const localTriage = ["Pin pane", "Snooze 15m", "Snooze 1h", "Snooze until reply", "Settle", "Mark unread"];
     const p = await open();
     await p.rowMenu("w1:p4");
-    expect(p.menu()!.map((item) => item.label)).toEqual(["Rename…", "Close pane"]);
+    expect(p.menu()!.map((item) => item.label)).toEqual([...localTriage, "Rename…", "Close pane"]);
     const q = await open({ hosts: [machine(undefined, { state: "offline" })] });
     await q.rowMenu("w1:p4");
     expect(q.menu()!.map((item) => [item.label, item.disabledReason ?? null])).toEqual([
+      ...localTriage.map((label) => [label, null]),
       ["Rename…", "Mac mini is not answering"],
       ["Close pane", "Mac mini is not answering"],
     ]);
     // Run anyway: no field, nothing sent, and why.
-    q.menu()![0]!.onSelect();
+    q.menu()!.find((item) => item.label === "Rename…")!.onSelect();
     expect(q.sidebar()["renaming"]).toBeNull();
     expect(q.toast()).toBe("Not renamed: Mac mini is not answering.");
   });

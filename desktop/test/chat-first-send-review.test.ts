@@ -72,14 +72,19 @@ describe("the further cases, as they must now end", () => {
     expect(store.takeNotSent(id)).toBe("continue");
   });
 
-  it("F2: loading, a remote clock five minutes ahead, history: not taken, the bubble stays, take-back hides nothing of history", () => {
+  it("F2: loading, matching history at or before the send is not taken; strictly newer matching message settles instead of sticking as a ghost", () => {
     const store = new PendingMessages();
     loading(store);
-    store.observe(key, tl(user("history", "continue", now / 1_000 + 240)));
+    store.observe(key, tl(user("history-same-second", "continue", now / 1_000)));
     expect(store.forPane(key)).toHaveLength(1);
     expect(store.takeBack(key, "continue")).toBe(true);
     expect([...store.takenBackFor(key)]).toEqual([]);
     expect(store.forPane(key)).toEqual([]);
+
+    const fresh = new PendingMessages();
+    loading(fresh);
+    fresh.observe(key, tl(user("sent-after", "continue", now / 1_000 + 2)));
+    expect(fresh.forPane(key)).toEqual([]);
   });
 
   it("F3: a not-found send, the backstop's turn before the transcript, then the message with no time or a second behind: one message, nothing to tap", async () => {
@@ -263,9 +268,25 @@ const sequences: Record<string, readonly [Step, ChatTimeline][]> = {
   ],
 };
 
+const strictlyNewerOnFirstLive = new Set([
+  "it lands in the next live timeline",
+  "two identical sends, then Esc's take-back",
+  "a loading update, then history from a clock ahead",
+]);
+
 describe.skipIf(!hasMain)("parity with main's pending.ts for every send not made into a transcript Chat said was not found", () => {
   for (const [state, setup] of Object.entries(states)) {
     for (const [name, after] of Object.entries(sequences)) {
+      if (state !== "followed" && strictlyNewerOnFirstLive.has(name)) {
+        it(`${state}: ${name} (adopts strictly newer first live message instead of ghosting)`, () => {
+          const store = new PendingMessages();
+          for (const [step] of setup) step(store, current);
+          store.delivered(store.add(key, "continue", now, scope, false));
+          for (const [step] of after) step(store, current);
+          expect(store.forPane(key)).toEqual([]);
+        });
+        continue;
+      }
       it(`${state}: ${name}`, async () => {
         const main = await mainPending();
         const steps: [Step, ChatTimeline][] = [

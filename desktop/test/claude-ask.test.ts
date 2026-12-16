@@ -5,9 +5,8 @@
 // `Type something.`, a rule, `Chat about this`, the footer
 // `Enter to select · ↑/↓ to navigate · Esc to cancel`. Several questions,
 // several choices, a cut top and anything else stay unmatched, shown as today.
-// The fixtures are the Swift tests' own files (Tests/HerdrCompanionTests/
-// Fixtures/ClaudeAsk, built from the one recorded read); the same cases and
-// expected results as Tests/HerdrCompanionTests/CompanionClaudeAskTests.swift.
+// The fixtures are the Swift tests' own files (Fixtures/ClaudeAsk, built from the one recorded read); the same cases and
+// expected results as CompanionClaudeAskTests.swift.
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -43,26 +42,26 @@ import { A, C, F } from "./support/prompt-fixtures";
 import { backend, clock, FakeHerdr, show, snapshot } from "./support/prompt-herdr";
 
 const pane = "w1:p1";
-const question = "Q95: what should Z research next for the earning talk?";
-const labels = ["Teams and T3 gaps (Recommended)", "Phone pricing only", "Nothing now"];
+const question = "Q01: which check should we run before cutting the tag?";
+const labels = ["CLI and API tests (Recommended)", "Lint and type only", "Nothing now"];
 const details = [
-  "What teams pay for in this category and where T3 Code falls short. Web only, under 300K tokens.",
-  "Moshi and the SSH apps in detail. Web only, under 300K tokens.",
-  "No more research until you open the earning talk.",
+  "Run the full CLI suite and snapshot checks in headless mode right now. Local, under 90 seconds.",
+  "Check types and lint rules today. Local run, under 60 seconds.",
+  "Skip extra checks until the release branch opens.",
 ];
 const fingerprintOptions = [
-  "  1. Teams and T3 gaps (Recommended)",
-  "     What teams pay for in this category and where T3 Code falls short. Web only, under 300K tokens.",
-  "  2. Phone pricing only",
-  "     Moshi and the SSH apps in detail. Web only, under 300K tokens.",
+  "  1. CLI and API tests (Recommended)",
+  "     Run the full CLI suite and snapshot checks in headless mode right now. Local, under 90 seconds.",
+  "  2. Lint and type only",
+  "     Check types and lint rules today. Local run, under 60 seconds.",
   "  3. Nothing now",
-  "     No more research until you open the earning talk.",
+  "     Skip extra checks until the release branch opens.",
   "  4. Type something.",
   "  5. Chat about this",
 ];
 const longDescription =
-  "Moshi and the SSH apps in detail: what each charges on the iPhone and the iPad, what a team plan costs, and which of them sell a lifetime licence. Web only, under 300K tokens.";
-const longQuestion = "Q95: what should Z research next for the earning talk, given that the pricing notes cover only the Mac app so far?";
+  "Check types and lint rules today: verify tsconfig paths, strict null flag checks, unused exports, and lint rules across every workspace in detail. Local run, under 60 seconds.";
+const longQuestion = "Q01: which check should we run before cutting the tag, given that the nightly suite covers only the CLI tools now?";
 
 function ask(text: string, kind: string | null = "claude"): PromptMatch {
   const reading = matchPrompt(text, pane, kind);
@@ -89,7 +88,7 @@ describe("Claude Code's question dialog, read whole", () => {
       const match = ask(A.sample, kind);
       expect(match.kind).toBe("claudeAsk");
       expect(match.question).toBe(question);
-      expect(match.askHeader).toBe("Q95");
+      expect(match.askHeader).toBe("Q01");
       expect(match.context).toBeNull();
       expect(match.options.map((option) => option.key)).toEqual(["1", "2", "3"]);
       expect(match.options.map((option) => option.label)).toEqual(labels);
@@ -100,8 +99,8 @@ describe("Claude Code's question dialog, read whole", () => {
       expect(match.options.some((option) => option.isSessionWide || option.opensComposer || option.inTerminal === true)).toBe(false);
       // The fingerprint also keeps each part as the one text it stands for (`words`).
       const optionWords = labels.flatMap((label, index) => [`${index + 1}. ${label}`, details[index]!]);
-      const words = { question, body: `☐ Q95\n${question}`, options: [...optionWords, "4. Type something.", "5. Chat about this"].join("\n") };
-      expect(match.fingerprint).toEqual({ rules: 2, paneID: pane, question, body: [" ☐ Q95", question], options: fingerprintOptions, words });
+      const words = { question, body: `☐ Q01\n${question}`, options: [...optionWords, "4. Type something.", "5. Chat about this"].join("\n") };
+      expect(match.fingerprint).toEqual({ rules: 2, paneID: pane, question, body: [" ☐ Q01", question], options: fingerprintOptions, words });
     }
   });
 
@@ -123,9 +122,9 @@ describe("Claude Code's question dialog, read whole", () => {
     expect(match.options.map((option) => option.label)).toEqual(labels);
     expect(match.options.map((option) => option.detail)).toEqual(details);
     expect(match.fingerprint.options).toEqual([
-      "  1. Teams and T3 gaps (Recommended)",
-      "     What teams pay for in this category and where T3 Code falls short. Web",
-      "     only, under 300K tokens.",
+      "  1. CLI and API tests (Recommended)",
+      "     Run the full CLI suite and snapshot checks in headless mode right now.",
+      "     Local, under 90 seconds.",
       ...fingerprintOptions.slice(2),
     ]);
   });
@@ -139,13 +138,13 @@ describe("Claude Code's question dialog, read whole", () => {
   it("a question wrapped over two rows joins with one space", () => {
     const match = ask(A.questionWrapped);
     expect(match.question).toBe(longQuestion);
-    expect(match.fingerprint.body).toEqual([" ☐ Q95", "Q95: what should Z research next for the earning talk, given that the pricing", "notes cover only the Mac app so far?"]);
+    expect(match.fingerprint.body).toEqual([" ☐ Q01", "Q01: which check should we run before cutting the tag, given that the nightly", "suite covers only the CLI tools now?"]);
   });
 
   it("nine real options (one digit each) read; ten stay unmatched", () => {
     const nine = ask(A.nine);
     expect(nine.options.map((option) => option.key)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
-    expect(nine.options[8]).toMatchObject({ label: "Topic 9", detail: "Research brief number 9. Web only, under 300K tokens.", keys: ["9"] });
+    expect(nine.options[8]).toMatchObject({ label: "Topic 9", detail: "Check suite number 9. Local run, under sixty seconds.", keys: ["9"] });
     expect(matchPrompt(A.ten, pane, "claude")).toEqual(today(A.ten));
   });
 
@@ -244,7 +243,7 @@ describe("the card rendered", () => {
   const bridge: Pick<HerdrDesktopBridge, "listPrompts" | "onPromptsChanged" | "answerPrompt"> = {
     listPrompts: () => Promise.resolve([]),
     onPromptsChanged: () => () => undefined,
-    answerPrompt: () => Promise.resolve({ type: "sent", label: "Phone pricing only" }),
+    answerPrompt: () => Promise.resolve({ type: "sent", label: "Lint and type only" }),
   };
   beforeEach(() => {
     (globalThis as { window?: unknown }).window = { herdrDesktop: bridge };
@@ -270,9 +269,9 @@ describe("the card rendered", () => {
     needsCards.receive([shown(A.full)]);
     const html = render();
     expect(html).toContain('data-needs-card="asks"');
-    expect(html).toContain('<span class="nc-t">Claude Code asks</span>');
+    expect(html).toContain('<span class="nc-t">Claude needs you</span>');
     expect(html).toContain(`<div class="nc-q">${question}</div>`);
-    expect(html).toContain(`<button class="nc-opt on" data-key="1"><span class="k">1</span><span class="l wrap">${labels[0]}</span><span class="d">${details[0]}</span></button>`);
+    expect(html).toContain(`<button class="nc-opt on" data-key="1"><span class="k">1</span><span class="l wrap">${labels[0]!.replace(" (Recommended)", "")}</span><span class="nc-recommended">Recommended</span><span class="d">${details[0]}</span></button>`);
     expect(html).toContain(`<button class="nc-opt" data-key="2"><span class="k">2</span><span class="l wrap">${labels[1]}</span><span class="d">${details[1]}</span></button>`);
     expect(html).toContain(`<button class="nc-opt" data-key="3"><span class="k">3</span><span class="l wrap">${labels[2]}</span><span class="d">${details[2]}</span></button>`);
     expect([...html.matchAll(/data-key="(\d)"/gu)].map((found) => found[1])).toEqual(["1", "2", "3"]);
@@ -331,10 +330,10 @@ describe("the answer is the digit alone, then reads; never Enter, never Esc", ()
 
   it("the question, a label or a description changed, or the dialog gone, between the card and the tap: zero keys", async () => {
     const changed = [
-      A.full.replace("what should Z research next", "what should Z research first"),
-      A.full.replace("Phone pricing only", "Phone pricing first"),
-      A.full.replace("Moshi and the SSH apps in detail.", "Moshi and the SSH apps in brief."),
-      A.full.replace(" ☐ Q95", " ☐ Q96"),
+      A.full.replace("which check should we run", "which check should we skip"),
+      A.full.replace("Lint and type only", "Lint and type next"),
+      A.full.replace("Check types and lint rules today.", "Check types and lint rules later."),
+      A.full.replace(" ☐ Q01", " ☐ Q02"),
       A.after,
       A.twoChips,
     ];
@@ -362,7 +361,7 @@ describe("the answer is the digit alone, then reads; never Enter, never Esc", ()
   });
 
   it("another question after the digit: unsettled at once, nothing more", async () => {
-    const io = new ClaudePane([A.full, A.full.replace("what should Z research next", "what should Z research first")]);
+    const io = new ClaudePane([A.full, A.full.replace("which check should we run", "which check should we skip")]);
     const outcome = await answerPrompt(io.io, optionOf(match, "1"), match);
     expect(outcome.type).toBe("unsettled");
     expect(io.sent).toEqual([["1"]]);
@@ -433,7 +432,7 @@ describe("the service on a Claude pane", () => {
 
   it("an answer whose digit closes the dialog: sent, the digit only", async () => {
     const context = await claudeSetup([A.full, A.after]);
-    expect(await context.service.answer(context.request("2"))).toEqual({ type: "sent", label: "Phone pricing only" });
+    expect(await context.service.answer(context.request("2"))).toEqual({ type: "sent", label: "Lint and type only" });
     expect(context.keys()).toEqual([["2"]]);
   });
 
@@ -453,7 +452,7 @@ describe("the service on a Claude pane", () => {
   it("the question changed before the digit: Not sent, zero keys", async () => {
     const context = await claudeSetup([A.full]);
     const request = context.request("1");
-    show(context.herdr, "w1:p1", A.full.replace("Phone pricing only", "Phone pricing first"));
+    show(context.herdr, "w1:p1", A.full.replace("Lint and type only", "Lint and type next"));
     expect(await context.service.answer(request)).toMatchObject({ type: "changed" });
     expect(context.keys()).toEqual([]);
   });

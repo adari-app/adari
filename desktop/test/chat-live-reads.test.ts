@@ -299,8 +299,8 @@ describe("a Cursor pane is read as Claude's and Codex's", () => {
     return context;
   }
 
-  it("the agents read live: Claude, Codex and Cursor", () => {
-    expect([...liveKinds].sort()).toEqual(["claude", "codex", "cursor"]);
+  it("the agents read live: Antigravity, Claude, Codex and Cursor", () => {
+    expect([...liveKinds].sort()).toEqual(["agy", "claude", "codex", "cursor"]);
   });
 
   it("the shown Chat's working Cursor pane: pane.read (recent, plain text, 80 lines) about every 400 ms, its reply as Cursor draws it", async () => {

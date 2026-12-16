@@ -17,8 +17,9 @@
 // show, eight panes); opening that pane again takes it back, shows what it
 // held at once and reads on from its offset. Feeds load cold (the end, then
 // earlier only to a screenful of turns plus one). Panes the sidebar shows
-// working or just finished are warmed beside the shelf (two at most, so they
-// never push out a pane the user opened), their reads one at a time per machine.
+// needing you, working, or recently finished are warmed beside the shelf (four
+// at most, so they never push out a pane the user opened), their reads one at a
+// time per machine.
 
 import { maxUploadBytes } from "../../shared/attachments";
 import { AgentSettingsReader, grokFilesOf, tapReader, type GrokFiles, type PaneSettings, type SettingsScope } from "../../shared/agent-settings";
@@ -29,7 +30,20 @@ import { slashOpenerOf, type SlashEntry, type SlashSource } from "../../shared/s
 import type { ChatUpdateEvent, ChatViewState } from "../../shared/ipc-contract";
 import { ChatFeed, standardColdLoad, type ChatFeedOptions, type ChatFeedUpdate } from "../../shared/chat/feed";
 import { cachedRows, holdsCache, type CachedRows } from "../../shared/chat/cache-cover";
-import { approximateBytes, ChatShelf, ChatWarmGate, WarmingReader, warmLimit, warmPlan } from "../../shared/chat/shelf";
+import {
+  approximateBytes,
+  buildTailPatch,
+  ChatShelf,
+  ChatWarmGate,
+  orderWarmCandidates,
+  tailPatchMinPrefix,
+  WarmingReader,
+  warmLimit,
+  warmPlan,
+  type ChatTailPatch,
+  type WarmCandidate,
+  type WarmCandidateStatus,
+} from "../../shared/chat/shelf";
 import {
   agentFormat,
   chatSessionKey,
@@ -56,7 +70,8 @@ import type { FollowedSession } from "../../shared/pane-life";
 import { isCoreID } from "../../shared/core-ids";
 import { emptyTimeline, withoutFullDiffs, type ChatAttachment, type ChatImageBlob, type ChatTimeline } from "../../shared/chat/model";
 import type { HerdrHostBackend } from "../herdr/backend";
-import { isAgentPane, type AgentInfo, type TopologyPaneInfo } from "../herdr/wire";
+import { clearPaneSend } from "../herdr/send";
+import { isAgentPane, isArchived, type AgentInfo, type SessionTopology, type TopologyPaneInfo } from "../herdr/wire";
 import { agentKind, agentSession } from "../../shared/send-binding";
 import { ClearedChats, clearedMark } from "../../shared/chat/cleared";
 
@@ -65,6 +80,8 @@ export interface ChatHosts {
   backend(hostId: string): HerdrHostBackend | null;
   pane(hostId: string, paneId: string): TopologyPaneInfo | null;
   agent(hostId: string, paneId: string): AgentInfo | null;
+  /** The machine's last snapshot, or null; when present, liveAgentForPane scans its agents directly. */
+  topology?(hostId: string): SessionTopology | null;
   /** The machine's connection while it answers (a reconnect reads the user's settings again); absent: one connection. */
   connection?(hostId: string): number | null;
   /** The agent panes the sidebar lists, in its order (the ones to warm come from these). */
@@ -76,11 +93,11 @@ export interface ChatHosts {
 /** The launch cache as Chat uses it. */
 export interface ChatLaunchCache {
   /** The pane's cached chat (its newest items), or null. */
-  chat(hostId: string, paneId: string): ChatTimeline | null;
+  chat(hostId: string, paneId: string, sessionKey?: string | null): ChatTimeline | null;
   /** The machine shows its cached topology, no snapshot yet. */
   catchingUp(hostId: string): boolean;
   /** A live timeline on show (kept by reference; written later). */
-  noteChat(hostId: string, paneId: string, timeline: ChatTimeline): void;
+  noteChat(hostId: string, paneId: string, timeline: ChatTimeline, sessionKey?: string | null): void;
 }
 
 /** A feed and what it last said, shown in a window, kept paused on the shelf, or warming. */
@@ -208,8 +225,8 @@ export const warmRetryMs = 30_000;
  * finding (the rows come from beside that transcript): after that it is answered as before.
  */
 export const slashTranscriptWaitMs = 20_000;
-/** The warmed chats' timelines, kept beside the panes the user opened (two cold loads' worth, with room). */
-export const warmedByteBudget = 6 * 1_024 * 1_024;
+/** The warmed chats' timelines, kept beside the panes the user opened (four cold loads' worth, with room). */
+export const warmedByteBudget = 12 * 1_024 * 1_024;
 
 /** A window's page, as the service needs it (Electron's WebContents fits). */
 export interface ChatOwner {
@@ -285,6 +302,7 @@ type Resolution =
 export interface ChatShelfOptions {
   readonly capacity?: number;
   readonly byteBudget?: number;
+  readonly tailPatchMinPrefix?: number;
 }
 
 export interface ChatRetryOptions {
@@ -313,6 +331,8 @@ interface WindowChat {
   timeline: ChatTimeline;
   /** The feed's last update had read the transcript to its end. */
   caughtUp: boolean;
+  /** True only while an initial load or resume read is actively catching up (never while reconnecting or held in history). */
+  catchingUp: boolean;
   /** Retries of an unavailable feed since it last loaded, and when the next may run. */
   retries: number;
   retryAt: number;
@@ -340,6 +360,18 @@ interface WindowChat {
   cachedItems?: number;
   /** The launch cache it held when its window was hidden (null: none, or used, or another chat now). */
   held?: HeldCache | null;
+  /** Monotonic generation incremented on every full live snapshot sent to this window slot. */
+  patchEpoch: number;
+  /** Last live non-cache non-cleared timeline sent to this window slot, for compact tail patches. */
+  lastSent: {
+    readonly hostId: string;
+    readonly paneId: string;
+    readonly key: string | null;
+    readonly follow: number | undefined;
+    readonly epoch: string;
+    readonly earlier: ChatTimeline["earlier"];
+    readonly turns: ChatTimeline["turns"];
+  } | null;
 }
 
 /** A window's chat a picture is asked for: its machine and slot. */
@@ -358,6 +390,7 @@ export class ChatService {
   private readonly pausedOwners = new Set<number>();
   /** Windows whose Chats something covers (Settings over the panes): their feeds read on, in ordinary frames. */
   private readonly coveredOwners = new Set<number>();
+  private closingAll = false;
   /**
    * By `hostId|session key`: the feeds of the panes the user opened, kept paused for a quick way back;
    * the warmed ones beside them (paused too, not yet opened); those warming now.
@@ -398,6 +431,7 @@ export class ChatService {
   private readonly retryAfterMs: number;
   private readonly retryMaxMs: number;
   private readonly now: () => number;
+  private readonly patchMinPrefix: number;
   private readonly contextSettings: ContextSettings;
   /** The commands and skills folders' entries for the menu above the box (memory only). */
   private readonly slashFolders: SlashFolderEntries;
@@ -420,6 +454,7 @@ export class ChatService {
     this.retryAfterMs = retry.afterMs ?? 5_000;
     this.retryMaxMs = retry.maxMs ?? 60_000;
     this.now = retry.now ?? Date.now;
+    this.patchMinPrefix = shelf.tailPatchMinPrefix ?? tailPatchMinPrefix;
     this.contextSettings = new ContextSettings(this.now);
     this.slashFolders = new SlashFolderEntries(this.now);
   }
@@ -435,13 +470,14 @@ export class ChatService {
     if (chat.key === key && chat.feed === null) return;
     this.release(chat);
     chat.held = null;
+    chat.lastSent = null;
     chat.key = key;
     chat.state = { status: "loading" };
     chat.timeline = this.launchCache?.chat(chat.hostId, chat.paneId) ?? emptyTimeline;
     chat.fromCache = chat.timeline.turns.length > 0;
     chat.cachedItems = chat.fromCache ? itemCount(chat.timeline) : 0;
     chat.caughtUp = false;
-    this.emit(chat);
+    this.emit(chat, true);
   }
 
   /**
@@ -452,6 +488,14 @@ export class ChatService {
    */
   open(owner: ChatOwner, hostId: string, paneId: string, slot = "", follow?: number): void {
     let chat = this.windows.get(chatKey(owner.id, slot));
+    if (slot === "" && follow !== undefined && (chat === undefined || chat.hostId !== hostId || chat.paneId !== paneId || chat.follow !== follow)) {
+      for (const candidate of this.windows.values()) {
+        if (candidate.owner.id === owner.id && candidate.hostId === hostId && candidate.paneId === paneId && candidate.follow === follow) {
+          chat = candidate;
+          break;
+        }
+      }
+    }
     if (chat === undefined) {
       chat = {
         owner,
@@ -466,6 +510,7 @@ export class ChatService {
         state: { status: "idle" },
         timeline: emptyTimeline,
         caughtUp: false,
+        catchingUp: false,
         retries: 0,
         retryAt: 0,
         retrying: false,
@@ -476,19 +521,25 @@ export class ChatService {
         limitsKey: null,
         settingsScope: null,
         agentStatus: null,
+        patchEpoch: 0,
+        lastSent: null,
       };
       this.windows.set(chatKey(owner.id, slot), chat);
     }
     chat.follow = follow;
     if (chat.hostId === hostId && chat.paneId === paneId && chat.key !== null) {
+      chat.lastSent = null;
       this.apply(chat);
-      this.emit(chat);
+      this.emit(chat, true);
       this.shownChanged();
       return;
     }
+    const wasCatchingUp = chat.catchingUp;
+    const prevHostId = chat.hostId;
     chat.hostId = hostId;
     chat.paneId = paneId;
     chat.key = null;
+    chat.lastSent = null;
     // The launch cache on show was the pane before's (a feed that held it keeps it: release).
     if (chat.handle === null) {
       chat.fromCache = false;
@@ -496,6 +547,7 @@ export class ChatService {
     }
     this.apply(chat);
     this.shownChanged();
+    if (wasCatchingUp && (!chat.catchingUp || chat.hostId !== prevHostId)) this.prefetch();
   }
 
   /**
@@ -503,13 +555,17 @@ export class ChatService {
    * each one's feed is kept paused on the shelf.
    */
   close(owner: { readonly id: number }, slot?: string): void {
+    let releasedCatchingUp = false;
     for (const [key, chat] of Array.from(this.windows)) {
       if (chat.owner.id !== owner.id || (slot !== undefined && chat.slot !== slot)) continue;
+      if (chat.catchingUp) releasedCatchingUp = true;
       this.windows.delete(key);
       this.release(chat);
     }
     this.transcriptChanged();
     this.shownChanged();
+    this.syncWarmGatePriority();
+    if (releasedCatchingUp) this.prefetch();
   }
 
   /**
@@ -525,8 +581,10 @@ export class ChatService {
     if (paused === this.pausedOwners.has(owner.id)) return;
     const chats = Array.from(this.windows.values()).filter((chat) => chat.owner.id === owner.id);
     if (paused) {
+      let releasedCatchingUp = false;
       this.pausedOwners.add(owner.id);
       for (const chat of chats) {
+        if (chat.catchingUp) releasedCatchingUp = true;
         // The launch cache it holds stays with the chat while hidden, whether or not its feed does.
         const handle = chat.handle;
         const items = chat.cachedItems ?? 0;
@@ -534,8 +592,10 @@ export class ChatService {
           handle !== null && chat.fromCache === true && items > 0 ? { timeline: chat.timeline, items, shelfKey: handle.shelfKey, arrival: handle.arrival } : null;
         this.release(chat);
         chat.key = null;
+        chat.lastSent = null;
       }
       this.shownChanged();
+      if (releasedCatchingUp) this.prefetch();
       return;
     }
     this.pausedOwners.delete(owner.id);
@@ -588,11 +648,21 @@ export class ChatService {
       );
       if (live === undefined) return;
       const run = this.observeRun(hostId, paneId);
-      if (!this.clearedChats.start(hostId, paneId, session, run, agentSession(this.hosts.agent(hostId, paneId)), clearedMark(live.timeline))) return;
+      if (!this.clearedChats.start(hostId, paneId, session, run, agentSession(this.liveAgentForPane(hostId, paneId)), clearedMark(live.timeline))) return;
       this.emitPane(hostId, paneId);
     } catch {
       // Contained: the clear is only not shown.
     }
+  }
+
+  /** The live (non-archived) agent in `paneId` on `hostId`, or null. */
+  private liveAgentForPane(hostId: string, paneId: string): AgentInfo | null {
+    const topology = this.hosts.topology?.(hostId);
+    if (topology !== undefined && topology !== null) {
+      return topology.agents.find((agent) => agent.paneID === paneId && !isArchived(agent)) ?? null;
+    }
+    const agent = this.hosts.agent(hostId, paneId);
+    return agent !== null && !isArchived(agent) ? agent : null;
   }
 
   /** Every window's Chat of the pane is sent again (its cleared state began or ended), each on its own. */
@@ -612,7 +682,7 @@ export class ChatService {
     return this.clearedChats.keys().filter(({ hostId, paneId }) => {
       const run = this.observeRun(hostId, paneId);
       const gone = this.hosts.pane(hostId, paneId) === null;
-      return this.clearedChats.observe(hostId, paneId, gone ? null : run, agentSession(this.hosts.agent(hostId, paneId)));
+      return this.clearedChats.observe(hostId, paneId, gone ? null : run, agentSession(this.liveAgentForPane(hostId, paneId)));
     });
   }
 
@@ -628,7 +698,7 @@ export class ChatService {
       }
       this.apply(chat);
       // A turn that ended reads Grok's files once (its last bytes may sit inside the throttle).
-      const status = this.hosts.agent(chat.hostId, chat.paneId)?.agentStatus ?? null;
+      const status = this.liveAgentForPane(chat.hostId, chat.paneId)?.agentStatus ?? null;
       if (chat.agentStatus === "working" && status !== "working") void chat.handle?.refreshGrok();
       chat.agentStatus = status;
     }
@@ -637,6 +707,37 @@ export class ChatService {
     this.dropEndedRuns();
     this.prefetch();
     this.shownChanged();
+  }
+
+  /** The transcript path already known to a live/shelved/warmed feed for this pane (and exact session when given), or null. */
+  transcriptPath(hostId: string, paneId: string, session?: string | null): string | null {
+    const backend = this.hosts.backend(hostId);
+    const matchesSession = (handle: FeedHandle | null): string | null => {
+      const path = handle?.feed.path ?? null;
+      if (path === null) return null;
+      if (backend !== null && handle?.backend !== backend) return null;
+      if (session !== undefined && session !== null && session !== "" && handle?.scope.session !== session) {
+        return null;
+      }
+      return path;
+    };
+    for (const chat of this.windows.values()) {
+      if (chat.hostId !== hostId || chat.paneId !== paneId) continue;
+      const found = matchesSession(chat.handle);
+      if (found !== null) return found;
+    }
+    if (session !== undefined && session !== null && session !== "") {
+      for (const shelf of [this.shelf, this.warmed]) {
+        for (const key of shelf.keys) {
+          if (!key.startsWith(`${hostId}|`)) continue;
+          const handle = shelf.peek(key);
+          if (handle !== null && handle !== undefined && (backend === null || handle.backend === backend) && handle.scope.session === session && handle.feed.path !== null) {
+            return handle.feed.path;
+          }
+        }
+      }
+    }
+    return null;
   }
 
   /** The Chats on screen now: followed, their windows in sight and not gone. */
@@ -658,13 +759,26 @@ export class ChatService {
 
   /** Stops every chat: the windows', the kept, the warmed and the warming feeds. */
   closeAll(): void {
-    for (const chat of Array.from(this.windows.values())) this.close(chat.owner);
-    this.pausedOwners.clear();
-    const warming = [...this.warming.values()];
-    this.warming.clear();
-    for (const handle of [...this.shelf.removeAll(() => true), ...this.warmed.removeAll(() => true), ...warming]) this.stopHandle(handle);
-    this.blobImages.clear();
-    this.blobImageBytes = 0;
+    this.closingAll = true;
+    try {
+      const backends = new Set<HerdrHostBackend>();
+      for (const chat of Array.from(this.windows.values())) {
+        if (chat.backend !== null) backends.add(chat.backend);
+        this.close(chat.owner);
+      }
+      this.pausedOwners.clear();
+      const warming = [...this.warming.values()];
+      this.warming.clear();
+      for (const handle of [...this.shelf.removeAll(() => true), ...this.warmed.removeAll(() => true), ...warming]) {
+        backends.add(handle.backend);
+        this.stopHandle(handle);
+      }
+      for (const backend of backends) clearPaneSend(backend);
+      this.blobImages.clear();
+      this.blobImageBytes = 0;
+    } finally {
+      this.closingAll = false;
+    }
   }
 
   /** The feeds of the panes the user opened kept paused, by `hostId|session key`, the least recently kept first (tests). */
@@ -687,34 +801,98 @@ export class ChatService {
     return [...this.warming.keys()];
   }
 
+  /** Priority bucket and activity timestamp for warming a pane, or null if not warm-eligible. */
+  private warmPriorityOf(hostId: string, paneId: string): { readonly status: WarmCandidateStatus; readonly activityAt: number } | null {
+    const agent = this.liveAgentForPane(hostId, paneId);
+    if (agent === null) return null;
+    const pane = this.hosts.pane(hostId, paneId);
+    const raw = agent.agentStatus;
+    let status: WarmCandidateStatus;
+    if (raw === "blocked" || raw === "needs_you" || agent.inputPending === true || pane?.agentStatus === "blocked") {
+      status = "needs_you";
+    } else if (raw === "working") {
+      status = "working";
+    } else if (raw === "done") {
+      status = "done";
+    } else {
+      return null;
+    }
+    const rawActivity = agent.lastCompletedTurn?.completedUnixMs ?? agent.statusSinceUnixMs ?? agent.completionSeq ?? agent.stateChangeSeq ?? 0;
+    const activityAt = typeof rawActivity === "bigint" ? Number(rawActivity) : Number(rawActivity);
+    return { status, activityAt: Number.isFinite(activityAt) ? activityAt : 0 };
+  }
+
   /**
-   * Warms the panes the sidebar shows working or just finished (`agentPanes`, in its order):
-   * not on show, not kept, not warming, at most two at once, each one's reads through its machine's gate.
-   * Once loaded a warmed feed is kept paused beside the panes the user opened (two of them at most: it never
+   * Warms the panes the sidebar shows needing you, working, or recently finished (`agentPanes`),
+   * prioritized needs_you -> working -> most recently active done: not on show, not kept, not warming,
+   * at most four at once, each one's reads through its machine's gate.
+   * Once loaded a warmed feed is kept paused beside the panes the user opened (four of them at most: it never
    * pushes one of theirs out); a window that opens it takes it as it is, warming or warmed. A warmed pane that
-   * is no longer working or just finished goes, making room.
+   * is no longer eligible goes, making room.
    */
   prefetch(): void {
+    if (this.closingAll) return;
     const panes = this.hosts.agentPanes?.() ?? [];
-    const candidates = new Map<string, { hostId: string; paneId: string; resolution: Extract<Resolution, { kind: "session" }>; backend: HerdrHostBackend }>();
+    const candidates = new Map<
+      string,
+      { hostId: string; paneId: string; resolution: Extract<Resolution, { kind: "session" }>; backend: HerdrHostBackend; status: WarmCandidateStatus }
+    >();
+    const warmCandidates: WarmCandidate[] = [];
     for (const { hostId, paneId } of panes) {
-      const status = this.hosts.agent(hostId, paneId)?.agentStatus;
-      if (status !== "working" && status !== "done") continue;
+      const priority = this.warmPriorityOf(hostId, paneId);
+      if (priority === null) continue;
       const resolution = this.resolve(hostId, paneId);
       const backend = this.hosts.backend(hostId);
       if (resolution.kind !== "session" || backend === null || backend.transcripts() === null) continue;
       // A follow that ended on a moved ownership is not warmed either.
       if (this.ownershipMovedHolds(hostId, paneId, resolution)) continue;
       const key = `${hostId}|${resolution.key}`;
-      if (!candidates.has(key)) candidates.set(key, { hostId, paneId, resolution, backend });
+      if (!candidates.has(key)) {
+        candidates.set(key, { hostId, paneId, resolution, backend, status: priority.status });
+        warmCandidates.push({ key, status: priority.status, activityAt: priority.activityAt });
+      }
     }
     for (const gone of this.warmed.removeAll((key) => !candidates.has(key))) this.stopHandle(gone);
     if (candidates.size === 0) return;
     const shown = new Set<string>();
-    for (const chat of this.windows.values()) if (chat.handle !== null) shown.add(chat.handle.shelfKey);
+    const catchingUpHosts = new Set<string>();
+    for (const chat of this.windows.values()) {
+      if (chat.handle !== null) shown.add(chat.handle.shelfKey);
+      if (chat.owner.isDestroyed() || this.pausedOwners.has(chat.owner.id) || chat.handle === null) continue;
+      if (chat.catchingUp && chat.feed?.reconnecting !== true && !chat.timeline.newerWaiting) {
+        catchingUpHosts.add(chat.hostId);
+      }
+    }
+    this.syncWarmGatePriority(catchingUpHosts);
     const now = this.now();
     for (const [key, at] of this.warmHeldOff) if (now - at >= warmRetryMs) this.warmHeldOff.delete(key);
-    const eligible = [...candidates.keys()].filter((key) => !this.warmHeldOff.has(key));
+    const ordered = orderWarmCandidates(warmCandidates);
+    // Apply host deferral before eviction ranking and scheduling so a deferred host
+    // can never evict a warmed pane on another host and trigger repeated re-warms.
+    const eligible = ordered.filter(
+      (key) => !this.warmHeldOff.has(key) && !catchingUpHosts.has(candidates.get(key)!.hostId),
+    );
+    const activeSet = new Set(eligible.filter((key) => !shown.has(key) && !this.shelf.keys.includes(key)).slice(0, warmLimit));
+    const priorityRank = (status: WarmCandidateStatus): number => (status === "needs_you" ? 0 : status === "working" ? 1 : 2);
+    // Allow higher-priority candidates (e.g. a newly needs_you pane) to reclaim warmed slots held by lower-priority panes.
+    if (this.warmed.count >= warmLimit) {
+      let bestWaitingRank = 99;
+      for (const key of activeSet) {
+        if (this.warmed.peek(key) !== undefined || this.warming.has(key)) continue;
+        const candidate = candidates.get(key);
+        if (candidate !== undefined) bestWaitingRank = Math.min(bestWaitingRank, priorityRank(candidate.status));
+      }
+      if (bestWaitingRank < 99) {
+        for (const key of this.warmed.keys) {
+          if (activeSet.has(key)) continue;
+          const candidate = candidates.get(key);
+          if (candidate !== undefined && priorityRank(candidate.status) > bestWaitingRank) {
+            const gone = this.warmed.take(key);
+            if (gone !== undefined) this.stopHandle(gone);
+          }
+        }
+      }
+    }
     const kept = new Set([...this.shelf.keys, ...this.warmed.keys]);
     const picked = warmPlan(eligible, shown, kept, new Set(this.warming.keys()), Math.max(0, warmLimit - this.warmed.count));
     for (const key of picked) {
@@ -875,7 +1053,7 @@ export class ChatService {
 
   private resolve(hostId: string, paneId: string): Resolution {
     const pane = this.hosts.pane(hostId, paneId);
-    const agent = this.hosts.agent(hostId, paneId);
+    const agent = this.liveAgentForPane(hostId, paneId);
     const unavailable = (state: ChatViewState): Resolution => ({ kind: "unavailable", state, key: JSON.stringify(state) });
     // Every snapshot of the pane counts for its runs (one without an agent ends the run).
     this.observeRun(hostId, paneId);
@@ -897,7 +1075,7 @@ export class ChatService {
     // never takes a session its Grok peers name, and one another unnamed Grok pane shares is refused.
     const peerIDs = (this.hosts.hostAgentPanes?.(hostId) ?? []).filter((peerId) => peerId !== paneId);
     const agents = [paneId, ...peerIDs].flatMap((id) => {
-      const info = id === paneId ? agent : this.hosts.agent(hostId, id);
+      const info = id === paneId ? agent : this.liveAgentForPane(hostId, id);
       return info === null ? [] : [{ ...info, paneID: id }];
     });
     const panes = [paneId, ...peerIDs].flatMap((id) => {
@@ -998,7 +1176,7 @@ export class ChatService {
   /** The pane's agent run by the latest snapshot (a new one after none ran, or in another terminal). */
   private observeRun(hostId: string, paneId: string): PaneRun {
     const pane = this.hosts.pane(hostId, paneId);
-    const agent = this.hosts.agent(hostId, paneId);
+    const agent = this.liveAgentForPane(hostId, paneId);
     const running = (agent?.agent !== undefined && agent.agent !== "") || (pane !== null && isAgentPane(pane));
     const terminalID = agent?.terminalID !== undefined && agent.terminalID !== "" ? agent.terminalID : (pane?.terminalID ?? "");
     const key = `${hostId}|${paneId}`;
@@ -1023,7 +1201,13 @@ export class ChatService {
    * recorded before any later run is resolved, and a kept named binding of a run that ended goes.
    */
   private observeKnownRuns(): void {
-    for (const run of Array.from(this.runs.values())) this.observeRun(run.hostId, run.paneId);
+    for (const run of Array.from(this.runs.values())) {
+      this.observeRun(run.hostId, run.paneId);
+      if (this.hosts.pane(run.hostId, run.paneId) === null) {
+        const backend = this.hosts.backend(run.hostId);
+        if (backend !== null) clearPaneSend(backend, run.paneId);
+      }
+    }
     for (const [key, kept] of Array.from(this.namedRuns)) {
       const now = this.runs.get(key);
       if (now === undefined || !now.running || now.terminalID !== kept.terminalID || now.generation !== kept.generation) this.namedRuns.delete(key);
@@ -1139,6 +1323,8 @@ export class ChatService {
     } else {
       kept = this.adopt(shelfKey, backend!, arrival);
       this.release(chat);
+      // The handle is changing (new session, new run, or reconnected backend): force a full snapshot next.
+      chat.lastSent = null;
       // The same session's feed of an earlier run (or another backend) is not kept for later.
       if (showing !== null && showing.shelfKey === shelfKey && this.shelf.peek(shelfKey) === showing) {
         this.shelf.take(shelfKey);
@@ -1189,15 +1375,23 @@ export class ChatService {
         chat.fromCache = true;
         chat.cachedItems = held.items;
       }
-      // A paused feed reads on from where it was: caught up again only once read (resume says so).
-      // One still warming keeps what it last said of its newest (as the Swift app does).
+      // A paused feed reads on from where it was: caught up again only once read (resume says so),
+      // unless it is intentionally held in older history (`newerWaiting`) or reconnecting, in which
+      // case it must not block same-host sibling warming.
       chat.caughtUp = !kept.feed.isPaused && kept.feed.caughtUp;
+      const heldOrReconnecting = kept.feed.reconnecting === true || kept.last.timeline.newerWaiting === true;
+      chat.catchingUp =
+        !heldOrReconnecting &&
+        (kept.feed.isPaused || (!kept.feed.caughtUp && (kept.last.state.status === "loading" || kept.last.state.status === "live")));
       // A window back in sight keeps what it showed over a "loading".
       if (!chat.resuming || kept.last.state.status !== "loading") this.emit(chat);
       kept.feed.resume();
       // A Chat back on show reads Grok's files once (a new feed reads them on its first read).
       void kept.refreshGrok();
+    } else {
+      chat.catchingUp = true;
     }
+    this.syncWarmGatePriority();
     // A kept feed that reads (or loads) for this key (the same session)
     // reads on: it is started again with its own follow's folders, which the feed takes as the follow it has,
     // not the pane's folders now (which would start it over). Its folder check stands; the mismatch retry
@@ -1309,6 +1503,7 @@ export class ChatService {
     chat.handle = null;
     chat.feed = null;
     chat.backend = null;
+    chat.catchingUp = false;
     chat.settings = null;
     chat.settingsDue = false;
     chat.limits = null;
@@ -1390,7 +1585,7 @@ export class ChatService {
   /** The pane's terminal and agent session by the latest snapshot. */
   private scopeOf(hostId: string, paneId: string): SettingsScope {
     const pane = this.hosts.pane(hostId, paneId);
-    const session = this.hosts.agent(hostId, paneId)?.agentSession?.value;
+    const session = this.liveAgentForPane(hostId, paneId)?.agentSession?.value;
     return { terminalID: pane?.terminalID ?? "", session: session === undefined || session === "" ? null : session };
   }
 
@@ -1454,7 +1649,7 @@ export class ChatService {
     const chat = matching.find((each) => each.settings !== null) ?? matching[0];
     if (chat === undefined) return null;
     const pane = this.hosts.pane(hostId, paneId);
-    const agent = this.hosts.agent(hostId, paneId);
+    const agent = this.liveAgentForPane(hostId, paneId);
     const kind = agentKind(agent, pane);
     const opener = slashOpenerOf(kind, character, word);
     if (opener === null) return null;
@@ -1485,7 +1680,7 @@ export class ChatService {
    * transcript (Antigravity CLI's folders, Codex's commands) or the Chat is not finding one now.
    */
   private transcriptRead(owner: ChatOwner, hostId: string, paneId: string, character: string, word: boolean): Promise<void> {
-    const opener = slashOpenerOf(agentKind(this.hosts.agent(hostId, paneId), this.hosts.pane(hostId, paneId)), character, word);
+    const opener = slashOpenerOf(agentKind(this.liveAgentForPane(hostId, paneId), this.hosts.pane(hostId, paneId)), character, word);
     if (opener === null || opener.source === "agy" || opener.source === "codex-commands") return Promise.resolve();
     const finding = (): boolean =>
       Array.from(this.windows.values()).some(
@@ -1529,7 +1724,7 @@ export class ChatService {
   private settingsOf(chat: WindowChat): PaneSettings | null {
     if (chat.settings === null || chat.feed === null || chat.settingsScope === null) return null;
     const pane = this.hosts.pane(chat.hostId, chat.paneId);
-    const agent = this.hosts.agent(chat.hostId, chat.paneId);
+    const agent = this.liveAgentForPane(chat.hostId, chat.paneId);
     this.loadLimits(chat, chat.settings, agent?.cwd ?? pane?.cwd ?? null);
     return { ...chat.settings.settings, scope: chat.settingsScope, limits: chat.limits };
   }
@@ -1612,7 +1807,12 @@ export class ChatService {
       chat.retrying = false;
       const same =
         update.state.status === "unavailable" && chat.state.status === "unavailable" && update.state.reason === chat.state.reason && update.state.folder === chat.state.folder;
-      if (same) return;
+      if (same) {
+        const wasCatchingUp = chat.catchingUp;
+        chat.catchingUp = false;
+        if (wasCatchingUp) this.prefetch();
+        return;
+      }
     }
     // The cached chat stays on show until the feed's first read lands.
     if (chat.fromCache === true && update.state.status === "loading" && update.timeline.turns.length === 0) return;
@@ -1621,10 +1821,13 @@ export class ChatService {
     // the rest, and never cached and live rows together. Nothing of the live read is kept for the next launch
     // meanwhile; lines written meanwhile show with the hand-over.
     if (chat.fromCache === true && update.state.status === "live" && holdsCache(this.cachedOf(chat), update.timeline, update.loadRows ?? null)) {
+      const wasCatchingUp = chat.catchingUp;
       const changed = chat.state.status !== "live" || chat.caughtUp;
       chat.state = update.state;
       chat.caughtUp = false;
+      if (update.reconnecting === true || update.timeline.newerWaiting === true) chat.catchingUp = false;
       if (changed) this.emit(chat);
+      if (wasCatchingUp && !chat.catchingUp) this.prefetch();
       return;
     }
     chat.fromCache = false;
@@ -1634,10 +1837,52 @@ export class ChatService {
       chat.retryAt = 0;
       this.launchCache?.noteChat(chat.hostId, chat.paneId, update.timeline);
     }
+    const wasCatchingUp = chat.catchingUp;
     chat.state = update.state;
     chat.timeline = update.timeline;
     chat.caughtUp = update.caughtUp === true;
+    if (update.state.status === "live") {
+      if (chat.caughtUp || update.reconnecting === true || update.timeline.newerWaiting === true) {
+        chat.catchingUp = false;
+      }
+    } else if (update.state.status === "unavailable" || update.state.status === "idle") {
+      chat.catchingUp = false;
+    }
     this.emit(chat);
+    if (wasCatchingUp && !chat.catchingUp) {
+      this.syncWarmGatePriority();
+      this.prefetch();
+    }
+  }
+
+  /** Hosts currently marked priority on `this.gate` so background warming yields to active visible catch-up. */
+  private readonly priorityGateHosts = new Set<string>();
+
+  private syncWarmGatePriority(known?: ReadonlySet<string>): void {
+    const active =
+      known ??
+      (() => {
+        const set = new Set<string>();
+        for (const chat of this.windows.values()) {
+          if (chat.owner.isDestroyed() || this.pausedOwners.has(chat.owner.id) || chat.handle === null) continue;
+          if (chat.catchingUp && chat.feed?.reconnecting !== true && !chat.timeline.newerWaiting) {
+            set.add(chat.hostId);
+          }
+        }
+        return set;
+      })();
+    for (const host of active) {
+      if (!this.priorityGateHosts.has(host)) {
+        this.priorityGateHosts.add(host);
+        this.gate.setPriorityHost(host, true);
+      }
+    }
+    for (const host of this.priorityGateHosts) {
+      if (!active.has(host)) {
+        this.priorityGateHosts.delete(host);
+        this.gate.setPriorityHost(host, false);
+      }
+    }
   }
 
   /** The launch cache on show (`fromCache`): its rows (the timeline on show), counted as `cachedItems`. */
@@ -1648,17 +1893,20 @@ export class ChatService {
   /** A state of the service's own (not an agent, no session, no reader): no feed runs. */
   private showOwn(chat: WindowChat, state: ChatViewState, key: string): void {
     if (chat.key === key && chat.feed === null) return;
+    const releasedCatchingUp = chat.catchingUp;
     this.release(chat);
     chat.held = null;
+    chat.lastSent = null;
     chat.key = key;
     chat.state = state;
     chat.timeline = emptyTimeline;
     chat.caughtUp = false;
     chat.fromCache = false;
-    this.emit(chat);
+    this.emit(chat, true);
+    if (releasedCatchingUp) this.prefetch();
   }
 
-  private emit(chat: WindowChat): void {
+  private emit(chat: WindowChat, forceFull = false): void {
     this.transcriptChanged();
     if (chat.owner.isDestroyed()) return;
     chat.settingsDue = false;
@@ -1668,11 +1916,52 @@ export class ChatService {
     // from the feed or the launch cache, only the cleared line (the feed reads on as before; nothing is changed). A
     // live read showing the conversation going on past the clear's mark ends it: shown again, whole, in every window.
     const status = chat.state.status;
-    const named = agentSession(this.hosts.agent(chat.hostId, chat.paneId));
+    const named = agentSession(this.liveAgentForPane(chat.hostId, chat.paneId));
     const readLive = status === "live" && chat.fromCache !== true;
     const wentOn = readLive && this.clearedChats.read(chat.hostId, chat.paneId, named, chat.timeline);
     const cleared = status === "live" || status === "loading" ? this.clearedChats.shown(chat.hostId, chat.paneId, named) : null;
-    const event: ChatUpdateEvent =
+    const shown = withoutFullDiffs(chat.timeline);
+    let tailPatch: ChatTailPatch | null = null;
+    let tailEpoch: string | undefined;
+    if (
+      !forceFull &&
+      cleared === null &&
+      readLive &&
+      shown.earlier !== "loading" &&
+      chat.lastSent !== null &&
+      chat.lastSent.hostId === chat.hostId &&
+      chat.lastSent.paneId === chat.paneId &&
+      chat.lastSent.key === chat.key &&
+      chat.lastSent.follow === chat.follow &&
+      chat.lastSent.earlier === shown.earlier
+    ) {
+      tailPatch = buildTailPatch(chat.lastSent.turns, shown, chat.lastSent.epoch, this.patchMinPrefix);
+      if (tailPatch !== null) {
+        chat.lastSent = {
+          ...chat.lastSent,
+          turns: [...chat.lastSent.turns.slice(0, tailPatch.basePrefixCount), ...tailPatch.tailTurns],
+        };
+      }
+    }
+    if (tailPatch === null) {
+      chat.patchEpoch += 1;
+      if (cleared === null && readLive) {
+        const nextEpoch = `${chat.hostId}|${chat.paneId}|${chat.key ?? ""}|${chat.follow ?? ""}|${chat.patchEpoch}`;
+        tailEpoch = nextEpoch;
+        chat.lastSent = {
+          hostId: chat.hostId,
+          paneId: chat.paneId,
+          key: chat.key,
+          follow: chat.follow,
+          epoch: nextEpoch,
+          earlier: shown.earlier,
+          turns: shown.turns,
+        };
+      } else {
+        chat.lastSent = null;
+      }
+    }
+    const event = (
       cleared !== null
         ? {
             hostId: chat.hostId,
@@ -1684,19 +1973,32 @@ export class ChatService {
             ...(chat.caughtUp ? { caughtUp: true } : {}),
             cleared,
             // Its rows under the line, read live: the messages sent before the clear are still proved by them.
-            ...(readLive ? { feed: withoutFullDiffs(chat.timeline) } : {}),
+            ...(readLive ? { feed: shown } : {}),
           }
-        : {
-            hostId: chat.hostId,
-            paneId: chat.paneId,
-            state: chat.state,
-            timeline: withoutFullDiffs(chat.timeline),
-            ...(settings === null ? {} : { settings }),
-            ...(followed === null ? {} : { followed }),
-            // Said only once true (the live row starts then).
-            ...(chat.caughtUp ? { caughtUp: true } : {}),
-            ...(chat.fromCache === true ? { catchingUp: true } : {}),
-          };
+        : tailPatch !== null
+          ? {
+              hostId: chat.hostId,
+              paneId: chat.paneId,
+              state: chat.state,
+              timeline: { ...shown, turns: [] },
+              tailPatch,
+              ...(settings === null ? {} : { settings }),
+              ...(followed === null ? {} : { followed }),
+              ...(chat.caughtUp ? { caughtUp: true } : {}),
+            }
+          : {
+              hostId: chat.hostId,
+              paneId: chat.paneId,
+              state: chat.state,
+              timeline: shown,
+              ...(tailEpoch === undefined ? {} : { tailEpoch }),
+              ...(settings === null ? {} : { settings }),
+              ...(followed === null ? {} : { followed }),
+              // Said only once true (the live row starts then).
+              ...(chat.caughtUp ? { caughtUp: true } : {}),
+              ...(chat.fromCache === true ? { catchingUp: true } : {}),
+            }
+    ) as ChatUpdateEvent;
     try {
       chat.owner.send(this.channel, chat.follow === undefined ? event : { ...event, follow: chat.follow });
     } finally {

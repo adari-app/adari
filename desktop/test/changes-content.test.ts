@@ -1,5 +1,5 @@
 // An agent's Changes as rows in every state and the words
-// (HerdrCompanionTests CompanionChangesModelTests: testLoadingRowsThenEveryPart,
+// (CompanionChangesModelTests: testLoadingRowsThenEveryPart,
 // testNotARepositoryHasNoCommits, testEmptyEverywhere,
 // testFailedReadsOfferTryAgain, testAFolderWhoseGitRunsAFilterSaysSo,
 // testOfflineSaysSoAndShowsNoGit, testGrokIsGitOnlyAndASharedFolderSaysWho,

@@ -6,10 +6,72 @@
 // count, nor a subagent's, which the cache never keeps); or once the read back stops (its byte bound, the file's
 // start, a failure).
 
-import type { ChatItem, ChatTimeline } from "./model";
+import type { ChatItem, ChatTimeline, ChatToolDetail } from "./model";
 
 /** The most UTF-8 bytes the launch cache keeps of one text: a longer one is saved cut back to its first bytes. */
 export const savedTextBytes = 64 * 1_024;
+/** The most UTF-8 bytes the launch cache keeps of a one-line tool result summary. */
+export const cachedResultSummaryBytes = 120;
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+
+function stripControlChars(text: string): string {
+  let out = "";
+  let spacePending = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      if (out.length > 0) spacePending = true;
+    } else {
+      if (spacePending) {
+        out += " ";
+        spacePending = false;
+      }
+      out += text[i]!;
+    }
+  }
+  return out.trim();
+}
+
+/**
+ * Projects a tool row's right-hand summary into a safe, redacted, single-line string bounded to
+ * `cachedResultSummaryBytes` UTF-8 bytes (cut at a whole character boundary), or null when empty.
+ */
+export function safeCachedResultSummary(summary: string | null, redact: (text: string) => string = (text) => text): string | null {
+  if (summary === null) return null;
+  const firstLine = summary.split(/[\r\n]/, 1)[0] ?? "";
+  const cleaned = stripControlChars(firstLine);
+  if (cleaned.length === 0) return null;
+  const redacted = stripControlChars(redact(cleaned));
+  if (redacted.length === 0) return null;
+  const encoded = utf8Encoder.encode(redacted);
+  if (encoded.length <= cachedResultSummaryBytes) return redacted;
+  let end = cachedResultSummaryBytes;
+  while (end > 0 && (encoded[end]! & 0xc0) === 0x80) end -= 1;
+  const cut = utf8Decoder.decode(encoded.subarray(0, end)).trimEnd();
+  return cut.length > 0 ? cut : null;
+}
+
+/**
+ * Projects a tool detail for the launch cache: preserves only numeric diff added/removed line counts
+ * (no files, hunks, args, commands, or outputs). All other detail kinds become `{ type: "none" }`.
+ */
+export function safeCachedToolDetail(detail: ChatToolDetail): ChatToolDetail {
+  if (detail.type !== "diff") return { type: "none" };
+  const added = Number.isFinite(detail.diff.added) && detail.diff.added >= 0 ? Math.trunc(detail.diff.added) : 0;
+  const removed = Number.isFinite(detail.diff.removed) && detail.diff.removed >= 0 ? Math.trunc(detail.diff.removed) : 0;
+  return {
+    type: "diff",
+    diff: {
+      files: [],
+      added,
+      removed,
+      lines: [],
+      moreLines: 0,
+    },
+  };
+}
 
 /** The launch cache on show: its row count, and its rows oldest first (none: a count alone, nothing to prove by). */
 export interface CachedRows {
@@ -38,6 +100,7 @@ function shownWords(item: ChatItem): string | null {
       return item.value.toolName;
     case "agents":
     case "agentMessage":
+    case "thinking":
       return null;
   }
 }

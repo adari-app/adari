@@ -1073,10 +1073,11 @@ describe("during-turn open views, one-Esc budget, non-blocking answer reads, and
     expect(second.refused).toBe(agyViewOpenText);
     expect(directKeys).toEqual([["Escape"]]);
 
-    // End-to-end IPC Compact: ready() closes view 1 with 1 Esc, then sendRead sees view 2 -> zero second Esc, nothing typed.
+    // Compact checks the box in ready(). A second view on the Esc confirmation must stop the write.
     registered.handles.clear();
     const writes: [string, unknown][] = [];
     let readyReadCount = 0;
+    const sendRead = vi.fn(async () => idle119);
     const backend = {
       prompt: async () => undefined,
       sendInput: async () => undefined,
@@ -1085,7 +1086,7 @@ describe("during-turn open views, one-Esc budget, non-blocking answer reads, and
       promptIO: () => ({
         paneRead: async () => {
           readyReadCount += 1;
-          return readyReadCount === 1 ? contextView119 : idle119;
+          return readyReadCount === 1 ? contextView119 : contextView201;
         },
         paneSendKeys: async (_p: string, keys: readonly string[]) => void writes.push(["pane_keys", [...keys]]),
       }),
@@ -1104,8 +1105,7 @@ describe("during-turn open views, one-Esc budget, non-blocking answer reads, and
         agent: () => agent,
         run: () => ({ connection: 1, arrival: 1 }),
       },
-      // sendBound's pre-send read sees a second view after ready() already closed the first!
-      prompts: { sendRead: async () => contextView201 },
+      prompts: { sendRead },
       pickSettleMs: 0,
       chat: {},
       terminals: {},
@@ -1113,6 +1113,8 @@ describe("during-turn open views, one-Esc budget, non-blocking answer reads, and
     const event = { senderFrame: { url: `${APP_ORIGIN}/index.html` }, sender: { isDestroyed: () => false, send: () => undefined } };
     const binding: SendBinding = { terminalID: "t1", isAgent: true, kind: "agy", session: "s1", run: { connection: 1, arrival: 1 } };
     await expect(registered.handles.get(IPC.paneSend)!(event, "h1", "p1", "/compact", { ...binding, atPromptOnly: true })).rejects.toThrow(agyViewOpenText);
+    expect(readyReadCount).toBe(3);
+    expect(sendRead).not.toHaveBeenCalled();
     expect(writes).toEqual([["agent_keys", ["Escape"]]]);
   });
 

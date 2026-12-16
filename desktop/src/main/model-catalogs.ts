@@ -46,7 +46,6 @@ import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
-  agyBuiltIn,
   agyFallbackLine,
   agyLacksListCommand,
   agySshSignInReason,
@@ -54,10 +53,10 @@ import {
   borrowedLine,
   builtInCatalog,
   agyKeptLine,
+  catalogAgents,
   catalogErrorLine,
   catalogModelFields,
   catalogPolicy,
-  claudeFallback,
   claudeFallbackLine,
   cleanLabel,
   firstPlainLine,
@@ -80,6 +79,8 @@ import {
   type CatalogView,
   type ListCommand,
 } from "../shared/model-catalog";
+import { bundledModels, catalogByteLimit, safeCatalogModel, type ModelsCatalogV1 } from "../shared/dynamic-catalog";
+import { writePrivateJson } from "./catalog-service";
 import { OutputCollector, withDeadline, type RemoteCommand, type RemoteCommandRunner } from "../shared/remote-command";
 
 // MARK: - runs
@@ -240,16 +241,22 @@ const usualFolders = `PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/
  * token in each). Builtins are written `\printf` and `\command` and the
  * tools by their paths, so an alias in the user's startup files does not change them.
  */
-function listBody(command: ListCommand, markers: ListMarkers): string {
+function listRunBody(command: ListCommand, markers: ListMarkers): string {
   const run = `"$P" ${command.args.map(quote).join(" ")}`.trimEnd();
   const feed = command.stdin === null ? `${run} </dev/null` : `\\printf '%s\\n' ${quote(command.stdin)} | ${run}`;
   return (
-    `P=${quote(command.program)}; case "$P" in "~/"*) P="$HOME/\${P#"~/"}";; esac; ` +
-    `\\command -v "$P" >/dev/null 2>&1 || { \\printf '\\n%s\\n' ${quote(markers.missing)}; exit 0; }; ` +
     `\\printf '\\n%s\\n' ${quote(markers.begin)}; ` +
     `exec 3>&1; E=$(${feed} 2>&1 1>&3 3>&-); C=$?; exec 3>&-; ` +
     `\\printf '\\n%s %s\\n' ${quote(markers.exit)} "$C"; ` +
     `[ "$C" = 0 ] || \\printf '%s\\n' "$E" | /usr/bin/head -c ${maxSaidBytes} | /usr/bin/sed -e '/^[[:space:]]*$/d' -e ${quote(`s/^/${markers.error} /`)} | /usr/bin/head -n 3`
+  );
+}
+
+function listBody(command: ListCommand, markers: ListMarkers): string {
+  return (
+    `P=${quote(command.program)}; case "$P" in "~/"*) P="$HOME/\${P#"~/"}";; esac; ` +
+    `\\command -v "$P" >/dev/null 2>&1 || { \\printf '\\n%s\\n' ${quote(markers.missing)}; exit 0; }; ` +
+    listRunBody(command, markers)
   );
 }
 
@@ -275,8 +282,12 @@ function oneFrameCheck(markers: ListMarkers): string {
  */
 export function remoteListCommand(agent: CatalogAgent, command: ListCommand, token: string): RemoteCommand {
   const markers = listMarkers(token);
+  const runBody = listRunBody(command, markers);
   const body = listBody(command, markers);
   const script =
+    `${usualFolders}` +
+    `P=${quote(command.program)}; case "$P" in "~/"*) P="$HOME/\${P#"~/"}";; esac; ` +
+    `if \\command -v "$P" >/dev/null 2>&1; then ${runBody}; exit 0; fi; ` +
     `S="\${SHELL:-/bin/sh}"; case "$S" in /*) ;; *) S=/bin/sh;; esac; ` +
     `I=${quote(usualFolders + body)}; ` +
     `O=$("$S" -ilc "$I" </dev/null 2>/dev/null); ` +
@@ -553,6 +564,8 @@ export interface ModelCatalogDeps {
   /** The machine as it answers now, or null (not listed, not connected, or it cannot run commands). */
   machine(hostId: string, agent: CatalogAgent): CatalogMachine | null;
   readonly store: CatalogStore | null;
+  readonly mirrorDir?: string;
+  readonly models?: ModelsCatalogV1;
   now(): number;
   /** A list changed (a read began or ended): the pages are told. */
   changed(hostId: string, view: CatalogView): void;
@@ -598,7 +611,55 @@ export class ModelCatalogs {
   private readonly running = new Map<string, Promise<void>>();
   private loading: Promise<void> | null = null;
 
-  constructor(private readonly deps: ModelCatalogDeps) {}
+  private catalog: ModelsCatalogV1;
+
+  constructor(private readonly deps: ModelCatalogDeps) {
+    this.catalog = deps.models ?? bundledModels;
+  }
+
+  setCatalog(catalog: ModelsCatalogV1): void {
+    this.catalog = catalog;
+    for (const agent of catalogAgents) {
+      for (const host of this.hostsWith(agent)) {
+        if (this.entries.get(keyOf(host, agent))?.readAt === null) this.deps.changed(host, this.viewOf(host, agent));
+      }
+    }
+  }
+
+  private fallback(agent: CatalogAgent): readonly CatalogModel[] {
+    const list = this.catalog.agents[agent];
+    return list?.length ? list : bundledModels.agents[agent] ?? [];
+  }
+
+  private mirrorLocal(host: string, updatedAt: number): void {
+    if (!this.deps.mirrorDir || host !== this.deps.thisMac?.()) return;
+    const agents: Partial<Record<CatalogAgent, { readAt: number; models: CatalogModel[] }>> = {};
+    const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+    for (const agent of catalogAgents) {
+      const entry = this.entries.get(keyOf(host, agent));
+      if (!entry || entry.readAt === null) continue;
+      const models: CatalogModel[] = [];
+      for (const raw of entry.models) {
+        // Descriptions can name the account. Keep a display name only when it
+        // describes the model id, never an arbitrary string supplied by a CLI.
+        const { note: _note, ...model } = catalogModelFields(raw);
+        if (!words(model.id).includes(words(model.label)) || !words(model.label)) {
+          model.label = model.id.split("/").at(-1)!.replace(/[^A-Za-z0-9._-]/g, " ");
+        }
+        if (model.group && !words(model.id).includes(words(model.group))) model.group = null;
+        if (safeCatalogModel(agent, model)) models.push(model);
+      }
+      if (models.length) agents[agent] = { readAt: entry.readAt, models };
+    }
+    const payload = { schemaVersion: 1, updatedAt, agents };
+    // Bound unusually large provider inventories to the paired reader's limit.
+    while (Buffer.byteLength(JSON.stringify(payload)) > catalogByteLimit) {
+      const largest = Object.values(agents).sort((a, b) => b.models.length - a.models.length)[0]!;
+      largest.models.length = Math.floor(largest.models.length * 0.9);
+    }
+    try { writePrivateJson(path.join(this.deps.mirrorDir, "model-cache.json"), payload); }
+    catch { /* A mirror failure cannot invalidate the live list. */ }
+  }
 
   /** The list as held now (at once), a read begun in the background when there is none or it is old. */
   async view(hostId: string, agent: CatalogAgent): Promise<CatalogView> {
@@ -617,7 +678,7 @@ export class ModelCatalogs {
     await Promise.all(
       this.readFor(hostId, agent).map(async (host) => {
         const entry = this.entries.get(keyOf(host, agent));
-        if (entry === undefined || (entry.models.length === 0 && !this.held(entry, agent))) await this.refresh(host, agent);
+        if (entry === undefined || (entry.readAt === null && this.running.has(keyOf(host, agent)))) await this.refresh(host, agent);
         else if (this.stale(host, agent)) void this.refresh(host, agent);
       }),
     );
@@ -722,7 +783,8 @@ export class ModelCatalogs {
         return { ...builtInCatalog(agent), models: there.models, readAt: there.readAt, error: null, loading: loading || this.running.has(keyOf(local, agent)), borrowed: borrowedLine(machine) };
       }
     }
-    const models = entry?.models ?? [];
+    const fallback = entry?.readAt === null && entry.error !== null;
+    const models = fallback ? this.fallback(agent) : entry?.models ?? [];
     // Antigravity CLI with no list (1.5.13 has no `agy models`; nothing read yet): today's line alone, as before it had
     // a list command; with a list (read, or its built-in one under its line), the list and no such line.
     if (agent === "agy") return { ...builtInCatalog(agent), models, readAt: entry?.readAt ?? null, error: models.length === 0 ? null : (entry?.error ?? null), none: models.length === 0 ? antigravityNoList : null, loading };
@@ -730,7 +792,9 @@ export class ModelCatalogs {
       ...builtInCatalog(agent),
       models,
       readAt: entry?.readAt ?? null,
-      error: entry?.error ?? null,
+      error: fallback && agent === "claude"
+        ? models === bundledModels.agents.claude ? claudeFallbackLine(entry.error!) : catalogErrorLine(agent, entry.error!)
+        : entry?.error ?? null,
       loading,
     };
   }
@@ -757,7 +821,7 @@ export class ModelCatalogs {
                   const key = keyOf(stored.host, stored.agent);
                   const held = this.entries.get(key);
                   const failed = { at: stored.at, kind: stored.kind };
-                  if (held === undefined) this.entries.set(key, { models: agyBuiltIn, readAt: null, error: agyKeptLine(stored.kind), triedAt: null, failed });
+                  if (held === undefined) this.entries.set(key, { models: [], readAt: null, error: agyKeptLine(stored.kind), triedAt: null, failed });
                   else if (fresh.has(key)) this.entries.set(key, { ...held, failed });
                 }
               })
@@ -794,7 +858,9 @@ export class ModelCatalogs {
       }
       const parsed = parseCatalog(agent, run.output);
       if (!parsed.ok) throw run.code !== null && run.code !== 0 ? new ListRanFailure(failedReason(agent, run), "error") : new ListRanFailure(parsed.reason, "unreadable");
-      this.entries.set(key, { models: parsed.models.map(catalogModelFields), readAt: this.deps.now(), error: null, triedAt });
+      const readAt = this.deps.now();
+      this.entries.set(key, { models: parsed.models.map(catalogModelFields), readAt, error: null, triedAt });
+      this.mirrorLocal(hostId, readAt);
       await this.save();
     } catch (error) {
       const reason = reasonOf(error);
@@ -808,11 +874,10 @@ export class ModelCatalogs {
       const marks = { ...(failed === undefined ? {} : { failed }), ...(saidNoList ? { noList: true } : {}) };
       const read = held !== undefined && held.readAt !== null && held.models.length > 0;
       if (read) this.entries.set(key, { models: held.models, readAt: held.readAt, error: catalogErrorLine(agent, reason), triedAt, ...marks });
-      else if (agent === "claude") this.entries.set(key, { models: claudeFallback, readAt: null, error: claudeFallbackLine(reason), triedAt });
       // Antigravity CLI never read here: its built-in list under one line (readAt null: never stored, a read replaces
       // it); a CLI with no `agy models` (1.5.13): no list, its picker's line.
-      else if (agent === "agy") this.entries.set(key, noList ? { models: [], readAt: null, error: null, triedAt, ...marks } : { models: agyBuiltIn, readAt: null, error: agyFallbackLine(reason), triedAt, ...marks });
-      else this.entries.set(key, { models: [], readAt: null, error: catalogErrorLine(agent, reason), triedAt });
+      else if (agent === "agy") this.entries.set(key, noList ? { models: [], readAt: null, error: null, triedAt, ...marks } : { models: [], readAt: null, error: agyFallbackLine(reason), triedAt, ...marks });
+      else this.entries.set(key, { models: [], readAt: null, error: agent === "claude" ? reason : catalogErrorLine(agent, reason), triedAt });
       if (kind !== null || (noList && held?.failed !== undefined)) await this.save();
     }
   }

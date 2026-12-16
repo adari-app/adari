@@ -13,6 +13,7 @@ import { sinceClock } from "../src/shared/away/text";
 import type { HostView, MainTab } from "../src/shared/ipc-contract";
 import type { ViewCommand } from "../src/shared/view-commands";
 import { HookHost, elements } from "./support/fake-hooks";
+import { shownPane } from "./support/pane-area";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -23,7 +24,6 @@ vi.mock("react", async (importOriginal) => {
 const { AwayScreen, AwayCardView } = await import("../src/renderer/away/Away");
 const { App } = await import("../src/renderer/App");
 const { Sidebar } = await import("../src/renderer/components/Sidebar");
-const { MainPane } = await import("../src/renderer/components/MainPane");
 const { revealRequests } = await import("../src/renderer/search/reveal");
 
 const date = (iso: string): number => Date.parse(iso) / 1000;
@@ -243,7 +243,7 @@ describe("the away screen in the App", () => {
     const web = digest().cards.find((card) => card.name === "web")!;
     (screenProps["onOpenCard"] as (card: AwayCard) => void)(web);
     expect(a.find(AwayScreen)).toBeUndefined();
-    const main = a.find(MainPane)!.props;
+    const main = shownPane(a.ui.tree)!.props;
     expect([(main["row"] as { paneID: string }).paneID, main["tab"] as MainTab]).toEqual(["w1:p2", "chat"]);
     // At the first message after the user left.
     expect(revealRequests.peek("studio", "w1:p2")).toMatchObject({ messageId: "u7" });

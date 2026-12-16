@@ -8,7 +8,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { pulledRows, takeBackQueued, type BoxRun, type ClaudeBoxSite, type TakeBackFor } from "../src/main/herdr/claude-box";
-import { claudeBoxTexts, readClaudeScreenFacts, takeBackTexts, type QueuedTakeBack } from "../src/shared/claude-screen";
+import { claudeBoxTexts, isOwn, readClaudeScreenFacts, showsExactly, takeBackTexts, type QueuedTakeBack } from "../src/shared/claude-screen";
+import { readClaudeModeScreen } from "../src/shared/approval-modes";
 import { queueAccount, queueEventOf, queuedAs } from "../src/shared/claude-queue-record";
 import { IPC } from "../src/shared/ipc-contract";
 import { PendingBackstop, PendingMessages } from "../src/shared/chat/pending";
@@ -145,6 +146,21 @@ beforeEach(() => undefined);
 // MARK: - Claude Code's queue record, as a take-back reads it
 
 describe("the queue record", () => {
+  it("normalizes only plain text edges and line endings, preserving internal spaces and breaks", () => {
+    expect(queuedAs(" \tfirst\r\nsecond\rthird  ", ["first", "second\nthird"])).toBe(true);
+    expect(queuedAs("first second", ["first", "second"])).toBe(false);
+    expect(queuedAs("first  second", ["first second"])).toBe(false);
+    expect(queuedAs("first\n second", ["first\nsecond"])).toBe(false);
+  });
+
+  it("treats mixed named and opaque pulls as unresolved while keeping individually proved named pulls", () => {
+    const opaque = queueLine("popAll", { content: null });
+    const mine = queueLine("popAll", { content: "abc" });
+    const other = queueLine("popAll", { content: "Terminal" });
+    expect(queueAccount([opaque, mine], ["abc"])).toMatchObject({ opaquePopAll: true, other: true, pulled: [0] });
+    expect(queueAccount([opaque, other], ["abc"])).toMatchObject({ opaquePopAll: true, other: true, pulled: [] });
+  });
+
   it("reads popAll, absorbed_mid_turn, dequeue and the user's prompt; nothing else", () => {
     expect(queueEventOf(queueLine("popAll", { content: "abc" }))).toEqual({ kind: "popAll", content: "abc" });
     expect(queueEventOf(queueLine("remove", { reason: "absorbed_mid_turn", content: "abc" }))).toEqual({ kind: "absorbed", content: "abc" });
@@ -171,7 +187,7 @@ describe("the queue record", () => {
     expect(pulled([queueLine("popAll", { content: "abc\nfrom the terminal" })], ["abc"])).toBe("other");
     expect(pulled([queueLine("popAll", { content: "abc" }), queueLine("popAll", { content: "from the terminal" })], ["abc"])).toBe("other");
     expect(pulled([queueLine("popAll", { content: "two" }), queueLine("popAll", { content: "one" })], ["one", "two"])).toBe("other");
-    expect(pulled([queueLine("popAll")], ["abc"])).toBe("other");
+    expect(queueAccount([queueLine("popAll")], ["abc"])).toMatchObject({ other: false, opaquePopAll: true, pulled: [] });
     expect(queuedAs("look [Image #3]", ["look /fake/uploads/a.png"])).toBe(true);
     expect(queuedAs("look  [Image #3]", ["look"])).toBe(false);
   });
@@ -188,12 +204,13 @@ describe("the queue record", () => {
   });
 
   it("a popAll wins over a prompt line of the same words written late (an earlier send), and over another copy taken mid-turn", () => {
-    expect(queueAccount([userLine("abc"), queueLine("popAll", { content: "abc" })], ["abc"])).toEqual({ pulled: [0], reachesNewest: true, delivered: [], other: false });
+    expect(queueAccount([userLine("abc"), queueLine("popAll", { content: "abc" })], ["abc"])).toEqual({ pulled: [0], reachesNewest: true, delivered: [], other: false, opaquePopAll: false });
     expect(queueAccount([queueLine("remove", { reason: "absorbed_mid_turn", content: "abc" }), queueLine("popAll", { content: "abc" })], ["abc", "abc"])).toEqual({
       pulled: [1],
       reachesNewest: true,
       delivered: [0],
       other: false,
+      opaquePopAll: false,
     });
   });
 
@@ -343,7 +360,7 @@ describe("no Send into a row a take-back left", () => {
     };
     m.failRead((read) => read >= 2 && read <= 4);
     const answer = await m.take(["one", "two"]);
-    expect(answer).toEqual({ type: "left", note: takeBackTexts.changed, pressed: true });
+    expect(answer).toEqual({ type: "left", note: takeBackTexts.changed, pressed: true, pulledTexts: ["one", "two"] });
     await expect(sending!).rejects.toThrow(claudeBoxTexts.pulledNotSent);
     m.claude.turnEnds();
     expect(m.claude.sent).toEqual([]);
@@ -400,6 +417,134 @@ describe("no Send into a row a take-back left", () => {
 // MARK: - The popAll content is the ownership test
 
 describe("ownership is the popAll content, not the wrapped rows", () => {
+  const long = "just figure out how eso should be done properly and check the whole flow from the first message through the last reply, including the fallback timer running in the background";
+
+  it("waits for a wrapped prompt after a partial paint and stale queue hint, ignoring a timer notification", async () => {
+    const claude = new FakeClaudeQueue({ queued: [long], wrap: 80 });
+    const stale = claude.read();
+    claude.beforeKey = ([key]) => {
+      if (key === "Up") claude.write(queueLine("popAll", { content: " <task-notification><task-id>timer</task-id><summary>Fallback timer</summary></task-notification>" }));
+    };
+    let reads = 0;
+    const site = {
+      ...siteOf(claude),
+      readStyled: async () => {
+        reads += 1;
+        if (reads === 1) return queueScreen({ ...claude.state, input: long.slice(0, 49) }, true);
+        if (reads === 2) return stale;
+        return claude.readStyled().replace("background", "background      \u001b[2mPress up to edit queued messages\u001b[0m");
+      },
+    };
+    expect(await takeBackQueued(site, forTexts(claude, [long]))).toEqual({ type: "taken", texts: [long], note: takeBackTexts.taken });
+    expect(reads).toBe(3);
+    expect(claude.state.input).toBe("");
+  });
+
+  it("keeps word wraps with or without trailing spaces and ignores only styled hints beside typed text", () => {
+    const claude = new FakeClaudeQueue({ input: long, wrap: 80 });
+    const screen = claude.readStyled().replace("background", "background   \u001b[2mctrl+enter to send now\u001b[0m");
+    const draft = readClaudeModeScreen(screen)!.draft;
+    expect(draft).toBe(readClaudeScreenFacts(claude.read()).draft);
+    expect(readClaudeScreenFacts(screen).draft).toBe(draft);
+    expect(draft.split("\n").length).toBeGreaterThan(2);
+    for (const wrapped of [draft, draft.replaceAll("\n", " \n")]) {
+      expect(isOwn(wrapped, long, true)).toBe(true);
+      expect(showsExactly(wrapped, [long], 80)).toBe(true);
+    }
+    expect(readClaudeScreenFacts(claude.read().replace("background", "background   Press up to edit queued messages")).draft).toContain("Press up");
+  });
+
+  it.each(["abc", "a bc", "abc plus my typing"])("checks a content-less pull against the whole input %s", async (input) => {
+    const claude = new FakeClaudeQueue({ queued: [input] });
+    const take = { ...forTexts(claude, ["abc"]), record: { end: async () => 0, since: async () => [queueLine("popAll", { content: null })] } };
+    const result = await takeBackQueued(siteOf(claude), take);
+    if (input === "abc") {
+      expect(result).toEqual({ type: "taken", texts: ["abc"], note: takeBackTexts.taken });
+      expect(claude.keysSent()).toEqual(["Up", "ctrl+u"]);
+    } else {
+      expect(result).toEqual({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true });
+      expect(claude.log.filter(([op]) => op === "read")).toHaveLength(5);
+      expect(claude.keysSent()).toEqual(["Up"]);
+      expect(claude.state.input).toBe(input);
+    }
+  });
+
+  it("refuses mixed named and null popAll even on a partial first paint, without clearing, and returns pulledTexts", async () => {
+    const claude = new FakeClaudeQueue({ queued: ["abc", "private draft"] });
+    let readsAfterUp = 0;
+    const site: ClaudeBoxSite = {
+      ...siteOf(claude),
+      readStyled: async () => {
+        readsAfterUp += 1;
+        // Simulate a partial first paint that only shows "abc" before "private draft" finishes drawing.
+        if (readsAfterUp === 1) return queueScreen({ ...claude.state, input: "abc" }, true);
+        return claude.readStyled();
+      },
+    };
+    const take: TakeBackFor = {
+      ...forTexts(claude, ["abc"]),
+      record: {
+        end: async () => 0,
+        since: async () => [queueLine("popAll", { content: "abc" }), queueLine("popAll", { content: null })],
+      },
+    };
+    expect(await takeBackQueued(site, take)).toEqual({
+      type: "left",
+      note: takeBackTexts.alsoTerminal,
+      pressed: true,
+      pulledTexts: ["abc"],
+    });
+    expect(claude.keysSent()).toEqual(["Up"]);
+    expect(claude.state.input).toBe("abc\nprivate draft");
+  });
+
+  it("requires a settled matching frame for a pure content-less pull so a partial first paint cannot erase Terminal text", async () => {
+    const claude = new FakeClaudeQueue({ queued: ["abc", "private draft"] });
+    let readsAfterUp = 0;
+    const site: ClaudeBoxSite = {
+      ...siteOf(claude),
+      readStyled: async () => {
+        readsAfterUp += 1;
+        if (readsAfterUp === 1) return queueScreen({ ...claude.state, input: "abc" }, true);
+        return claude.readStyled();
+      },
+    };
+    const take: TakeBackFor = {
+      ...forTexts(claude, ["abc"]),
+      record: { end: async () => 0, since: async () => [queueLine("popAll", { content: null })] },
+    };
+    expect(await takeBackQueued(site, take)).toEqual({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true });
+    expect(claude.keysSent()).toEqual(["Up"]);
+    expect(claude.state.input).toBe("abc\nprivate draft");
+  });
+
+  it.each([
+    ["paste placeholder", "line one\nline two\nline three", "[Pasted text #5 +2 lines]"],
+    ["image chip", "look /fake/uploads/a.png", "look [Image #98]"],
+  ])("refuses a content-less pull when the box only matches via %s substitution", async (_kind, asked, shown) => {
+    const claude = new FakeClaudeQueue({ queued: [shown] });
+    const take: TakeBackFor = {
+      ...forTexts(claude, [asked]),
+      record: { end: async () => 0, since: async () => [queueLine("popAll", { content: null })] },
+    };
+    expect(await takeBackQueued(siteOf(claude), take)).toEqual({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true });
+    expect(claude.keysSent()).toEqual(["Up"]);
+    expect(claude.state.input).toBe(shown);
+  });
+
+  it("reports a proven pop when Terminal typing persists through all redraws", async () => {
+    const claude = new FakeClaudeQueue({ queued: ["abc"] });
+    const site = { ...siteOf(claude), read: async () => {
+      if (claude.state.input === "abc") claude.state.input += " extra";
+      return claude.read();
+    } };
+    expect(await takeBackQueued(site, forTexts(claude, ["abc"]))).toEqual({
+      type: "left", note: takeBackTexts.alsoTerminal, pressed: true, pulledTexts: ["abc"],
+    });
+    expect(claude.log.filter(([op]) => op === "read")).toHaveLength(5);
+    expect(claude.keysSent()).toEqual(["Up"]);
+  });
+
   it("a 78-character line with a hard break beside a one-line Chat message: not taken, nothing cleared", async () => {
     const first = "node scripts/build.mjs --release --platform=mac --arch=arm64 --log-level=debug";
     expect(first).toHaveLength(78);

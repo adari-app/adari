@@ -50,6 +50,7 @@ interface Watch {
   seq: number;
   layout: PaneLayout | null;
   error: string | null;
+  lastSent: string | null;
 }
 
 interface HostStream {
@@ -104,6 +105,7 @@ export class LayoutService {
       seq: current?.seq ?? 0,
       layout: null,
       error: null,
+      lastSent: null,
     };
     this.watches.set(owner.id, watch);
     this.ensureStream(hostId);
@@ -218,7 +220,17 @@ export class LayoutService {
 
   private emit(watch: Watch): void {
     if (watch.owner.isDestroyed()) return;
-    watch.owner.send(this.channel, { hostId: watch.hostId, paneId: watch.paneId, tabId: watch.tabId, layout: watch.layout, error: watch.error });
+    const payload: LayoutUpdateEvent = {
+      hostId: watch.hostId,
+      paneId: watch.paneId,
+      tabId: watch.tabId,
+      layout: watch.layout,
+      error: watch.error,
+    };
+    const serialized = JSON.stringify(payload);
+    if (watch.lastSent === serialized) return;
+    watch.lastSent = serialized;
+    watch.owner.send(this.channel, payload);
   }
 
   private drop(ownerId: number): void {

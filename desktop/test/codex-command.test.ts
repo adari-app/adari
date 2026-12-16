@@ -18,7 +18,7 @@ import type { AgentInfo, TopologyPaneInfo } from "../src/main/herdr/wire";
 import type { AgyCommandAnswer, SendReceipt } from "../src/shared/ipc-contract";
 import type { SendBinding } from "../src/shared/send-binding";
 import { CommandRows, commandAnswerCall, sendCommandRow, unansweredCommands } from "../src/renderer/chat/command-rows";
-import { commandRowLabel, ToolRow } from "../src/renderer/chat/ToolRows";
+import { CommandOutput, commandRowLabel, ToolRow } from "../src/renderer/chat/ToolRows";
 
 const registered = vi.hoisted(() => ({ handles: new Map<string, (...args: unknown[]) => unknown>() }));
 vi.mock("electron", () => ({
@@ -510,8 +510,10 @@ describe("main tells the page, and the page shows it under the chip", () => {
     expect(rows.applyAnswer("h/p1", "cmd-1", { kind: "inline", text: status56.join("\n") })).toBe(true);
     const row = rows.forPane("h/p1", 1_000)[0]!;
     const call = commandAnswerCall(row)!;
-    const html = renderToStaticMarkup(createElement(ToolRow, { call }));
-    expect(html).toContain(`<span class="v">${commandRowLabel}</span><span class="tg2">/status</span>`);
+    const rowHtml = renderToStaticMarkup(createElement(ToolRow, { call }));
+    expect(rowHtml).toContain(`<span class="v">${commandRowLabel}</span><span class="tg2">/status</span>`);
+    expect(rowHtml).toContain('aria-expanded="false"');
+    const html = renderToStaticMarkup(createElement(CommandOutput, { call, text: status56.join("\n"), chat: "" }));
     expect(html).toContain('class="tblock cmd-out"');
     expect(html).toContain('class="cmd-out-t folded" style="max-height:8lh"');
     expect(html).toContain(">Show all</button>");

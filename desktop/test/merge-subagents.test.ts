@@ -213,6 +213,9 @@ describe("a subagent's report: Send to…", () => {
     const turn = mount(named(view.tree, "Turn")[0]! as { type: unknown; props: object });
     expect(named(view.tree, "Turn")[0]!.type).toBe(Turn);
     const group = named(turn.tree, "ItemRow").map(mount).flatMap((item) => named(item.tree, "SubagentsRow")).map(mount)[0]!;
+    // Finished subagent groups start collapsed; expand the group before opening the report.
+    (elements(group.tree).find((e) => e.type === "button")!.props["onClick"] as () => void)();
+    group.render();
     const line = named(group.tree, "SubagentLine").map(mount)[0]!;
     (elements(line.tree).find((e) => e.type === "button")!.props["onClick"] as () => void)();
     line.render();

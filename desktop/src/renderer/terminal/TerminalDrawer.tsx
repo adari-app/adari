@@ -34,6 +34,7 @@ export interface DrawerShellView {
 
 /** An agent pane's drawer as App gives it to the pane (MainPane) or the split (SplitView). */
 export interface DrawerView {
+  readonly review?: { readonly shellId: string; readonly text: string; dismiss(): void };
   readonly state: DrawerState;
   readonly shells: readonly DrawerShellView[];
   /** One of its shells needs you: a dot on the drawer button (the sidebar leaves drawer shells out). */
@@ -203,7 +204,7 @@ export function TerminalDrawer({ host, drawer, fontSize, mac, owner }: TerminalD
       )}
       <div className="tdr-body">
         {shown !== null && shown.row !== null ? (
-          <TerminalTab key={`${host.id}/${shown.paneId}`} host={host} row={shown.row} fontSize={fontSize} focusSignal={drawer.focusSignal} autoFocus={drawer.wantsKeys} />
+          <TerminalTab key={`${host.id}/${shown.paneId}`} host={host} row={shown.row} review={drawer.review?.shellId === shown.paneId ? drawer.review : undefined} fontSize={fontSize} focusSignal={drawer.focusSignal} autoFocus={drawer.wantsKeys} />
         ) : (
           <div className="tdr-empty" tabIndex={-1}>
             {shown !== null || opening ? (

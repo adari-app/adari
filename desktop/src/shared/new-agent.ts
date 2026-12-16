@@ -95,11 +95,11 @@ export interface NewAgentKindChoice {
  * (src/shared/agent-names.ts): its `agent.start` accepts each of its labels
  * (`parse_agent_label`) and types that kind's executable into the new pane's
  * shell (Herdr's src/app/agents.rs). On a herdr-core machine (an `hc:` space)
- * the bridge's `agent.start` types `exec <kind>` for these three only
+ * the bridge's `agent.start` types `exec <kind>` for these agents only
  * (src/main/herdr/core-actions.ts). Neither checks that the program is
  * installed there: a missing one prints in the new pane's shell.
  */
-export const coreStartKinds = ["claude", "codex", "grok"] as const;
+export const coreStartKinds = ["claude", "codex", "opencode", "grok", "kilo"] as const;
 /**
  * Herdr App's menu order (its src/programs.rs AGENTS_FIRST); the rest follow by name. Gemini CLI is deprecated and
  * Antigravity CLI takes its place; Gemini CLI follows with the rest by name, still startable, named deprecated

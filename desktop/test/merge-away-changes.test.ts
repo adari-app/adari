@@ -12,6 +12,7 @@ import { appShortcut } from "../src/shared/app-keys";
 import type { AppCommand, HostView, MainTab } from "../src/shared/ipc-contract";
 import type { ViewCommand } from "../src/shared/view-commands";
 import { HookHost, elements } from "./support/fake-hooks";
+import { shownPane } from "./support/pane-area";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -108,10 +109,10 @@ async function window_() {
   await flush();
   cleanup = () => app.unmount();
   const sidebar = () => byName(app.tree, "Sidebar")!;
-  const main = () => byName(app.tree, "MainPane");
+  const main = () => shownPane(app.tree);
   /** The screen in the main area. */
   const screen = (): string => {
-    for (const name of ["ChangesOverview", "AwayScreen", "SearchScreen", "MainPane", "EmptyState"]) if (byName(app.tree, name) !== undefined) return name;
+    for (const name of ["ChangesOverview", "AwayScreen", "SearchScreen", "SplitView", "EmptyState"]) if (byName(app.tree, name) !== undefined) return name;
     return "none";
   };
   return {
@@ -171,7 +172,7 @@ describe("the main area's screens, one at a time", () => {
     w.openAway();
     const away = byName(w.app.tree, "AwayScreen")!;
     (away.props["onOpenCard"] as (card: object) => void)({ macID: "host", paneID: "w1:p1", firstNewItemID: null });
-    expect(w.screen()).toBe("MainPane");
+    expect(w.screen()).toBe("SplitView");
     expect(w.main()?.props["row"]).toMatchObject({ paneID: "w1:p1" });
     expect(w.tab()).toBe("chat");
     // Chat is now the pane's pick (the per-pane views), and ⌃⌘C from it opens Changes again.
@@ -189,7 +190,7 @@ describe("the main area's screens, one at a time", () => {
     w.command({ id: "s", type: "search", query: "retry" });
     const search = byName(w.app.tree, "SearchScreen")!;
     (search.props["onOpen"] as (request: object) => void)({ macID: "host", paneID: "w1:p1", messageID: "m1" });
-    expect(w.screen()).toBe("MainPane");
+    expect(w.screen()).toBe("SplitView");
     expect(w.tab()).toBe("chat");
   });
 
@@ -199,12 +200,12 @@ describe("the main area's screens, one at a time", () => {
     w.openAway();
     w.view("toggle-changes");
     (byName(w.app.tree, "AwayScreen")!.props["onClose"] as () => void)();
-    expect(w.screen()).toBe("MainPane");
+    expect(w.screen()).toBe("SplitView");
     expect(w.tab()).toBe("chat");
     w.command({ id: "s", type: "search", query: "retry" });
     w.view("toggle-changes");
     (byName(w.app.tree, "SearchScreen")!.props["onClose"] as () => void)();
-    expect(w.screen()).toBe("MainPane");
+    expect(w.screen()).toBe("SplitView");
     expect(w.tab()).toBe("chat");
   });
 });

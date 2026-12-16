@@ -1,7 +1,5 @@
-// Captures 300-302: Codex 0.171.0's own question in Plan mode and its
-// "Implement this plan?" list, as recorded at 120 columns (the same screens as
-// Tests/HerdrCompanionTests/Fixtures/CodexQuestion, the tests' files). Demo only: dev-modes.ts reaches it, a dist
-// build never does.
+// Codex 0.171.0's Plan mode question and "Implement this plan?" list, recorded
+// at 120 columns. Only dev-modes.ts uses these screens in the demo.
 
 /** Question 1 of 2, three options with long descriptions (codex-0.171.0-question-long-1of2.txt). */
 export const demoCodexQuestionFirst = [

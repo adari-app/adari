@@ -59,10 +59,11 @@ beforeEach(() => {
   });
 });
 
-function dialog() {
+function dialog(jump = false) {
   const answered: HostView[][] = [];
   const ui = new HookHost(HostKeyDialog, {
     hostId: "mini",
+    jump,
     name: "Mac mini",
     question,
     onAnswered: (hosts: HostView[]) => answered.push(hosts),
@@ -78,6 +79,12 @@ function dialog() {
 }
 
 describe("Trust this Mac?", () => {
+  it("names the jump endpoint separately from the destination", () => {
+    const shown = text(dialog(true).ui.tree);
+    expect(shown).toContain("Trust this jump host?");
+    expect(shown).toContain("To reach Mac mini, verify the fingerprint on the jump host mac-mini.local");
+  });
+
   it("shows the machine, the key's type, its fingerprint and the check line", () => {
     const d = dialog();
     const shown = d.all().map(text).join("\n");

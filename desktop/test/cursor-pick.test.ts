@@ -60,6 +60,7 @@ function pane(menu: DemoCursorMenu, glitch: (read: number, screen: string) => st
       menu.keys(keys);
     },
     check: () => check(log.length),
+    wait: async () => undefined,
   };
   return { io, log, reads: () => reads };
 }
@@ -111,16 +112,18 @@ describe("a pick drives Cursor's menu, reading every screen", () => {
 // Each step's screen is a menu this pick opened, recognized on a fresh read.
 describe("an unexpected screen at any step backs out with Esc: no pick, a note", () => {
   const other = "  Something Cursor has not shown before";
-  const steps: { name: string; read: number; screen: (shown: string) => string; log: string[]; effort: CursorFooter["effort"] }[] = [
+  const steps: { name: string; read: number; persistStage?: string; screen: (shown: string) => string; log: string[]; effort: CursorFooter["effort"] }[] = [
     { name: "after /model (another command highlighted)", read: 2, screen: (s) => s.replace("   \u{2192} /model [filter]", "     /model [filter]").replace("     /model-usage", "   \u{2192} /model-usage"), log: ["type /model", "Escape", "Backspace,Backspace,Backspace,Backspace,Backspace,Backspace"], effort: "medium" },
     { name: "after Enter (the arrow on another model)", read: 4, screen: (s) => s.replace(" \u{2192}  Grok 4.7", "    Grok 4.7").replace("    Auto", " \u{2192}  Auto"), log: ["type /model", "Enter", "Escape"], effort: "medium" },
     { name: "after a Down (the arrow two rows on)", read: 6, screen: (s) => s.replace("  \u{2192} \u{25CF} 256K", "    \u{25CF} 256K").replace("    \u{25CB} Low", "  \u{2192} \u{25CB} Low"), log: ["type /model", "Enter", "Tab", "Down", "Escape", "Escape"], effort: "medium" },
-    { name: "after Enter (High not chosen)", read: 11, screen: (s) => s.replace("\u{25CF} High \u{2713}", "\u{25CB} High").replace("\u{25CB} Medium", "\u{25CF} Medium \u{2713}"), log: ["type /model", "Enter", "Tab", ...down(4), "Enter", "Escape", "Escape"], effort: "high" },
+    { name: "after Enter (High not chosen)", read: 11, persistStage: "parameters", screen: (s) => s.replace("\u{25CF} High \u{2713}", "\u{25CB} High").replace("\u{25CB} Medium", "\u{25CF} Medium \u{2713}"), log: ["type /model", "Enter", "Tab", ...down(4), "Enter", "Escape", "Escape"], effort: "high" },
   ];
   for (const step of steps) {
     it(step.name, async () => {
       const menu = new DemoCursorMenu(head, folder);
-      const done = await run(menu, { kind: "effort", value: "high" }, (read, shown) => (read !== step.read ? shown : step.screen(shown)));
+      const done = await run(menu, { kind: "effort", value: "high" }, (read, shown) =>
+        read === step.read || (step.persistStage !== undefined && read >= step.read && menu.state.stage === step.persistStage) ? step.screen(shown) : shown,
+      );
       expect(done.log).toEqual(step.log);
       expect(menu.state.stage).toBe("box");
       expect(menu.state.draft).toBe("");

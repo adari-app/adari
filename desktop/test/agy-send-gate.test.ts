@@ -16,7 +16,19 @@ import { agyScreenUnreadText, pasteEnd, pasteStart, promptRefusal, sendBound, ty
 import { APIError } from "../src/main/herdr/wire";
 import { HostRegistry } from "../src/main/hosts";
 import { agyDoneWindowMs, PromptService } from "../src/main/prompt/prompts";
-import { agyInputClear, agyPreSendReadMs, agySendReadMs } from "../src/shared/agy-input";
+import {
+  agyBoxDraft,
+  agyBoxEmpty,
+  agyClearedScreen,
+  agyCompactTypedRead,
+  agyInputClear,
+  agyPreSendReadMs,
+  agySendReadMs,
+  agyTypedRead,
+  newAgyCommandResult,
+  readAgyStatusRow,
+  readAgyView,
+} from "../src/shared/agy-input";
 import { agySurveyQuestion, readingMatch } from "../src/shared/prompt/matcher";
 import { answerTexts } from "../src/shared/prompt/view";
 import { backend, clock, FakeHerdr, show, snapshot, type Json } from "./support/prompt-herdr";
@@ -395,11 +407,29 @@ describe("a Send to an idle or done agy pane reads it first (the reviewer's file
     expect(answers).toEqual([{ kind: "none" }]);
   });
 
-  it("a working agy pane: one read for open views, then one agent.prompt", async () => {
-    const pane = agyPane("working", () => question("create-file-ask"));
+  it("a working agy pane: one read for open views or live prompts, then one agent.prompt", async () => {
+    const pane = agyPane("working", () => idleScreen("working"));
     expect(await pane.send("hello")).toBe("sent");
     expect(pane.reads()).toBe(1);
     expect(pane.calls).toEqual([["agent_prompt", "hello"]]);
+  });
+
+  it("a working agy pane showing a permission question or survey refuses with zero writes and zero Esc", async () => {
+    const askPane = agyPane("working", () => question("create-file-ask"));
+    expect(await askPane.send("hello")).toBe(asking);
+    expect(askPane.reads()).toBe(1);
+    expect(askPane.calls).toEqual([]);
+
+    const surveyScreen = [
+      agySurveyQuestion,
+      "[1] Good  [2] Fine  [3] Bad  [0] Skip",
+      "",
+      "? for shortcuts                          auto · Gemini 4 Neon · high",
+    ].join("\n");
+    const surveyPane = agyPane("working", () => surveyScreen);
+    expect(await surveyPane.send("hello")).toBe(answerTexts.surveyFeedback);
+    expect(surveyPane.reads()).toBe(1);
+    expect(surveyPane.calls).toEqual([]);
   });
 
   it("another kind Herdr says is idle (the probe's `antigravity`, Gemini CLI, Codex): no read", async () => {
@@ -450,5 +480,292 @@ describe("the Send's read through the prompt service (PromptService.sendRead)", 
     const idle = await service.sendRead("mac", "w1:p1");
     expect(agyInputClear(idle!)).toBe(true);
     expect(service.list()).toEqual([]);
+  });
+});
+
+describe("Antigravity screen helpers normalize non-breaking spaces", () => {
+  const rule = "─".repeat(80);
+  const nbsp = "\u00A0";
+
+  it("reads status row, empty box, draft, open view, and command answer when rows contain NBSP", () => {
+    const modeRow = `?${nbsp}for${nbsp}shortcuts${nbsp.repeat(20)}auto${nbsp}·${nbsp}Gemini${nbsp}4${nbsp}Neon${nbsp}·${nbsp}high`;
+    const emptyScreen = [rule, `>${nbsp}`, rule, modeRow].join("\n");
+    expect(agyInputClear(emptyScreen)).toBe(true);
+    expect(readAgyStatusRow(emptyScreen)).toEqual({ mode: "auto", model: "Gemini 4 Neon", level: "high" });
+    expect(agyBoxEmpty(emptyScreen)).toBe(true);
+
+    const draftScreen = [rule, `>${nbsp}first${nbsp}line`, `${nbsp}${nbsp}second${nbsp}line`, rule, `${nbsp.repeat(10)}auto${nbsp}·${nbsp}Gemini${nbsp}4${nbsp}Neon${nbsp}·${nbsp}high`].join("\n");
+    expect(agyInputClear(draftScreen)).toBe(true);
+    expect(agyBoxDraft(draftScreen)).toBe("first line\nsecond line");
+
+    const openView = [
+      rule,
+      ">",
+      rule,
+      "└ Context Usage",
+      `${nbsp}${nbsp}Token${nbsp}summary`,
+      `${nbsp}${nbsp}esc${nbsp}Close`,
+      modeRow,
+    ].join("\n");
+    expect(readAgyView(openView)).toEqual({
+      kind: "idle",
+      header: "Context Usage",
+      rows: ["  Token summary"],
+      text: "  Token summary",
+    });
+
+    const before = [rule, ">", rule, modeRow].join("\n");
+    const after = [
+      `>${nbsp}/status`,
+      `${nbsp}${nbsp}⎿${nbsp}${nbsp}Session${nbsp}ready`,
+      rule,
+      ">",
+      rule,
+      modeRow,
+    ].join("\n");
+    expect(newAgyCommandResult(before, after, "/status")).toBe("Session ready");
+  });
+});
+
+describe("Antigravity background-task strip and multiline draft continuations", () => {
+  const rule = "─".repeat(80);
+  const modeRow = "? for shortcuts                          auto · Gemini 4 Neon · high";
+  const draftModeRow = "                                         auto · Gemini 4 Neon · high";
+
+  it("accepts one framed background-task strip (1+ rows) under the idle input box", async () => {
+    const singleStrip = [
+      rule,
+      ">",
+      rule,
+      "  ○ [14:19:00] /workspace/scripts/check.sh ... running",
+      rule,
+      modeRow,
+    ].join("\n");
+    expect(agyInputClear(singleStrip)).toBe(true);
+    expect(agyBoxEmpty(singleStrip)).toBe(true);
+    expect(agyBoxDraft(singleStrip)).toBe("");
+
+    const multiStrip = [
+      "> /status",
+      "  ⎿  Session healthy",
+      rule,
+      "> queued note",
+      rule,
+      "  ⠋ [14:19:00] /workspace/scripts/build.sh ... running",
+      "  ○ [14:18:50] /workspace/scripts/test.sh ... running",
+      rule,
+      draftModeRow,
+    ].join("\n");
+    expect(agyInputClear(multiStrip)).toBe(true);
+    expect(agyBoxEmpty(multiStrip)).toBe(false);
+    expect(agyBoxDraft(multiStrip)).toBe("queued note");
+    expect(newAgyCommandResult(singleStrip, multiStrip, "/status")).toBe("Session healthy");
+
+    const pane = agyPane("idle", () => singleStrip);
+    expect(await pane.send("go")).toBe("sent");
+    expect(pane.calls).toEqual([["agent_prompt", "go"]]);
+  });
+
+  it("rejects non-task strips, empty strips, stacked strips, open views, and mismatched widths", () => {
+    const nonTask = [rule, ">", rule, "  Some arbitrary note", rule, modeRow].join("\n");
+    const emptyStrip = [rule, ">", rule, rule, modeRow].join("\n");
+    const stackedStrips = [
+      rule,
+      ">",
+      rule,
+      "  ○ task one running",
+      rule,
+      "  ○ task two running",
+      rule,
+      modeRow,
+    ].join("\n");
+    const mismatched = [rule, ">", "─".repeat(40), "  ○ task running", rule, modeRow].join("\n");
+    const openViewWithStripLike = [
+      rule,
+      ">",
+      rule,
+      "└ Context Usage",
+      "  ○ not a task strip",
+      "  esc Close",
+      modeRow,
+    ].join("\n");
+    for (const screen of [nonTask, emptyStrip, stackedStrips, mismatched, openViewWithStripLike]) {
+      expect(agyInputClear(screen)).toBe(false);
+      expect(agyBoxEmpty(screen)).toBe(false);
+      expect(agyBoxDraft(screen)).toBeNull();
+    }
+  });
+
+  it("accepts indented code lines and blank continuation lines inside a matched input box", async () => {
+    const screen = [
+      rule,
+      "> first line",
+      "",
+      "      run()",
+      "  done",
+      rule,
+      draftModeRow,
+    ].join("\n");
+    expect(agyInputClear(screen)).toBe(true);
+    expect(agyBoxEmpty(screen)).toBe(false);
+    expect(agyBoxDraft(screen)).toBe("first line\n\n    run()\ndone");
+
+    const pane = agyPane("idle", () => screen);
+    expect(await pane.send("follow up")).toBe("sent");
+    expect(pane.calls).toEqual([["agent_prompt", "follow up"]]);
+  });
+});
+
+describe("Antigravity 1.5.25 background-task footer suffix (· N task(s) · /tasks)", () => {
+  const rule = "─".repeat(72);
+
+  it("accepts exact 1.5.25 idle screen with 2 task rows and 5-part footer", async () => {
+    const screen = [
+      rule,
+      ">",
+      rule,
+      "  ● [21:50:10] /Volumes/Data/Code/app/bin/run-task --wait ... running",
+      "  ● [21:49:55] /Volumes/Data/Code/app/bin/run-task --wait ... running",
+      rule,
+      "? for shortcuts    auto · Gemini 4 Neon · high · 2 task(s) · /tasks",
+    ].join("\n");
+    expect(agyInputClear(screen)).toBe(true);
+    expect(agyBoxEmpty(screen)).toBe(true);
+    expect(agyBoxDraft(screen)).toBe("");
+    expect(readAgyStatusRow(screen)).toEqual({ mode: "auto", model: "Gemini 4 Neon", level: "high" });
+
+    const pane = agyPane("idle", () => screen);
+    expect(await pane.send("continue")).toBe("sent");
+    expect(pane.calls).toEqual([["agent_prompt", "continue"]]);
+  });
+
+  it("reads default-mode screen (no mode word) and singular/plural task suffix forms", () => {
+    const defaultScreen = [
+      rule,
+      ">",
+      rule,
+      "  ● [21:50:10] /workspace/check.sh ... running",
+      rule,
+      "? for shortcuts    Gemini 4 Neon · high · 1 task(s) · /tasks",
+    ].join("\n");
+    expect(agyInputClear(defaultScreen)).toBe(true);
+    expect(agyBoxEmpty(defaultScreen)).toBe(true);
+    expect(agyBoxDraft(defaultScreen)).toBe("");
+    expect(readAgyStatusRow(defaultScreen)).toEqual({ mode: "default", model: "Gemini 4 Neon", level: "high" });
+
+    for (const suffix of ["1 task", "2 tasks", "2 task(s)", "1 task · /tasks", "2 tasks · /tasks"]) {
+      const variant = [rule, ">", rule, `? for shortcuts    auto · Gemini 4 Neon · high · ${suffix}`].join("\n");
+      expect(agyInputClear(variant), suffix).toBe(true);
+      expect(agyBoxEmpty(variant), suffix).toBe(true);
+      expect(readAgyStatusRow(variant), suffix).toEqual({ mode: "auto", model: "Gemini 4 Neon", level: "high" });
+    }
+  });
+
+  it("reads working screen status row with task suffix while keeping input box not clear and not empty", () => {
+    const working = [
+      rule,
+      ">",
+      rule,
+      "esc to cancel      auto · Gemini 4 Neon · high · 2 task(s) · /tasks",
+    ].join("\n");
+    expect(readAgyStatusRow(working)).toEqual({ mode: "auto", model: "Gemini 4 Neon", level: "high" });
+    expect(agyInputClear(working)).toBe(false);
+    expect(agyBoxEmpty(working)).toBe(false);
+    expect(agyBoxDraft(working)).toBeNull();
+  });
+
+  it("reads back /compact, /model, /context view, and cleared start screen with background-task footer suffix", () => {
+    const compactMenu = [
+      rule,
+      "> /compact",
+      rule,
+      "> /compact  Compact the conversation now (summarize history to free up the context window).",
+      "",
+      "  ↑/↓ Navigate · enter Select · tab Complete · esc Close",
+      "esc to cancel      auto · Gemini 4 Neon · high · 2 task(s) · /tasks",
+    ].join("\n");
+    expect(agyCompactTypedRead(compactMenu)).toBe("shows");
+
+    const compactPrefix = [
+      rule,
+      "> /com",
+      rule,
+      "> /compact  Compact the conversation now.",
+      "  ↑/↓ Navigate · enter Select · tab Complete",
+      "esc to cancel      auto · Gemini 4 Neon · high · 2 task(s) · /tasks",
+    ].join("\n");
+    expect(agyCompactTypedRead(compactPrefix)).toBe("settling");
+
+    const compactClosedWithStrip = [
+      rule,
+      "> /compact",
+      rule,
+      "  ● [21:50:10] /Volumes/Data/Code/app/bin/run-task --wait ... running",
+      rule,
+      "                   auto · Gemini 4 Neon · high · 1 task(s) · /tasks",
+    ].join("\n");
+    expect(agyCompactTypedRead(compactClosedWithStrip)).toBe("shows");
+
+    const modelMenu = [
+      rule,
+      "> /model gemini-4-neon-high",
+      rule,
+      "> Gemini 4 Neon (High)  gemini-4-neon-high",
+      "  ↑/↓ Navigate · enter Select · tab Complete",
+      "esc to cancel      auto · Gemini 4 Hydrogen · low · 2 task(s) · /tasks",
+    ].join("\n");
+    expect(agyTypedRead(modelMenu, "/model gemini-4-neon-high")).toBe("shows");
+
+    const openView = [
+      rule,
+      ">",
+      rule,
+      "└ Context Usage",
+      "  Token summary",
+      "  ↑/↓ Scroll · esc Close",
+      "? for shortcuts    auto · Gemini 4 Neon · high · 2 task(s) · /tasks",
+    ].join("\n");
+    expect(readAgyView(openView)).toEqual({
+      kind: "idle",
+      header: "Context Usage",
+      rows: ["  Token summary"],
+      text: "  Token summary",
+    });
+
+    const cleared = [
+      "      ▄▀▀▄        Antigravity CLI 1.5.25",
+      "     ▀▀▀▀▀▀       a fixture account",
+      "",
+      rule,
+      ">",
+      rule,
+      "  ● [21:50:10] /workspace/check.sh ... running",
+      rule,
+      "? for shortcuts    auto · Gemini 4 Neon · high · 1 task(s) · /tasks",
+    ].join("\n");
+    expect(agyClearedScreen(cleared)).toBe(true);
+  });
+
+  it("still rejects arbitrary 5-part footers and malformed or repeated task suffixes", () => {
+    const rejectedFooters = [
+      "auto · Gemini 4 Neon · high · foo · bar",
+      "auto · Gemini 4 Neon · high · 2 task(s) · /tasks · extra",
+      "auto · Gemini 4 Neon · high · 1 task(s) · 2 task(s) · /tasks",
+      "auto · Gemini 4 Neon · high · /tasks · 2 task(s) · /tasks",
+      "auto · Gemini 4 Neon · high · 2 tasks(s) · /tasks",
+      "1 task(s) · /tasks",
+      "Gemini · 1 task(s) · /tasks",
+    ];
+    for (const footer of rejectedFooters) {
+      const screen = [rule, ">", rule, `? for shortcuts    ${footer}`].join("\n");
+      expect(agyInputClear(screen), footer).toBe(false);
+      expect(agyBoxEmpty(screen), footer).toBe(false);
+      expect(agyBoxDraft(screen), footer).toBeNull();
+      expect(readAgyStatusRow(screen), footer).toBeNull();
+    }
+
+    // Unpaired /tasks without a preceding task-count segment is not stripped for status reading.
+    const unpairedTasks = [rule, ">", rule, "? for shortcuts    auto · Gemini 4 Neon · high · /tasks"].join("\n");
+    expect(readAgyStatusRow(unpairedTasks)).toBeNull();
   });
 });

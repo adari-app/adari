@@ -383,6 +383,8 @@ export class AntigravityTranscriptParser {
   private resultSteps = new Set<number>();
   private planners: Planner[] = [];
   private early: Result[] = [];
+  /** Planner steps seen with `status: "RUNNING"` that may be updated by a later `RUNNING` or `DONE` line. */
+  private runningPlanners = new Set<number>();
   /** The highest step index of any valid `PLANNER_RESPONSE` read (with or without calls). */
   private lastPlannerStep: number | null = null;
   private opening: AntigravitySeamOpening = emptyAntigravitySeamOpening();
@@ -396,6 +398,7 @@ export class AntigravityTranscriptParser {
     copy.resultSteps = new Set(this.resultSteps);
     copy.planners = this.planners.map((planner) => ({ ...planner, calls: [...planner.calls] }));
     copy.early = [...this.early];
+    copy.runningPlanners = new Set(this.runningPlanners);
     copy.lastPlannerStep = this.lastPlannerStep;
     copy.opening = copyAntigravitySeamOpening(this.opening);
     return copy;
@@ -536,9 +539,10 @@ export class AntigravityTranscriptParser {
     if (index === null || !Number.isSafeInteger(index) || index < 0 || type === null || type.length === 0) return LineResult.unknown("(no step)");
     const status = step.status === undefined ? null : asString(step.status);
     if (step.status !== undefined && (status === null || !statuses.has(status))) return LineResult.unknown(`${type}:${String(status ?? "?")}`);
-    if (this.steps.has(index)) return LineResult.skipped(type);
+    if (this.steps.has(index) && !(type === "PLANNER_RESPONSE" && this.runningPlanners.has(index))) return LineResult.skipped(type);
     const time = parseChatDate(asString(step.created_at));
     const content = asString(step.content);
+    const thinking = asString(step.thinking);
     const error = asString(step.error);
     switch (type) {
       case "USER_INPUT": {
@@ -559,16 +563,31 @@ export class AntigravityTranscriptParser {
         // The conversation moved on: a call whose own result step was never written settles before the message.
         const abandoned = this.planners.flatMap((planner) => this.unanswered(planner, time));
         this.planners = [];
+        this.runningPlanners.clear();
         return LineResult.events([...abandoned, { type: "userMessage", message }]);
       }
       case "PLANNER_RESPONSE": {
-        if (status !== null && status !== "DONE") return LineResult.unknown(`${type}:${status}`);
-        this.remember(index, "planner");
+        if (status !== null && status !== "DONE" && status !== "RUNNING") return LineResult.unknown(`${type}:${status}`);
+        const isRunning = status === "RUNNING";
+        const wasRunning = this.runningPlanners.has(index);
+        if (isRunning) {
+          this.runningPlanners.add(index);
+          if (this.runningPlanners.size > keptPlanners) {
+            const oldest = this.runningPlanners.values().next().value;
+            if (oldest !== undefined) this.runningPlanners.delete(oldest);
+          }
+        } else {
+          this.runningPlanners.delete(index);
+          this.remember(index, "planner");
+        }
         this.lastPlannerStep = this.lastPlannerStep === null ? index : Math.max(this.lastPlannerStep, index);
         this.closeOpening("planner", index, time);
         // A planner step past an earlier planner's window: that planner's calls whose result step was never written settle.
         const abandoned = this.planners.filter((planner) => index > planner.step + planner.count).flatMap((planner) => this.unanswered(planner, time));
-        return LineResult.of([...abandoned, ...this.planner(index, step, (content ?? "").trim(), (error ?? "").trim(), time), ...this.settle()], type);
+        return LineResult.of(
+          [...abandoned, ...this.planner(index, step, (thinking ?? "").trim(), (content ?? "").trim(), (error ?? "").trim(), time, isRunning, wasRunning), ...this.settle()],
+          type,
+        );
       }
       case "CONVERSATION_HISTORY":
       case "SYSTEM_MESSAGE":
@@ -593,10 +612,32 @@ export class AntigravityTranscriptParser {
     }
   }
 
-  private planner(index: number, step: JSONObject, text: string, error: string, time: number | null): TranscriptEvent[] {
+  private planner(
+    index: number,
+    step: JSONObject,
+    thinking: string,
+    text: string,
+    error: string,
+    time: number | null,
+    isRunning: boolean,
+    wasRunning: boolean,
+  ): TranscriptEvent[] {
     const events: TranscriptEvent[] = [];
+    if (thinking.length > 0) {
+      if (isRunning) {
+        events.push({ type: "agentThinkingChunk", thinking: { id: `agy-${index}/thinking`, text: thinking, time, streaming: true }, replace: true });
+      } else {
+        events.push({ type: "agentThinking", thinking: { id: `agy-${index}/thinking`, text: thinking, time, finishedAt: time, streaming: false } });
+      }
+    }
     const shown = text.length > 0 ? text : error;
-    if (shown.length > 0) events.push({ type: "agentText", text: { id: `agy-${index}`, markdown: shown, time } });
+    if (shown.length > 0) {
+      if (isRunning || wasRunning) {
+        events.push({ type: "agentTextChunk", text: { id: `agy-${index}`, markdown: shown, time }, progress: false, replace: true });
+      } else {
+        events.push({ type: "agentText", text: { id: `agy-${index}`, markdown: shown, time } });
+      }
+    }
     const calls: WaitingCall[] = [];
     (objects(step.tool_calls) ?? []).forEach((call, number) => {
       const name = asString(call.name);
@@ -606,11 +647,14 @@ export class AntigravityTranscriptParser {
       calls.push({ id, name, index: number });
     });
     if (calls.length === 0) {
-      if (events.length > 0) events.push({ type: "agentStopped", time });
+      if (!isRunning && shown.length > 0) events.push({ type: "agentStopped", time });
       return events;
     }
-    // A result read before this step (transcript_parser.go:253-259) is decided by settle(), with the rest.
-    this.planners = [...this.planners.slice(-(keptPlanners - 1)), { step: index, calls, count: calls.length }];
+    if (!isRunning) {
+      // A result read before this step (transcript_parser.go:253-259) is decided by settle(), with the rest.
+      const kept = this.planners.filter((planner) => planner.step !== index);
+      this.planners = [...kept.slice(-(keptPlanners - 1)), { step: index, calls, count: calls.length }];
+    }
     return events;
   }
 

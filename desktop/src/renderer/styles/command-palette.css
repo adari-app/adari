@@ -1,0 +1,329 @@
+/* Cmd+K Global Command Palette + Sidebar Grouping / Pinning controls. */
+
+.cp-scrim {
+  z-index: 48;
+  background: rgba(0, 0, 0, 0.56);
+}
+
+.dlg.cp-dlg {
+  z-index: 49;
+  top: 11%;
+  width: min(580px, calc(100vw - 32px));
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: min(74vh, 560px);
+  background: var(--bg-raise);
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.65);
+}
+
+.cp-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+}
+
+.cp-input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  outline: none;
+  font-size: 14px;
+  color: var(--ink);
+  user-select: text;
+}
+
+.cp-input::placeholder {
+  color: var(--ink-4);
+}
+
+.cp-clear {
+  width: 22px;
+  height: 22px;
+}
+
+.cp-kbd {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-4);
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  padding: 1px 6px;
+  line-height: 16px;
+}
+
+.cp-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  scrollbar-width: thin;
+}
+
+.cp-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-4);
+}
+
+.cp-sec {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-4);
+}
+
+.cp-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: default;
+  min-width: 0;
+}
+
+.cp-port { flex: none; padding: 5px; font-size: 12px; color: var(--accent-text); border-radius: 5px; }
+.cp-port:hover { background: var(--s3); }
+
+.cp-item.on {
+  background: var(--sel);
+}
+
+.cp-item.cur .cp-name {
+  color: var(--accent-text);
+}
+
+.cp-st {
+  width: 15px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cp-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cp-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cp-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cp-kd {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-4);
+  flex: none;
+}
+
+.cp-pill {
+  flex: none;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.cp-pill.approval {
+  color: var(--approval-text);
+  background: var(--approval-soft);
+}
+
+.cp-pill.input {
+  color: var(--input-text);
+  background: rgba(187, 167, 255, 0.14);
+}
+
+.cp-badge {
+  flex: none;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.cp-sub {
+  font-size: 11.5px;
+  color: var(--ink-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cp-host {
+  flex: none;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ink-3);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+
+.cp-host.off {
+  color: var(--danger-text);
+  border-color: var(--danger-line);
+}
+
+.cp-pin {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-4);
+  opacity: 0;
+  transition: opacity 90ms ease;
+}
+
+.cp-item:hover .cp-pin,
+.cp-item.on .cp-pin,
+.cp-pin.on {
+  opacity: 1;
+}
+
+.cp-pin:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--ink-2);
+}
+
+.cp-pin.on {
+  color: var(--ny);
+}
+
+.cp-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-sunk);
+  font-size: 11px;
+  color: var(--ink-4);
+}
+
+/* Sidebar subtle Cmd+K jump trigger, grouping bar, and row pin button. */
+
+.sb-jump {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+  margin-right: 2px;
+  -webkit-app-region: no-drag;
+}
+
+.sb-jump:hover {
+  background: var(--sel);
+  color: var(--ink);
+  border-color: var(--line-2);
+}
+
+.sb-jump .k {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-4);
+}
+
+.seg.sb-grp > button {
+  font-size: 12px;
+  gap: 4px;
+}
+
+.sb-pinned {
+  margin-bottom: 2px;
+}
+
+.row-w {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.row-w > .row {
+  flex: 1;
+  min-width: 0;
+}
+
+.row-pin {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-4);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 90ms ease;
+}
+
+.row-w:hover .row-pin,
+.row-w:focus-within .row-pin,
+.row-pin.on {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.row-pin:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ink-2);
+}
+
+.row-pin.on {
+  color: var(--ny);
+}
+
+.row-w:hover > .row,
+.row-w:focus-within > .row,
+.row-w.pinned > .row {
+  padding-right: 28px;
+}

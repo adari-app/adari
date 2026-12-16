@@ -269,21 +269,21 @@ export class TranscriptParser {
   clone(): TranscriptParser {
     const copy = new TranscriptParser(this.format);
     copy.stats = this.stats.clone();
-    copy.claude = this.claude.clone();
-    copy.codex = this.codex.clone();
-    copy.grok = this.grok.clone();
-    copy.cursor = this.cursor.clone();
-    copy.pi = this.pi.clone();
-    copy.opencode = this.opencode.clone();
-    copy.geminiFamily = this.geminiFamily?.clone() ?? null;
-    copy.copilot = this.copilot.clone();
-    copy.droid = this.droid.clone();
-    copy.kimi = this.kimi.clone();
-    copy.maki = this.maki.clone();
-    copy.hermes = this.hermes.clone();
-    copy.mastra = this.mastra.clone();
-    copy.cline = this.cline.clone();
-    copy.kiro = this.kiro.clone();
+    if (this.geminiFamily !== null) copy.geminiFamily = this.geminiFamily.clone();
+    else if (this.format === "claude") copy.claude = this.claude.clone();
+    else if (this.format === "codex") copy.codex = this.codex.clone();
+    else if (this.format === "grok") copy.grok = this.grok.clone();
+    else if (this.format === "cursor") copy.cursor = this.cursor.clone();
+    else if (isPiFormat(this.format)) copy.pi = this.pi.clone();
+    else if (isOpenCodeFormat(this.format)) copy.opencode = this.opencode.clone();
+    else if (this.format === "copilot") copy.copilot = this.copilot.clone();
+    else if (this.format === "droid") copy.droid = this.droid.clone();
+    else if (this.format === "kimi") copy.kimi = this.kimi.clone();
+    else if (this.format === "maki") copy.maki = this.maki.clone();
+    else if (this.format === "hermes") copy.hermes = this.hermes.clone();
+    else if (this.format === "mastracode") copy.mastra = this.mastra.clone();
+    else if (this.format === "cline") copy.cline = this.cline.clone();
+    else if (this.format === "kiro") copy.kiro = this.kiro.clone();
     return copy;
   }
 

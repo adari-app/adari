@@ -150,7 +150,7 @@ describe("the relay's start is bounded", () => {
     expect(ready).toBe("none");
   });
 
-  it("the hello's 5 s run from the exec-open attempt; a channel after that is closed", async () => {
+  it("the hello's 12 s run from the exec-open attempt; a channel after that is closed", async () => {
     let answer: ((error: Error | undefined, channel: unknown) => void) | null = null;
     const fake = Object.assign(stalled(), { exec: (_command: string, callback: (error: Error | undefined, channel: unknown) => void) => void (answer = callback) });
     const transport = new SshHerdrTransport({ host: "fake.invalid", port: 22, username: "fixture", herdrSession: "fixture" } as never, {} as never, {
@@ -159,7 +159,7 @@ describe("the relay's start is bounded", () => {
     } as never);
     let relay = "pending";
     void transport.openRelay().then((held) => (relay = held === null ? "exec path" : "relay"));
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(12_000);
     expect(relay).toBe("exec path");
     let closed = 0;
     answer!(undefined, Object.assign(new EventEmitter(), { stderr: new EventEmitter(), write: () => true, close: () => void (closed += 1) }));
@@ -223,7 +223,7 @@ describe("a prompt written to the relay whose deadline passed is not confirmed e
     const fake = Object.assign(new EventEmitter(), {
       ended: false,
       exec: (command: string, callback: (error: Error | undefined, channel: unknown) => void) => {
-        const encoded = /printf '%s' '([^']+)'/.exec(command)?.[1] ?? "";
+        const encoded = /printf %s ([A-Za-z0-9+/=]+) \|/.exec(command)?.[1] ?? "";
         expect(JSON.parse(Buffer.from(encoded, "base64").toString("utf8"))).toMatchObject({ method: "agent.prompt", params: { target: "p", text: "hello" } });
         applied += 1;
         callback(undefined, channel);
@@ -296,7 +296,7 @@ describe("a resubscribe claims no coverage until the new subscription starts", (
 });
 
 describe("relay liveness", () => {
-  it("15 s of silence is measured from the last frame, without another 5 s tick", async () => {
+  it("30 s of silence is measured from the last frame, without another 10 s tick", async () => {
     const r = relay();
     let died = false;
     r.client.keepAlive(
@@ -308,7 +308,7 @@ describe("relay liveness", () => {
     );
     await vi.advanceTimersByTimeAsync(2345);
     r.out({ relay: "notice" });
-    await vi.advanceTimersByTimeAsync(14_999);
+    await vi.advanceTimersByTimeAsync(29_999);
     expect(died).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(died).toBe(true);
@@ -333,7 +333,7 @@ describe("relay liveness", () => {
     };
     const transport = new SshHerdrTransport({ host: "fake.invalid", port: 22, username: "fixture", herdrSession: "fixture" } as never, {} as never, { connect, relayScript: "# fake" } as never);
     await transport.openRelay();
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(connects).toBe(2);
     transport.close();
   });

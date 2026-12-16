@@ -19,6 +19,7 @@ vi.mock("electron", () => ({
   },
 }));
 
+const agyIdle = ["─".repeat(80), ">", "─".repeat(80), " ".repeat(50) + "auto · Sample Model · medium"].join("\n");
 const claudeOld = "5b1d7c2e-8f3a-4e6b-9c0d-1a2b3c4d5e6f";
 const claudeNew = "7c2e8f3a-1d5b-4e6b-9c0d-6f5e4d3c2b1a";
 
@@ -88,7 +89,7 @@ async function machine(kind: string, onRefresh: Machine["onRefresh"] = () => und
             },
       run: () => ({ connection: 1, arrival: 1 }),
     },
-    prompts: { sendRead: async () => "" },
+    prompts: { sendRead: async () => kind === "agy" ? agyIdle : "" },
     pickSettleMs: 0,
     chat: { cleared: () => undefined },
     terminals: {},
@@ -192,7 +193,8 @@ describe("main after /clear from Chat's box to a Claude Code pane, the sidebar's
     }
     for (const kind of ["codex", "agy"]) {
       const { machine: m, send } = await machine(kind);
-      await send("/clear").catch(() => undefined);
+      await send("/clear");
+      expect(m.log, kind).toContain('agentKeys ["p1",["Enter"]]');
       await pass(60_000);
       expect(m.refreshes, kind).toEqual([]);
     }

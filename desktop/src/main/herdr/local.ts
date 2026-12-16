@@ -9,8 +9,8 @@
 //   its stdout as "data", its stderr on `stderr`, "exit" with the code, then
 //   "close"; write() feeds its stdin (the event stream's held socket), close()
 //   ends it and everything it started (its own process group);
-// - shell(window): a PTY (macOS /usr/bin/script) running /bin/sh
-//   interactively at the window's size, in the login environment, typed into
+// - shell(window) or exec(command, { pty }): a PTY (macOS /usr/bin/script)
+//   running /bin/sh interactively or with the command, at the window's size,
 //   as over SSH; setWindow() resizes it (stty -f on its terminal device, so
 //   the program hears SIGWINCH);
 // - sftp(): node fs behind SFTP's calls (stat, lstat, readdir, realpath, open,
@@ -52,7 +52,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import type { Client } from "ssh2";
+import type { Client, ExecOptions, PseudoTtyOptions } from "ssh2";
 
 import { shellQuote } from "./commands";
 
@@ -967,8 +967,10 @@ export class LocalClient extends EventEmitter {
   }
 
   /** The command line under /bin/sh in the login environment (no login shell, no marker). */
-  exec(command: string, optionsOrDone: object | ChannelDone, maybeDone?: ChannelDone): boolean {
-    const done = typeof optionsOrDone === "function" ? (optionsOrDone as ChannelDone) : maybeDone!;
+  exec(command: string, optionsOrDone: ExecOptions | ChannelDone, maybeDone?: ChannelDone): boolean {
+    const done = typeof optionsOrDone === "function" ? optionsOrDone : maybeDone!;
+    const pty = typeof optionsOrDone === "function" ? undefined : optionsOrDone.pty;
+    if (pty) return this.terminal(pty === true ? {} : pty, done, command);
     if (this.over) {
       done(new Error("Not connected"));
       return false;
@@ -988,9 +990,11 @@ export class LocalClient extends EventEmitter {
   }
 
   /** A PTY running /bin/sh in the login environment (no login shell), typed into as over SSH. */
-  shell(window: { term?: string; rows?: number; cols?: number } | ChannelDone, maybeDone?: ChannelDone): boolean {
-    const done = typeof window === "function" ? window : maybeDone!;
-    const asked = typeof window === "function" ? {} : window;
+  shell(window: PseudoTtyOptions | ChannelDone, maybeDone?: ChannelDone): boolean {
+    return typeof window === "function" ? this.terminal({}, window) : this.terminal(window, maybeDone!);
+  }
+
+  private terminal(asked: PseudoTtyOptions, done: ChannelDone, command?: string): boolean {
     if (this.over) {
       done(new Error("Not connected"));
       return false;
@@ -1003,6 +1007,7 @@ export class LocalClient extends EventEmitter {
     const cols = Math.max(1, Math.floor(asked.cols ?? 80));
     const env = { ...this.session.environment.current(), TERM: asked.term ?? "xterm-256color" };
     const { file, args } = localTerminalArgv(rows, cols);
+    if (command !== undefined) args.push("-c", command);
     let child: ChildProcess;
     try {
       child = spawn(file, args, { cwd: this.session.home, env, stdio: ["pipe", "pipe", "pipe", "pipe"], detached: true });

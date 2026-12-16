@@ -69,6 +69,7 @@ beforeEach(() => {
   takeBacks.clear();
   escapeOwners.reset();
   promptRecall.clear();
+  chatUpdates.clearSnapshots();
   vi.stubGlobal("window", {
     herdrDesktop: {
       sendToPane: (_h: string, _p: string, text: string) => {

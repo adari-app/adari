@@ -1,11 +1,9 @@
 // The rules for reaching you while you are in another app, in the main process
 // (so they keep working with the window closed). The page sends the sidebar's
 // own Needs you rows on every change (src/shared/needs-notify.ts
-// needsYouReport); this decides, after T3 Code's ThreadNotificationCoordinator
-// (apps/web/src/components/ThreadNotificationCoordinator.tsx and .logic.ts:
-// transitions only, a reconnect quiet, nothing while the window has focus,
-// shown notifications closed when it gets it) and its Dock badge
-// (apps/desktop/src/ipc/methods/notificationBadge.ts, cleared on quit):
+// needsYouReport); this decides transitions only, reconnect quiet, nothing while
+// the window has focus, shown notifications closed on focus, and Dock badge
+// cleared on quit:
 //
 // - one notification each time an agent starts needing you, closed when it
 //   stops; it notifies again if it starts again. Who started or stopped is
@@ -24,9 +22,12 @@
 // - quiet while Adari's window is the focused window (the sidebar shows it);
 // - "Notify when an agent needs you" off: none; "Play a sound" off: silent;
 // - the Dock badge: how many agents need you across machines, whether the
-//   window has focus or not, none at zero (T3's badge counts unread ones and
-//   clears on focus; this one is the number waiting);
-// - the menu bar item while "Show Adari in the menu bar" is on, gone at once when it is turned off;
+//   window has focus or not, none at zero (the count of agents waiting);
+// - the menu bar item while "Show Adari in the menu bar" is on, gone at once when it is turned off; its Usage
+//   lines lead with the tightest runway, and "cap 52m" rides beside the mark while a window caps within the hour;
+// - Usage threshold alerts (Usage › Notify when a window will cap, off by default): one notification per window
+//   and reset cycle, the keys kept on disk (userData/usage-alerts.json) so a restart does not repeat one, several
+//   new at once as one notification; a click opens the Usage Deck. They follow "Play a sound", not the agent switch;
 // - what became of the last notification (shown, or failed: on the Mac, macOS did not show it, as when Adari is
 //   switched off in System Settings › Notifications), kept in memory only for Settings › Notifications; a later one
 //   that shows clears a failure. Nothing is retried and nothing else about when or what Adari notifies depends on it
@@ -37,6 +38,8 @@
 // timers and updater); src/main/needs-notify-electron.ts is the real one.
 
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+
+import { runwayAlertNotification, type UsageRunwayAlert } from "../shared/usage-quota";
 
 import {
   decodeNotifySettings,
@@ -51,6 +54,7 @@ import {
   testSentText,
   testUnsupportedText,
   notifyTexts,
+  type MenuBarUsageSummary,
   type MenuBarView,
   type NeedsYouReport,
   type NotificationContent,
@@ -70,6 +74,8 @@ export interface ShownNotification {
 /** What a click in the menu bar item's menu asks for. */
 export type MenuBarPick =
   | { readonly kind: "agent"; readonly hostId: string; readonly paneId: string }
+  | { readonly kind: "usage" }
+  | { readonly kind: "refresh-usage" }
   | { readonly kind: "open" }
   | { readonly kind: "settings" }
   | { readonly kind: "quit" };
@@ -93,6 +99,10 @@ export interface NotifyPort {
   reveal(target: { readonly hostId: string; readonly paneId: string } | null): void;
   /** The window in front with Settings open. */
   openSettings(): void;
+  /** The window in front with the Usage & Quotas Deck open. */
+  openUsage?(): void;
+  /** Triggers a background Usage & Quotas refresh. */
+  refreshUsage?(): void;
   /** macOS's System Settings › Notifications (macNotificationSettingsUrl, the one fixed address). A no-op off the Mac. */
   openSystemSettings(): void;
   /** Quit Adari. */
@@ -137,6 +147,60 @@ export function fileNotifySettings(file: string, log: (line: string) => void = (
   };
 }
 
+/** One Usage alert already sent: its window's key, forgotten once the window resets. */
+export interface UsageAlertSent {
+  readonly key: string;
+  readonly expiresAt: string;
+}
+
+/** Where the sent Usage alert keys are kept. */
+export interface UsageAlertStore {
+  load(): readonly UsageAlertSent[];
+  save(sent: readonly UsageAlertSent[]): void;
+}
+
+export function memoryUsageAlertStore(initial: readonly UsageAlertSent[] = []): UsageAlertStore {
+  let kept = [...initial];
+  return {
+    load: () => kept,
+    save: (sent) => {
+      kept = [...sent];
+    },
+  };
+}
+
+/** At most this many sent keys are kept (a key per window and cycle; far more than any deck shows). */
+const maxUsageAlertKeys = 512;
+
+function isUsageAlertSent(value: unknown): value is UsageAlertSent {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record["key"] === "string" && record["key"].length <= 1_024 && typeof record["expiresAt"] === "string" && record["expiresAt"].length <= 64;
+}
+
+/** `[{"key": …, "expiresAt": …}]` in `file` (userData/usage-alerts.json, mode 0600); missing or unreadable: none sent. */
+export function fileUsageAlertStore(file: string, log: (line: string) => void = () => undefined): UsageAlertStore {
+  let kept: UsageAlertSent[] = [];
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (Array.isArray(parsed)) kept = parsed.filter(isUsageAlertSent).slice(-maxUsageAlertKeys);
+  } catch {
+    // None yet, or not readable: nothing sent.
+  }
+  return {
+    load: () => kept,
+    save: (sent) => {
+      kept = [...sent];
+      try {
+        writeFileSync(`${file}.tmp`, `${JSON.stringify(kept)}\n`, { mode: 0o600 });
+        renameSync(`${file}.tmp`, file);
+      } catch (error) {
+        log(`could not keep the usage alerts: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+  };
+}
+
 /**
  * One agent's time needing you, on one connection of its machine (`epoch`; null while the machine is not answering).
  * A new record each time it starts needing you or its machine comes back on another connection; the same object for
@@ -164,18 +228,25 @@ export class NeedsNotifier {
   private tested: ShownNotification | null = null;
   private current: NotifySettings;
   private menuBar: string | null = null;
+  private usageSummary: MenuBarUsageSummary | null | undefined = undefined;
   private badge: number | null = null;
   private stopped = false;
   private reports = 0;
   /** What became of the last notification the system answered for (null: none yet, or none that says). */
   private delivered: NotifyDelivery | null = null;
+  /** The Usage alerts sent: key to the reset after which it is forgotten. */
+  private readonly usageSent = new Map<string, string>();
+  /** The last Usage alert on screen (replaced by the next). */
+  private usageShown: ShownNotification | null = null;
 
   constructor(
     private readonly port: NotifyPort,
     private readonly store: NotifySettingsStore = memoryNotifySettings(),
     private readonly now: () => number = Date.now,
+    private readonly usageAlertStore: UsageAlertStore = memoryUsageAlertStore(),
   ) {
     this.current = store.load();
+    for (const sent of usageAlertStore.load()) this.usageSent.set(sent.key, sent.expiresAt);
   }
 
   /** The switches now. */
@@ -195,6 +266,51 @@ export class NeedsNotifier {
   start(): void {
     this.applyBadge();
     this.applyMenuBar();
+  }
+
+  /** Stores the latest Usage & Quotas summary and re-renders the menu bar immediately if enabled. */
+  setUsageSummary(summary: MenuBarUsageSummary | null): void {
+    this.usageSummary = summary;
+    this.applyMenuBar();
+  }
+
+  /**
+   * Usage threshold alerts (shared/usage-quota.ts pickRunwayAlerts): the ones not sent before in their window's
+   * cycle are sent now, as one notification; every key is kept until its window resets.
+   */
+  usageAlerts(alerts: readonly UsageRunwayAlert[]): void {
+    if (this.stopped) return;
+    const nowMs = this.now();
+    let changed = false;
+    for (const [key, expiresAt] of this.usageSent) {
+      const ms = Date.parse(expiresAt);
+      if (!Number.isFinite(ms) || ms < nowMs - 60_000) {
+        this.usageSent.delete(key);
+        changed = true;
+      }
+    }
+    const fresh = alerts.filter((alert, index) => !this.usageSent.has(alert.key) && alerts.findIndex((other) => other.key === alert.key) === index);
+    for (const alert of fresh) this.usageSent.set(alert.key, alert.expiresAt);
+    while (this.usageSent.size > maxUsageAlertKeys) {
+      const oldest = this.usageSent.keys().next().value;
+      if (oldest === undefined) break;
+      this.usageSent.delete(oldest);
+    }
+    if (fresh.length > 0 || changed) {
+      this.usageAlertStore.save([...this.usageSent].map(([key, expiresAt]) => ({ key, expiresAt })));
+    }
+    // Notifications off still marks them sent: turning the switch back on never replays a cycle's alerts.
+    const content = runwayAlertNotification(fresh);
+    if (content === null || !this.current.notify || !this.port.canNotify()) return;
+    this.usageShown?.close();
+    this.usageShown = this.port.notify(
+      { title: content.title, body: content.body, silent: !this.current.sound },
+      () => {
+        if (this.port.openUsage !== undefined) this.port.openUsage();
+        else this.port.reveal(null);
+      },
+      (outcome) => this.answered(outcome),
+    );
   }
 
   /** The page's report: who started needing you, who stopped, the count. */
@@ -261,7 +377,7 @@ export class NeedsNotifier {
     this.applyMenuBar();
   }
 
-  /** The window got focus: the notifications shown close (the sidebar has them), as T3 clears its own. */
+  /** The window got focus: the notifications shown close (the sidebar has them). */
   focused(): void {
     this.closeShown();
   }
@@ -310,6 +426,8 @@ export class NeedsNotifier {
     this.closeShown();
     this.tested?.close();
     this.tested = null;
+    this.usageShown?.close();
+    this.usageShown = null;
     this.port.setBadge(0);
     this.badge = 0;
     if (this.menuBar !== null) this.port.setMenuBar(null, () => undefined);
@@ -351,7 +469,8 @@ export class NeedsNotifier {
       this.menuBar = null;
       return;
     }
-    const view = menuBarView(this.report);
+    const view =
+      this.usageSummary === undefined ? menuBarView(this.report) : menuBarView(this.report, this.usageSummary);
     // Each agent item is made for the wait known now; a click checks it is still that wait.
     const made = new Map<string, Wait>();
     for (const item of view.items) {
@@ -370,6 +489,12 @@ export class NeedsNotifier {
     switch (pick.kind) {
       case "agent":
         this.open(made.get(identityKey(pick.hostId, pick.paneId)));
+        return;
+      case "usage":
+        this.port.openUsage?.();
+        return;
+      case "refresh-usage":
+        this.port.refreshUsage?.();
         return;
       case "open":
         this.port.reveal(null);
@@ -401,6 +526,8 @@ export class RecordedNotifyPort implements NotifyPort {
   readonly menuPickers: ((pick: MenuBarPick) => void)[] = [];
   readonly reveals: ({ readonly hostId: string; readonly paneId: string } | null)[] = [];
   settingsOpened = 0;
+  usageOpened = 0;
+  usageRefreshed = 0;
   systemSettingsOpened = 0;
   quits = 0;
 
@@ -456,6 +583,14 @@ export class RecordedNotifyPort implements NotifyPort {
 
   openSettings(): void {
     this.settingsOpened += 1;
+  }
+
+  openUsage(): void {
+    this.usageOpened += 1;
+  }
+
+  refreshUsage(): void {
+    this.usageRefreshed += 1;
   }
 
   openSystemSettings(): void {

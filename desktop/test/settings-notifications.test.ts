@@ -56,9 +56,12 @@ function mount(fake: object, mac = true) {
 }
 
 describe("Settings › Notifications", () => {
-  it("is listed between Appearance and Updates, and the page shows it", () => {
-    expect(settingsSections.map((section) => section.id)).toEqual(["machines", "chat", "uploads", "appearance", "notifications", "updates", "about"]);
-    expect(settingsSections.find((section) => section.id === "notifications")?.title).toBe("Notifications");
+  it("lives inside General in the five-section v2 rail and still opens directly via the notifications alias", () => {
+    expect(settingsSections.map((section) => section.id)).toEqual(["general", "machines", "agents", "usage", "advanced"]);
+    expect(settingsSections.find((section) => section.id === "general")?.title).toBe("General");
+    const generalRun = mountSettings("general", { bridge: settingsBridge().bridge, extra: { info: appInfo } });
+    expect(generalRun.part("NotificationsSection")?.props["mac"]).toBe(true);
+    generalRun.view.unmount();
     const run = mountSettings("notifications", { bridge: settingsBridge().bridge, extra: { info: appInfo } });
     expect(run.part("NotificationsSection")?.props["mac"]).toBe(true);
     run.view.unmount();

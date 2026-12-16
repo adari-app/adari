@@ -1,5 +1,5 @@
 // Send to…: the Swift app's hand-off rules
-// (Tests/HerdrCompanionTests/CompanionHandoffModelTests.swift) ported to the desktop model (src/shared/handoff.ts), the
+// (CompanionHandoffModelTests.swift) ported to the desktop model (src/shared/handoff.ts), the
 // picker's state, and the delivery (src/renderer/handoff/handoff-state.ts):
 // the draft lands in the picked pane's box after any draft there, Send now
 // goes through the bound Send with no pending bubble, a stale pick is refused

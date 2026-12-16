@@ -1,0 +1,466 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-13T17:00:00Z",
+  "agents": {
+    "claude": [
+      {
+        "id": "fable",
+        "label": "Fable",
+        "group": null,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": null,
+        "isDefault": false,
+        "note": "The latest Fable"
+      },
+      {
+        "id": "opus",
+        "label": "Opus",
+        "group": null,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": null,
+        "isDefault": false,
+        "note": "The latest Opus"
+      },
+      {
+        "id": "sonnet",
+        "label": "Sonnet",
+        "group": null,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": null,
+        "isDefault": false,
+        "note": "The latest Sonnet"
+      },
+      {
+        "id": "haiku",
+        "label": "Haiku",
+        "group": null,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": null,
+        "isDefault": false,
+        "note": "The latest Haiku"
+      }
+    ],
+    "codex": [
+      {
+        "id": "gpt-6.3-astra",
+        "label": "GPT-6.3 Astra",
+        "group": null,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "label": "GPT-6.2 Astra",
+        "group": null,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "label": "GPT-6.1 Sol",
+        "group": null,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gpt-6-luna",
+        "label": "GPT-6 Luna",
+        "group": null,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "defaultEffort": null,
+        "isDefault": false
+      }
+    ],
+    "grok": [
+      {
+        "id": "grok-4.7",
+        "label": "Grok 4.7",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "grok-4.6",
+        "label": "Grok 4.6",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      }
+    ],
+    "cursor": [
+      {
+        "id": "grok-4.7-low",
+        "label": "Grok 4.7 low",
+        "group": "Grok",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "grok-4.7-low-fast",
+        "label": "Grok 4.7 low Fast",
+        "group": "Grok",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "grok-4.7-medium",
+        "label": "Grok 4.7 medium",
+        "group": "Grok",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "grok-4.7-medium-fast",
+        "label": "Grok 4.7 medium Fast",
+        "group": "Grok",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "grok-4.7-high",
+        "label": "Grok 4.7 high",
+        "group": "Grok",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "grok-4.7-high-fast",
+        "label": "Grok 4.7 high Fast",
+        "group": "Grok",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "grok-4.7-xhigh",
+        "label": "Grok 4.7 xhigh",
+        "group": "Grok",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "grok-4.7-xhigh-fast",
+        "label": "Grok 4.7 xhigh Fast",
+        "group": "Grok",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      }
+    ],
+    "opencode": [
+      {
+        "id": "anthropic/claude-opus-5-5",
+        "label": "Claude Opus 5.5",
+        "group": "anthropic",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false,
+        "variants": []
+      },
+      {
+        "id": "openai/gpt-6.3-astra",
+        "label": "GPT-6.3 Astra",
+        "group": "openai",
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false,
+        "variants": []
+      }
+    ],
+    "agy": [
+      {
+        "id": "gemini-4-neon-high",
+        "label": "Gemini 4 Neon (High)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-neon-xhigh",
+        "label": "Gemini 4 Neon (XHigh)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-neon-medium",
+        "label": "Gemini 4 Neon (Medium)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-neon-low",
+        "label": "Gemini 4 Neon (Low)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-argon-medium",
+        "label": "Gemini 4 Argon (Medium)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-argon-high",
+        "label": "Gemini 4 Argon (High)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-argon-low",
+        "label": "Gemini 4 Argon (Low)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-hydrogen-high",
+        "label": "Gemini 4 Hydrogen (High)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-hydrogen-xhigh",
+        "label": "Gemini 4 Hydrogen (XHigh)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-hydrogen-medium",
+        "label": "Gemini 4 Hydrogen (Medium)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-4-hydrogen-low",
+        "label": "Gemini 4 Hydrogen (Low)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-pro-orchestrator-neon",
+        "label": "Orchestrator (Neon)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-pro-orchestrator-g1-pro",
+        "label": "Orchestrator (Argon)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-3.8-flash-high",
+        "label": "Gemini 3.8 Flash (High)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-3.8-flash-medium",
+        "label": "Gemini 3.8 Flash (Medium)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gemini-3.8-flash-low",
+        "label": "Gemini 3.8 Flash (Low)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "claude-opus-5-5-low",
+        "label": "Claude Opus 5.5 (Low)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "claude-opus-5-5-medium",
+        "label": "Claude Opus 5.5 (Medium)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "claude-opus-5-5-high",
+        "label": "Claude Opus 5.5 (High)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "claude-sonnet-5-5-low",
+        "label": "Claude Sonnet 5.5 (Low)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "claude-sonnet-5-5-medium",
+        "label": "Claude Sonnet 5.5 (Medium)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "claude-sonnet-5-5-high",
+        "label": "Claude Sonnet 5.5 (High)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      },
+      {
+        "id": "gpt-oss-120b-medium",
+        "label": "GPT-OSS 120B (Medium)",
+        "group": null,
+        "efforts": [],
+        "defaultEffort": null,
+        "isDefault": false
+      }
+    ]
+  },
+  "contextWindows": {
+    "grok-4.7": 256000,
+    "grok-4.7-500k": 500000,
+    "grok-4.6": 256000,
+    "claude-opus-5-5": 1000000,
+    "claude-opus-5": 1000000,
+    "claude-fable-5-2": 1000000,
+    "claude-fable-5-1": 1000000,
+    "claude-fable-5": 1000000,
+    "claude-sonnet-5-5": 1000000,
+    "claude-sonnet-5": 1000000,
+    "claude-haiku-5-5": 1000000,
+    "claude-opus-4-8": 1000000,
+    "claude-opus-4-7": 1000000,
+    "claude-opus-4-6": 200000,
+    "claude-opus-4-5": 200000,
+    "claude-sonnet-4-6": 200000,
+    "claude-sonnet-4-5": 200000,
+    "claude-haiku-4-5": 200000,
+    "gpt-6.3-astra": 400000,
+    "gpt-6.2-astra": 400000,
+    "gpt-6.1-sol": 400000,
+    "gpt-6-astra": 400000,
+    "gpt-6-sol": 400000,
+    "gpt-6-luna": 400000,
+    "gpt-5.4-codex": 400000,
+    "gpt-5.3-codex": 400000,
+    "gpt-5.2-codex": 400000,
+    "gpt-5-codex": 400000,
+    "gemini-4-neon": 1000000,
+    "gemini-4-hydrogen": 1000000,
+    "gemini-4-argon": 1000000,
+    "gemini-3.8-flash": 1000000,
+    "gemini-4-neon-high": 1000000,
+    "gemini-4-neon-xhigh": 1000000,
+    "gemini-4-neon-medium": 1000000,
+    "gemini-4-neon-low": 1000000,
+    "gemini-4-argon-medium": 1000000,
+    "gemini-4-argon-high": 1000000,
+    "gemini-4-argon-low": 1000000,
+    "gemini-4-hydrogen-high": 1000000,
+    "gemini-4-hydrogen-xhigh": 1000000,
+    "gemini-4-hydrogen-medium": 1000000,
+    "gemini-4-hydrogen-low": 1000000,
+    "gemini-3.8-flash-high": 1000000,
+    "gemini-3.8-flash-medium": 1000000,
+    "gemini-3.8-flash-low": 1000000,
+    "claude-opus-5-5-low": 1000000,
+    "claude-opus-5-5-medium": 1000000,
+    "claude-opus-5-5-high": 1000000,
+    "claude-sonnet-5-5-low": 1000000,
+    "claude-sonnet-5-5-medium": 1000000,
+    "claude-sonnet-5-5-high": 1000000
+  }
+}

@@ -51,6 +51,10 @@ const command = (value: TranscriptSessionRef): string => {
 };
 
 const shells = ["/bin/sh", "/bin/zsh"].filter((shell) => existsSync(shell));
+const loginShells = ["sh", "bash", "zsh", "ksh", "dash", "csh", "tcsh", "fish", "nu"]
+  .map((name) => ["/bin", "/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"].map((dir) => path.join(dir, name)).find((file) => existsSync(file)))
+  .filter((file): file is string => file !== undefined);
+const singleWordShCommand = /^\/bin\/sh -c '[^'\\!\n]*'$/;
 
 function makeHome(): string {
   return mkdtempSync(path.join(tmpdir(), "hc-desktop-transcript-locate-"));
@@ -125,6 +129,66 @@ describe("the command", () => {
       `"$HOME"/'.claude-seats'/*/'projects'/*/'5b1d7c2e-8f3a-4e6b-9c0d-1a2b3c4d5e6f.jsonl'; ` +
       `do [ -f "$f" ] && set -- "$@" "$f"; done; [ "$#" -gt 0 ] && /bin/ls -t -- "$@" | /usr/bin/head -n 1; exit 0`;
     expect(command(value)).toBe("/bin/sh -c " + shellQuote(script));
+  });
+
+  it("locates Claude by id and folder and Codex by id in literal seat roots, retaining the defaults", () => {
+    const home = makeHome();
+    const claude = ref(makeSessionRef("claude", { kind: "id", id: claudeID }));
+    const folder = ref(makeSessionRef("claude", { kind: "folder", folder: "/my/app" }));
+    const codex = ref(makeSessionRef("codex", { kind: "id", id: codexID }));
+    const env = { CLAUDE_CONFIG_DIR: "~/team's seat/", CODEX_HOME: path.join(home, "second seat") };
+    const claudeFile = path.join(home, "team's seat/projects/-my-app", claudeID + ".jsonl");
+    const codexFile = path.join(env.CODEX_HOME, "sessions/2026/01/02/rollout-day-" + codexID + ".jsonl");
+    const stock = path.join(home, ".claude/projects/-my-app", claudeID + ".jsonl");
+    write(stock, 100);
+    write(claudeFile, 200);
+    write(codexFile, 200);
+    for (const shell of shells) {
+      for (const lookup of [claude, folder, codex]) {
+        const answer = run(locateCommand(lookup, { env })!, shell, home);
+        expect(parseLocateOutput(answer.stdout, lookup)).toBe(lookup === codex ? codexFile : claudeFile);
+      }
+      expect(run(locateCommand(folder, { env: { CLAUDE_CONFIG_DIR: "~/missing" } })!, shell, home).stdout.trim()).toBe(stock);
+    }
+
+    // Every custom seat locate command (Claude, Codex, OpenCode, Kilo) uses a single-word Nushell-safe outer /bin/sh -c wrapper.
+    const openCodeID = makeSessionRef("opencode", { kind: "id", id: "ses_12345678" })!;
+    const openCodeFolder = makeSessionRef("opencode", { kind: "folder", folder: "/my/app" })!;
+    const kiloID = makeSessionRef("kilo", { kind: "id", id: "ses_12345678" })!;
+    const kiloFolder = makeSessionRef("kilo", { kind: "folder", folder: "/my/app" })!;
+    const customCommands = [
+      locateCommand(claude, { env: { CLAUDE_CONFIG_DIR: "~/team's seat" } })!,
+      locateCommand(folder, { env: { CLAUDE_CONFIG_DIR: "~/team's seat" } })!,
+      locateCommand(codex, { env: { CODEX_HOME: "~/team's seat" } })!,
+      locateCommand(openCodeID, { env: { OPENCODE_DATA_HOME: "~/team's seat" } })!,
+      locateCommand(openCodeFolder, { env: { OPENCODE_DATA_HOME: "~/team's seat" } })!,
+      locateCommand(kiloID, { env: { XDG_DATA_HOME: "~/team's seat" } })!,
+      locateCommand(kiloFolder, { env: { XDG_DATA_HOME: "~/team's seat" } })!,
+    ];
+    for (const cmd of customCommands) {
+      expect(cmd, cmd).toMatch(singleWordShCommand);
+    }
+    for (const shell of loginShells) {
+      for (const lookup of [claude, folder, codex]) {
+        const answer = run(locateCommand(lookup, { env })!, shell, home);
+        expect(answer.status, shell).toBe(0);
+        expect(parseLocateOutput(answer.stdout, lookup), shell).toBe(lookup === codex ? codexFile : claudeFile);
+      }
+    }
+  });
+
+  it("ignores unsafe roots, unrelated keys and invalid seat metadata before generating any command", () => {
+    for (const [format, key] of [["claude", "CLAUDE_CONFIG_DIR"], ["codex", "CODEX_HOME"],
+      ["opencode", "OPENCODE_DATA_HOME"], ["kilo", "XDG_DATA_HOME"]] as const) {
+      const lookup = ref(makeSessionRef(format, { kind: "id", id: ["opencode", "kilo"].includes(format) ? "ses_12345678" : claudeID }));
+      const stock = locateCommand(lookup);
+      for (const bad of ["relative", "/", "~/", "//path", "~/a//b", "~/a/../b", "/a/.", "/a\nb", "/a\u0000b",
+        "~/$(id)", "~/a;id", "/x|id", "/x\x60id\x60", "/x*", "/$HOME", "/x >file", "/" + "x".repeat(4097)]) {
+        expect(locateCommand(lookup, { env: { [key]: bad } })).toBe(stock);
+      }
+      expect(locateCommand(lookup, { env: { [key]: "~/valid", API_KEY: "hidden" } })).toBe(stock);
+      expect(locateCommand(lookup, { env: { XDG_CONFIG_HOME: "~/other" } })).toBe(stock);
+    }
   });
 
   it("searches the dated Codex session folders", () => {

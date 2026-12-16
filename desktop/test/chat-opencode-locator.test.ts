@@ -115,15 +115,23 @@ describe("opencode locator: the folder rule", () => {
 });
 
 describe("opencode locator: the view path", () => {
-  it("is `<database>/<session id>` under `.local/share/<app>/<app>.db` only", () => {
+  it("is `<database>/<session id>` under `.local/share/<app>/<app>.db` or `$XDG_DATA_HOME/<app>/<app>.db` only", () => {
+    const xdgDatabase = "/var/lib/xdg/opencode/opencode.db";
+    const xdgKiloDatabase = "/var/lib/xdg/kilo/kilo.db";
     expect(parseOpenCodeViewPath(`${database}/${id}`)).toEqual({ format: "opencode", database, session: id });
     expect(parseOpenCodeViewPath(`${kiloDatabase}/${id}`)).toEqual({ format: "kilo", database: kiloDatabase, session: id });
+    expect(parseOpenCodeViewPath(`${xdgDatabase}/${id}`)).toEqual({ format: "opencode", database: xdgDatabase, session: id });
+    expect(parseOpenCodeViewPath(`${xdgKiloDatabase}/${id}`)).toEqual({ format: "kilo", database: xdgKiloDatabase, session: id });
     expect(openCodeDatabaseFormat(database)).toBe("opencode");
+    expect(openCodeDatabaseFormat(xdgDatabase)).toBe("opencode");
+    expect(openCodeDatabaseFormat(xdgKiloDatabase)).toBe("kilo");
     for (const path of [
       `${home}/.local/share/opencode/kilo.db/${id}`,
       `${home}/.local/share/opencode/opencode.db/not-an-id`,
       `${home}/.local/share/../share/opencode/opencode.db/${id}`,
       `relative/.local/share/opencode/opencode.db/${id}`,
+      `/opencode/opencode.db/${id}`,
+      `${home}/.local//share/opencode/opencode.db/${id}`,
       `${home}/.cursor/chats/x/${id}`,
       `${home}/.local/share/opencode/opencode.db`,
     ]) {

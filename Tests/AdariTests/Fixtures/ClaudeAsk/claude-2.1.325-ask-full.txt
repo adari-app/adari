@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+
+❯ The v0.2 tag is next week. Which checks should we run before it?
+
+● I read the build logs from the last two runs. Three check suites are open, and each needs a different run setup.
+
+● Read(docs/release-check/plan.md)
+  ⎿  Read 84 lines
+
+● Read(docs/release-check/matrix.md)
+  ⎿  Read 41 lines
+
+● The matrix notes cover the CLI tool only. Nothing yet on snapshot diff runs, and nothing on package lint run times.
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Q01
+
+Q01: which check should we run before cutting the tag?
+
+❯ 1. CLI and API tests (Recommended)
+     Run the full CLI suite and snapshot checks in headless mode right now. Local, under 90 seconds.
+  2. Lint and type only
+     Check types and lint rules today. Local run, under 60 seconds.
+  3. Nothing now
+     Skip extra checks until the release branch opens.
+  4. Type something.
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

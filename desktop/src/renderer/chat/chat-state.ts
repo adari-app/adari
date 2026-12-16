@@ -2,7 +2,9 @@
 // pane this window follows, and your pending bubbles (src/shared/chat/pending.ts),
 // renderer-wide so a bubble survives switching panes and tabs.
 
-import type { ChatUpdateEvent, HerdrDesktopBridge, SendCheck, SendReceipt } from "../../shared/ipc-contract";
+import type { ChatUpdateEvent, HerdrDesktopBridge, HostView, SendCheck, SendReceipt } from "../../shared/ipc-contract";
+import type { ChatTimeline, ChatTurn } from "../../shared/chat/model";
+import { applyTailPatch, reuseChatTurnItems, sameChatTurn, type ChatTailPatch } from "../../shared/chat/shelf";
 import { sendProofBoundMs, unsettledTexts } from "../../shared/claude-screen";
 import { PendingBackstop, PendingMessages, sentAttachments, type PaneScope } from "../../shared/chat/pending";
 import { sendTimes } from "../speed-watches";
@@ -74,45 +76,180 @@ export function restoreUnproved(entries: readonly UnprovedSend[], add = true, no
   }
 }
 
+/** Wire shape of `ChatUpdateEvent` carrying an optional incremental tail patch or full-snapshot epoch. */
+export type ChatUpdateWireEvent = ChatUpdateEvent & {
+  readonly tailPatch?: ChatTailPatch;
+  readonly tailEpoch?: string;
+};
+
+/** Last 8 visited panes retained in renderer memory for 0 ms frame-0 paints on switch-back. */
+export const rendererSnapshotLimit = 8;
+
+/** Cooldown before retrying a dropped or raced tailPatch resync request. */
+export const resyncRetryMs = 2_000;
+
+interface PaneRunIdentity {
+  readonly hostId: string;
+  readonly paneId: string;
+  readonly connection: number | undefined;
+  readonly generation: number;
+  readonly running: boolean;
+  readonly terminalID: string;
+  readonly agentKind: string;
+  readonly session: string;
+  readonly cwd: string;
+}
+
+interface RetainedSnapshot {
+  readonly event: ChatUpdateEvent;
+  readonly identity: string | null;
+}
+
+const paneIdentityKey = (id: PaneRunIdentity): string =>
+  `${id.connection ?? ""}|${id.generation}|${id.running ? 1 : 0}|${id.terminalID}|${id.agentKind}|${id.session}|${id.cwd}`;
+
+const epochKeyOf = (paneKey: string, follow: number | undefined): string => `${paneKey}\n${follow ?? ""}`;
+
 /**
- * The newest update for each pane whose Chat shows (one, or each tile's).
- * Only the Chats followed now are kept: a Chat
- * registers when it mounts (`follow`, a new generation each time) and
- * unregisters before its slot closes (`unfollow`); an update for a pane not
- * followed, or from an earlier follow of it, is dropped.
+ * Preserves object identity for unchanged turns (and unchanged items within a growing turn) when a new timeline
+ * arrives over IPC, so memoized Turn and ItemRow components skip re-rendering and markdown parsing while streaming.
  */
-class ChatUpdates {
+export function reuseUnchangedTurns(previous: ChatTimeline | null, next: ChatTimeline): ChatTimeline {
+  if (previous === null || previous === next || previous.turns.length === 0 || next.turns.length === 0) return next;
+  const prevById = new Map<string, ChatTurn>();
+  for (const turn of previous.turns) prevById.set(turn.id, turn);
+  let changed = false;
+  let allSameAsPrevious = previous.turns.length === next.turns.length;
+  const turns = next.turns.map((turn, index) => {
+    const old = prevById.get(turn.id);
+    if (old !== undefined && sameChatTurn(old, turn)) {
+      if (old !== turn) changed = true;
+      if (allSameAsPrevious && previous.turns[index] !== old) allSameAsPrevious = false;
+      return old;
+    }
+    allSameAsPrevious = false;
+    if (old !== undefined) {
+      const reconciled = reuseChatTurnItems(old, turn);
+      if (reconciled !== turn) changed = true;
+      return reconciled;
+    }
+    return turn;
+  });
+  if (allSameAsPrevious) return { ...next, turns: previous.turns };
+  return changed ? { ...next, turns } : next;
+}
+
+/**
+ * The newest update for each pane whose Chat shows (one, or each tile's), plus an 8-pane LRU of
+ * recently visited live timelines so switching back paints on frame 0 with zero blank flash.
+ * Only the Chats followed now accept incoming IPC updates; late updates from an earlier follow are dropped.
+ */
+export class ChatUpdates {
   private current: ChatUpdateEvent | null = null;
   private readonly panes = new Map<string, ChatUpdateEvent>();
+  /** LRU of the last `snapshotLimit` visited live non-empty pane snapshots (oldest first), by draftKey. */
+  private readonly retained = new Map<string, RetainedSnapshot>();
+  /** Last applied full-snapshot or tail-patch epoch per `(paneKey, follow)` key, for prefix validation. */
+  private readonly epochs = new Map<string, string>();
+  /** Timestamp (ms) of the last resync request per `(paneKey, follow)` so dropped resyncs retry after cooldown. */
+  private readonly pendingResync = new Map<string, number>();
+  /** Active chat slot per `(paneKey, follow)` key so resync requests pass the exact slot. */
+  private readonly followSlots = new Map<string, string | undefined>();
+  /** Last observed connection generation per host, to evict snapshots on reconnect. */
+  private readonly hostConnections = new Map<string, number | undefined>();
+  /** Last observed pane run identity (connection, generation, terminal, agent kind, session, cwd) per pane key. */
+  private readonly paneRuns = new Map<string, PaneRunIdentity>();
   /** The pane's follows on screen now (one in practice: a window shows a pane once), by draftKey. */
   private readonly follows = new Map<string, Set<number>>();
   private generation = 0;
   private readonly listeners = new Set<() => void>();
   private attached: (() => void) | null = null;
+  private hostsAttached: (() => void) | null = null;
+  private resyncHandler: ((hostId: string, paneId: string, follow: number | undefined, slot?: string) => void) | null = null;
+
+  constructor(
+    private readonly snapshotLimit: number = rendererSnapshotLimit,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** Registers the handler invoked when a compact tailPatch fails validation and requires a full snapshot resync. */
+  setResyncHandler(handler: ((hostId: string, paneId: string, follow: number | undefined, slot?: string) => void) | null): void {
+    this.resyncHandler = handler;
+  }
+
+  private currentIdentity(key: string): string | null {
+    const run = this.paneRuns.get(key);
+    return run === undefined ? null : paneIdentityKey(run);
+  }
+
+  private clearEpochsForPane(key: string): void {
+    const prefix = `${key}\n`;
+    for (const eKey of Array.from(this.epochs.keys())) {
+      if (eKey.startsWith(prefix)) this.epochs.delete(eKey);
+    }
+    for (const eKey of Array.from(this.pendingResync.keys())) {
+      if (eKey.startsWith(prefix)) this.pendingResync.delete(eKey);
+    }
+  }
+
+  private clearPaneState(key: string): boolean {
+    let changed = false;
+    if (this.panes.delete(key)) changed = true;
+    if (this.retained.delete(key)) changed = true;
+    if (this.current !== null && draftKey(this.current.hostId, this.current.paneId) === key) {
+      this.current = null;
+      changed = true;
+    }
+    this.clearEpochsForPane(key);
+    return changed;
+  }
 
   /** The newest update of any pane. */
   get(): ChatUpdateEvent | null {
     return this.current;
   }
 
-  /** The newest update for the pane, or null. */
+  /** The newest update for the pane (or its retained frame-0 LRU snapshot), or null. */
   forPane(hostId: string, paneId: string): ChatUpdateEvent | null {
-    return this.panes.get(draftKey(hostId, paneId)) ?? null;
+    const key = draftKey(hostId, paneId);
+    const live = this.panes.get(key);
+    if (live !== undefined) return live;
+    const cached = this.retained.get(key);
+    if (cached === undefined) return null;
+    const expected = this.currentIdentity(key);
+    if (expected !== null && cached.identity !== null && cached.identity !== expected) return null;
+    return cached.event;
+  }
+
+  /** Keys currently retained in the frame-0 LRU snapshot map, oldest first (tests/diagnostics). */
+  retainedKeys(): readonly string[] {
+    return Array.from(this.retained.keys());
   }
 
   /** A Chat of the pane comes on screen: its generation, passed to openChat and echoed on its updates. */
-  follow(hostId: string, paneId: string): number {
+  follow(hostId: string, paneId: string, slot?: string): number {
     this.generation += 1;
     const key = draftKey(hostId, paneId);
     const follows = this.follows.get(key) ?? new Set<number>();
     follows.add(this.generation);
     this.follows.set(key, follows);
+    this.followSlots.set(epochKeyOf(key, this.generation), slot === "" ? undefined : slot);
+    const cached = this.retained.get(key);
+    if (cached !== undefined) {
+      // Refresh LRU recency on revisit.
+      this.retained.delete(key);
+      this.retained.set(key, cached);
+    }
     return this.generation;
   }
 
-  /** That Chat left the screen: what it showed is no longer kept, nor anything that comes for it later. */
+  /** That Chat left the screen: active follow ends; any live non-empty timeline stays in the 8-pane LRU. */
   unfollow(hostId: string, paneId: string, follow: number): void {
     const key = draftKey(hostId, paneId);
+    const eKey = epochKeyOf(key, follow);
+    this.epochs.delete(eKey);
+    this.pendingResync.delete(eKey);
+    this.followSlots.delete(eKey);
     const follows = this.follows.get(key);
     if (follows === undefined || !follows.delete(follow) || follows.size > 0) return;
     this.follows.delete(key);
@@ -123,6 +260,197 @@ class ChatUpdates {
   /** Whether a Chat of the pane is on screen. */
   followed(hostId: string, paneId: string): boolean {
     return this.follows.has(draftKey(hostId, paneId));
+  }
+
+  /** Evicts all active and retained snapshots for a host (disconnect, removal, or reconnect). */
+  evictHost(hostId: string): void {
+    const keys = new Set<string>();
+    for (const [key, entry] of this.panes) if (entry.hostId === hostId) keys.add(key);
+    for (const [key, entry] of this.retained) if (entry.event.hostId === hostId) keys.add(key);
+    let changed = false;
+    for (const key of keys) {
+      if (this.clearPaneState(key)) changed = true;
+    }
+    if (this.current !== null && this.current.hostId === hostId) {
+      this.current = null;
+      changed = true;
+    }
+    for (const [key, run] of Array.from(this.paneRuns)) {
+      if (run.hostId === hostId) this.paneRuns.delete(key);
+    }
+    this.hostConnections.delete(hostId);
+    if (changed) this.notify();
+  }
+
+  /** Evicts a single pane's active and retained snapshot (pane closed or session cleared/replaced). */
+  evictPane(hostId: string, paneId: string): void {
+    const key = draftKey(hostId, paneId);
+    const changed = this.clearPaneState(key);
+    if (changed) this.notify();
+  }
+
+  /** Drops all retained snapshots (tests or full reset). */
+  clearSnapshots(): void {
+    const had = this.retained.size > 0;
+    this.retained.clear();
+    this.epochs.clear();
+    this.pendingResync.clear();
+    this.hostConnections.clear();
+    this.paneRuns.clear();
+    if (had) this.notify();
+  }
+
+  private requestResync(hostId: string, paneId: string, follow: number | undefined, force = false): void {
+    const key = draftKey(hostId, paneId);
+    const eKey = epochKeyOf(key, follow);
+    const at = this.now();
+    const pendingAt = this.pendingResync.get(eKey);
+    if (!force && pendingAt !== undefined && at - pendingAt < resyncRetryMs) return;
+    this.pendingResync.set(eKey, at);
+    this.resyncHandler?.(hostId, paneId, follow, this.followSlots.get(eKey));
+  }
+
+  /**
+   * Reconciles active and retained snapshots against the latest host list: evicts on host disconnect/removal,
+   * connection change, pane removal, or agent run/session replacement (including null-session runs) so stale
+   * data never leaks across panes or runs.
+   */
+  observeHosts(hosts: readonly Pick<HostView, "id" | "state" | "topology" | "connection">[]): void {
+    const byId = new Map<string, Pick<HostView, "id" | "state" | "topology" | "connection">>();
+    for (const host of hosts) byId.set(host.id, host);
+    let changed = false;
+    const resyncPanes = new Map<string, { readonly hostId: string; readonly paneId: string }>();
+
+    const trackedHosts = new Set<string>(this.hostConnections.keys());
+    for (const entry of this.panes.values()) trackedHosts.add(entry.hostId);
+    for (const entry of this.retained.values()) trackedHosts.add(entry.event.hostId);
+    for (const run of this.paneRuns.values()) trackedHosts.add(run.hostId);
+
+    for (const hostId of trackedHosts) {
+      const host = byId.get(hostId);
+      const prevConn = this.hostConnections.get(hostId);
+      const connChanged = host !== undefined && prevConn !== undefined && host.connection !== undefined && prevConn !== host.connection;
+      if (host === undefined || host.state !== "connected" || connChanged) {
+        const keys = new Map<string, string>();
+        for (const [key, entry] of this.panes) if (entry.hostId === hostId) keys.set(key, entry.paneId);
+        for (const [key, entry] of this.retained) if (entry.event.hostId === hostId) keys.set(key, entry.event.paneId);
+        for (const [key, paneId] of keys) {
+          if (this.clearPaneState(key)) changed = true;
+          if (host !== undefined && host.state === "connected" && connChanged && this.follows.has(key)) {
+            resyncPanes.set(key, { hostId, paneId });
+          }
+        }
+        if (this.current !== null && this.current.hostId === hostId) {
+          this.current = null;
+          changed = true;
+        }
+        for (const [key, run] of Array.from(this.paneRuns)) {
+          if (run.hostId === hostId) this.paneRuns.delete(key);
+        }
+        if (host === undefined || host.state !== "connected") this.hostConnections.delete(hostId);
+      }
+    }
+
+    for (const host of hosts) {
+      if (host.state !== "connected") continue;
+      if (host.connection !== undefined) this.hostConnections.set(host.id, host.connection);
+      if (host.topology === null) continue;
+      const livePanes = new Set<string>();
+      for (const pane of host.topology.panes) {
+        livePanes.add(pane.paneID);
+        const key = draftKey(host.id, pane.paneID);
+        const liveAgent = host.topology.agents.find((agent) => agent.paneID === pane.paneID && agent.archived === undefined);
+        const running = liveAgent !== undefined;
+        const terminalID = liveAgent?.terminalID ?? pane.terminalID ?? "";
+        const agentKind = liveAgent?.agent ?? "";
+        const sessionInfo = liveAgent?.agentSession ?? liveAgent?.coreFound;
+        const session = sessionInfo === undefined ? "" : `${sessionInfo.source}|${sessionInfo.agent}|${sessionInfo.kind}|${sessionInfo.value}`;
+        const cwd = session === "" ? (liveAgent?.cwd ?? pane.cwd ?? "") : "";
+        const prev = this.paneRuns.get(key);
+        let generation = prev?.generation ?? 1;
+        if (prev !== undefined) {
+          const changedRun =
+            prev.connection !== host.connection ||
+            prev.running !== running ||
+            prev.terminalID !== terminalID ||
+            prev.agentKind !== agentKind ||
+            prev.session !== session ||
+            (session === "" && prev.cwd !== cwd);
+          if (changedRun) {
+            generation = prev.generation + 1;
+            if (this.clearPaneState(key)) changed = true;
+            if (this.follows.has(key)) resyncPanes.set(key, { hostId: host.id, paneId: pane.paneID });
+          }
+        }
+        const nextRun: PaneRunIdentity = {
+          hostId: host.id,
+          paneId: pane.paneID,
+          connection: host.connection,
+          generation,
+          running,
+          terminalID,
+          agentKind,
+          session,
+          cwd,
+        };
+        this.paneRuns.set(key, nextRun);
+        const retained = this.retained.get(key);
+        const expected = paneIdentityKey(nextRun);
+        if (retained !== undefined && retained.identity !== null && retained.identity !== expected) {
+          if (this.clearPaneState(key)) changed = true;
+          if (this.follows.has(key)) resyncPanes.set(key, { hostId: host.id, paneId: pane.paneID });
+        }
+      }
+      const removedKeys = new Set<string>();
+      for (const [key, entry] of this.panes) if (entry.hostId === host.id && !livePanes.has(entry.paneId)) removedKeys.add(key);
+      for (const [key, entry] of this.retained) if (entry.event.hostId === host.id && !livePanes.has(entry.event.paneId)) removedKeys.add(key);
+      for (const [key, run] of this.paneRuns) if (run.hostId === host.id && !livePanes.has(run.paneId)) removedKeys.add(key);
+      for (const key of removedKeys) {
+        if (this.clearPaneState(key)) changed = true;
+        this.paneRuns.delete(key);
+        resyncPanes.delete(key);
+      }
+    }
+
+    if (changed) this.notify();
+    for (const [key, target] of resyncPanes) {
+      const activeFollows = this.follows.get(key);
+      if (activeFollows === undefined) continue;
+      for (const follow of activeFollows) {
+        this.pendingResync.delete(epochKeyOf(key, follow));
+        this.requestResync(target.hostId, target.paneId, follow, true);
+      }
+    }
+  }
+
+  private retainSnapshot(key: string, event: ChatUpdateEvent): void {
+    if (this.snapshotLimit <= 0) return;
+    if (event.cleared !== undefined || event.state.status === "unavailable") {
+      this.retained.delete(key);
+      return;
+    }
+    if (event.state.status !== "live" || event.timeline.turns.length === 0) return;
+    const identity = this.currentIdentity(key);
+    const existing = this.retained.get(key);
+    const snapshot: RetainedSnapshot =
+      existing !== undefined && existing.event.timeline === event.timeline && existing.identity === identity
+        ? existing
+        : {
+            event: { hostId: event.hostId, paneId: event.paneId, state: { status: "live" }, timeline: event.timeline },
+            identity,
+          };
+    this.retained.delete(key);
+    this.retained.set(key, snapshot);
+    while (this.retained.size > this.snapshotLimit) {
+      const oldest = this.retained.keys().next().value;
+      if (oldest === undefined) break;
+      this.retained.delete(oldest);
+      if (!this.follows.has(oldest)) this.clearEpochsForPane(oldest);
+    }
+  }
+
+  private notify(): void {
+    for (const listener of Array.from(this.listeners)) listener();
   }
 
   /**
@@ -152,21 +480,66 @@ class ChatUpdates {
     return () => this.listeners.delete(listener);
   };
 
+  /** Receives one update from main (applying incremental tail patches or full snapshots). */
+  receive(rawEvent: ChatUpdateWireEvent): void {
+    if (!this.takes(rawEvent)) return;
+    const key = draftKey(rawEvent.hostId, rawEvent.paneId);
+    const eKey = epochKeyOf(key, rawEvent.follow);
+    const previous = this.panes.get(key) ?? this.forPane(rawEvent.hostId, rawEvent.paneId);
+    const { tailPatch, tailEpoch, ...baseEvent } = rawEvent;
+    let timeline: ChatTimeline;
+    if (tailPatch !== undefined) {
+      const patched = applyTailPatch(previous?.timeline ?? null, this.epochs.get(eKey), tailPatch);
+      if (patched !== null) {
+        timeline = patched;
+        this.epochs.set(eKey, tailPatch.epoch);
+        this.pendingResync.delete(eKey);
+      } else if (baseEvent.timeline.turns.length > 0) {
+        // Mismatch with a fallback full timeline present: replace cleanly.
+        timeline = reuseUnchangedTurns(previous?.timeline ?? null, baseEvent.timeline);
+        if (typeof tailEpoch === "string" && tailEpoch.length > 0) this.epochs.set(eKey, tailEpoch);
+        else this.epochs.delete(eKey);
+        this.pendingResync.delete(eKey);
+      } else {
+        // Mismatched compact patch (e.g. dropped IPC message): preserve current state and trigger a full resync.
+        this.epochs.delete(eKey);
+        this.requestResync(rawEvent.hostId, rawEvent.paneId, rawEvent.follow);
+        return;
+      }
+    } else {
+      timeline = reuseUnchangedTurns(previous?.timeline ?? null, baseEvent.timeline);
+      if (typeof tailEpoch === "string" && tailEpoch.length > 0) this.epochs.set(eKey, tailEpoch);
+      else this.epochs.delete(eKey);
+      this.pendingResync.delete(eKey);
+    }
+    const nextEvent: ChatUpdateEvent = timeline === baseEvent.timeline && tailPatch === undefined && tailEpoch === undefined ? baseEvent : { ...baseEvent, timeline };
+    this.current = nextEvent;
+    this.panes.set(key, nextEvent);
+    this.retainSnapshot(key, nextEvent);
+    // While the pane's conversation shows cleared, its rows under the cleared line (`feed`) still prove the bubbles.
+    pendingMessages.observe(key, nextEvent.feed ?? nextEvent.timeline, nextEvent.state.status === "live", newestAtHand(nextEvent), nextEvent.cleared ?? null);
+    // The Model and Effort chips' values, and the turn a confirmed pick's quiet line goes in.
+    // Unread loading snapshots carry empty settings before the first real file read completes: withhold them so
+    // Compact preserves an unknown baseline (or retains its last real in-scope position).
+    const settingsForPicks = nextEvent.state.status === "loading" ? null : (nextEvent.settings ?? null);
+    agentPicks.receive(key, settingsForPicks, turnAnchor(nextEvent.timeline.turns));
+    // The Grok session Chat follows, for the Resume chip once the agent leaves.
+    if (nextEvent.followed !== undefined) handoffStore.life.followed(nextEvent.hostId, nextEvent.paneId, nextEvent.followed);
+    this.notify();
+  }
+
   /** Listens to the main process once for the page's life. */
   attach(bridge: HerdrDesktopBridge): void {
     if (this.attached !== null) return;
-    this.attached = bridge.onChatUpdate((event) => {
-      if (!this.takes(event)) return;
-      this.current = event;
-      this.panes.set(draftKey(event.hostId, event.paneId), event);
-      // While the pane's conversation shows cleared, its rows under the cleared line (`feed`) still prove the bubbles.
-      pendingMessages.observe(draftKey(event.hostId, event.paneId), event.feed ?? event.timeline, event.state.status === "live", newestAtHand(event), event.cleared ?? null);
-      // The Model and Effort chips' values, and the turn a confirmed pick's quiet line goes in.
-      agentPicks.receive(draftKey(event.hostId, event.paneId), event.settings ?? null, turnAnchor(event.timeline.turns));
-      // The Grok session Chat follows, for the Resume chip once the agent leaves.
-      if (event.followed !== undefined) handoffStore.life.followed(event.hostId, event.paneId, event.followed);
-      for (const listener of Array.from(this.listeners)) listener();
-    });
+    if (this.resyncHandler === null && typeof bridge.openChat === "function") {
+      this.resyncHandler = (hostId, paneId, follow, slot) => {
+        void Promise.resolve(bridge.openChat(hostId, paneId, slot, follow)).catch(() => undefined);
+      };
+    }
+    this.attached = bridge.onChatUpdate((event) => this.receive(event as ChatUpdateWireEvent));
+    if (this.hostsAttached === null && typeof bridge.onHostsChanged === "function") {
+      this.hostsAttached = bridge.onHostsChanged((hosts) => this.observeHosts(hosts));
+    }
   }
 }
 

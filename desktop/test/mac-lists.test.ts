@@ -45,6 +45,7 @@ import { NeedsCard } from "../src/renderer/chat/NeedsCard";
 import { needsCards } from "../src/renderer/chat/needs-card-store";
 import { AgentGlyph, agentGlyphShape } from "../src/renderer/components/agent-kind";
 import { stopBindingOf } from "../src/shared/agent-stop";
+import { bundledModels } from "../src/shared/dynamic-catalog";
 import type { HerdrDesktopBridge, HostView } from "../src/shared/ipc-contract";
 import {
   borrowedLine,
@@ -380,16 +381,18 @@ describe("Cursor's and Claude Code's lists on another Mac, from This Mac's when 
     expect(own.borrowed).toBeUndefined();
   });
 
-  it("neither when This Mac has none: the other Mac's own answer stands (Cursor's failure line, Claude Code's five)", async () => {
+  it("when This Mac has no list, Cursor uses bundled models and Claude keeps its remote list", async () => {
     const m = machines();
     m.remote.next.push(keychainFailure, () => Promise.resolve({ kind: "ran", code: 0, output: claudeSignedOut }));
     m.local.next.push(() => Promise.resolve({ kind: "missing" }), () => Promise.resolve({ kind: "missing" }));
     const cursor = await m.catalogs.settled("mini", "cursor");
-    expect(cursor.models).toEqual([]);
+    expect(cursor.models).toEqual(bundledModels.agents.cursor);
+    expect(cursor.readAt).toBeNull();
     expect(cursor.error).toBe("Could not read Cursor's models: the Mac's login keychain is locked over SSH.");
     expect(cursor.borrowed).toBeUndefined();
     const claude = await m.catalogs.settled("mini", "claude");
     expect(claude.models).toHaveLength(5);
+    expect(claude.readAt).toBe(5_000_000);
     expect(claude.borrowed).toBeUndefined();
     // No This Mac listed: nothing read there, nothing borrowed.
     const alone = machines({ thisMac: null });
@@ -979,11 +982,18 @@ describe("This Mac's borrowed list is the one main's live pick checks", () => {
     expect(modelPickCommand({ agent: "cursor", model: "zz-made-up-family", effort: null }, view.models).ok).toBe(false);
   });
 
-  it("no This Mac list: the other Mac's own failure stands, no family to pick", async () => {
+  it("without This Mac, only unambiguous bundled Cursor families can be picked", async () => {
     const m = machines({ thisMac: null });
     m.remote.next.push(keychainFailure);
     const view = await m.catalogs.settled("mini", "cursor");
     expect(view.borrowed).toBeUndefined();
-    expect(cursorFamilyRows(view.models)).toEqual([]);
+    expect(view.models).toEqual(bundledModels.agents.cursor);
+    const families = cursorFamilyRows(view.models);
+    expect(families.length).toBeGreaterThan(0);
+    for (const family of families) {
+      const pick = modelPickCommand({ agent: "cursor", model: family.id, effort: null }, view.models);
+      expect(pick.ok, family.label).toBe(family.note === undefined);
+    }
+    expect(modelPickCommand({ agent: "cursor", model: "zz-made-up-family", effort: null }, view.models).ok).toBe(false);
   });
 });

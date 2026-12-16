@@ -23,21 +23,27 @@
 import { claudeBoxRules, isClaudeTopRule } from "../claude-box";
 import type { ChatAgentText, ChatTimeline, ChatTurn } from "./model";
 
-/** Whose screen drew a block: Claude Code's (none said), Codex's, whose drawing of a link differs, or Cursor's. */
-export type LiveDrawing = "claude" | "codex" | "cursor";
+/** Whose screen drew a block: Claude Code's (none said), Codex's, Cursor's, or Antigravity CLI's. */
+export type LiveDrawing = "claude" | "codex" | "cursor" | "agy";
 
-/** The agent's text block on a Claude Code (or Codex, or Cursor) screen. */
+/** The agent's text block (and optional live thinking) on a Claude Code, Codex, Cursor, or Antigravity CLI screen. */
 export interface ChatLiveBlock {
-  /** Its text, joined across the terminal's wraps (paragraphs kept). */
+  /** Its text, joined across the terminal's wraps (paragraphs kept). Empty when only live thinking is present. */
   readonly text: string;
   /** Tool rows came after it on screen: the agent went on to a tool, the block only waits for the transcript. */
   readonly finished: boolean;
-  /** Read off Codex's screen ("codex") or Cursor's ("cursor"); absent for Claude Code's. */
-  readonly drawing?: "codex" | "cursor";
+  /** Read off Codex's ("codex"), Cursor's ("cursor"), or Antigravity CLI's ("agy") screen; absent for Claude Code's. */
+  readonly drawing?: "codex" | "cursor" | "agy";
+  /** Live thinking line or snippet read off the terminal screen while working. */
+  readonly thinking?: string;
 }
 
-export const liveBlock = (text: string, finished = false, drawing: LiveDrawing = "claude"): ChatLiveBlock =>
-  drawing === "claude" ? { text, finished } : { text, finished, drawing };
+export const liveBlock = (text: string, finished = false, drawing: LiveDrawing = "claude", thinking?: string): ChatLiveBlock => ({
+  text,
+  finished,
+  ...(drawing === "claude" ? {} : { drawing }),
+  ...(thinking !== undefined && thinking.length > 0 ? { thinking } : {}),
+});
 
 // MARK: - Characters as Swift has them
 
@@ -547,6 +553,284 @@ function cursorBlock(lines: readonly string[]): ChatLiveBlock | null {
   return liveBlock(text, false, "cursor");
 }
 
+// MARK: - Antigravity CLI's screen
+
+const agyRuleRow = /^─{8,}$/u;
+const agyBoxFirst = /^>(?: .*)?$/u;
+const agyTaskStripRow = /^  [○●✓✗◌…\u2800-\u28FF] +\S/u;
+const agyThoughtGlyphs = new Set(["\u{25CB}", "\u{25CC}"]); // ○ ◌
+const agyToolBullet = "\u{25CF}"; // ●
+const agyMediaAttachmentRow =
+  /^\s*(?:[\u{25B8}\u{25BE}\u{25B6}\u{25BC}]\s*(?:\u{1F4CE}\s*)?|\u{1F4CE}\s*)\d+\s+(?:media|images?|files?|attachments?)\s+attached\b/iu;
+const agyExpandSuffix = /\(ctrl\+o\s+to\s+(?:expand|collapse)\)\s*$/iu;
+const agyFoldChromeRow =
+  /^\s*(?:[\u{25B8}\u{25BE}\u{25B6}\u{25BC}\u{23BF}].*|(?:(?:\u{2026}|\.\.\.)\s*)?\+\d+\s+lines?\s*|)\(ctrl\+o\s+to\s+(?:expand|collapse)\)\s*$/iu;
+const agyIndentedQueuedPromptRow = /^\s+>\s+/u;
+const agyQueuedHintRow =
+  /^\s*(?:press\s+(?:up|\u{2191})\s+to\s+edit\b|(?:\d+\s+)?queued\s+messages?(?:\s*\([^)]*\))?\s*:?\s*$|(?:\d+\s+)?messages?\s+queued(?:\s*\([^)]*\))?\s*$|queued(?:\s*\(\d+\))?\s*:?\s*$)|^queued(?:\s*\(\d+\))?\s*:/iu;
+
+/** True when `line` starts an agent marker (tool bullet, thought glyph, or braille spinner). */
+function isAgyAgentMarker(line: string): boolean {
+  const lead = first(line);
+  if (lead === agyToolBullet && second(line) === " ") return true;
+  if (lead !== undefined && agyThoughtGlyphs.has(lead) && second(line) === " ") return true;
+  return agySpinnerText(line) !== null;
+}
+
+/** True when `line` is an agy media-attachment chrome row (e.g. "  ▸ 📎 1 media attached ... (ctrl+o to expand)"). */
+function isAgyMediaAttachment(line: string): boolean {
+  return agyMediaAttachmentRow.test(line);
+}
+
+/** True when `line` is an agy fold or media-attachment chrome row that must never appear as assistant prose. */
+function isAgyFoldOrAttachmentChrome(line: string): boolean {
+  if (agyMediaAttachmentRow.test(line) || agyFoldChromeRow.test(line)) return true;
+  return first(line) === " " && agyExpandSuffix.test(line);
+}
+
+/**
+ * True when an unindented `> ...` line at `index` above `upperRule` is a queued follow-up prompt
+ * rather than the active turn's opening user prompt: either no agent marker follows it before the
+ * input box, or a queued banner/hint marks its section.
+ */
+function isAgyQueuedPromptAt(
+  lines: readonly string[],
+  index: number,
+  upperRule: number,
+  sawAgentAfter: boolean,
+): boolean {
+  if (!sawAgentAfter) return true;
+  for (let i = index + 1; i < upperRule; i += 1) {
+    const line = lines[i]!;
+    if (agyQueuedHintRow.test(line)) return true;
+    if (isAgyAgentMarker(line)) break;
+  }
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const line = lines[i]!;
+    if (line === "") continue;
+    if (agyQueuedHintRow.test(line)) return true;
+    if (isAgyAgentMarker(line) || agyRuleRow.test(line)) break;
+    if (agyBoxFirst.test(line) || first(line) === " ") continue;
+    break;
+  }
+  return false;
+}
+
+/** A braille spinner row on Antigravity CLI's screen (e.g. "⡿  Generating...", "⠋  Thinking..."). */
+function agySpinnerText(line: string): string | null {
+  const trimmed = dropSpaces(line);
+  const chars = characters(trimmed);
+  let cells = 0;
+  while (cells < 2 && isBraille(chars[cells])) cells += 1;
+  if (cells === 0 || chars[cells] !== " ") return null;
+  const rest = dropSpaces(chars.slice(cells).join("")).trim();
+  return rest.length > 0 ? rest : null;
+}
+
+/** Extracts live thinking text from a thought/thinking line ("○ Thought for 3.2s (Initial plan...)", "Thinking..."). */
+function agyThoughtText(raw: string): string | null {
+  const trimmed = raw.trim();
+  let body = trimmed;
+  const lead = first(body);
+  if (lead !== undefined && agyThoughtGlyphs.has(lead) && second(body) === " ") {
+    body = dropSpaces(dropFirst(body)).trim();
+  } else {
+    const spinner = agySpinnerText(body);
+    if (spinner !== null) body = spinner;
+  }
+  const thoughtMatch = /^Thought(?:\s+for\s+[\d.]+(?:ms|s|m|h)(?:\s+[\d.]+s)?)?(?:\s*\((.+)\))?$/iu.exec(body);
+  if (thoughtMatch !== null) {
+    const inner = thoughtMatch[1]?.trim() ?? "";
+    if (inner.length > 0) {
+      const cleaned = inner.replace(/(?:\.{3}|…)\s*$/u, "").trim();
+      return cleaned.length > 0 ? cleaned : body;
+    }
+    return body;
+  }
+  const thinkingMatch = /^Thinking(?:\.{1,3}|…)?(?:\s*[:(-]\s*(.+?)\)?)?$/iu.exec(body);
+  if (thinkingMatch !== null) {
+    const inner = thinkingMatch[1]?.trim() ?? "";
+    if (inner.length > 0) {
+      const cleaned = inner.replace(/(?:\.{3}|…)\s*$/u, "").trim();
+      return cleaned.length > 0 ? cleaned : "Thinking...";
+    }
+    return "Thinking...";
+  }
+  return null;
+}
+
+/** Locates Antigravity CLI's working input box at the bottom of `lines` (last row starts with "esc to cancel"). */
+function agyWorkingUpperRule(lines: readonly string[]): { readonly upperRule: number; readonly width: number } | null {
+  let last = lines.length - 1;
+  while (last >= 0 && lines[last] === "") last -= 1;
+  if (last < 3) return null;
+  const statusRow = trimBlanks(lines[last]!);
+  if (!statusRow.startsWith("esc to cancel")) return null;
+  const bottomRule = lines[last - 1]!;
+  if (!agyRuleRow.test(bottomRule)) return null;
+  const width = count(bottomRule);
+
+  const boxAbove = (lowerRule: number): { readonly upperRule: number; readonly width: number } | null => {
+    let at = lowerRule - 1;
+    while (at >= 0 && (lines[at] === "" || lines[at]!.startsWith("  "))) at -= 1;
+    if (at < 1 || !agyBoxFirst.test(lines[at]!)) return null;
+    const upper = lines[at - 1]!;
+    if (!agyRuleRow.test(upper) || count(upper) !== width) return null;
+    return { upperRule: at - 1, width };
+  };
+
+  const direct = boxAbove(last - 1);
+  if (direct !== null) return direct;
+
+  // Optional framed background-task strip between the box and the bottom rule.
+  let taskAt = last - 2;
+  while (taskAt >= 0 && agyTaskStripRow.test(lines[taskAt]!)) taskAt -= 1;
+  if (taskAt === last - 2 || taskAt < 2) return null;
+  const boxLower = lines[taskAt]!;
+  if (!agyRuleRow.test(boxLower) || count(boxLower) !== width) return null;
+  return boxAbove(taskAt);
+}
+
+/**
+ * Reads an Antigravity CLI (`agy`) working screen (1.5.13-1.5.25):
+ *
+ *     ────────────────────────────────────────────────────────────
+ *     > your prompt
+ *     ○ Thought for 3.2s (Initial plan is to execute...)
+ *     ● Ran (ls -la)
+ *
+ *       Streamed reply text, indented two spaces.
+ *     ⡿  Generating...
+ *     ────────────────────────────────────────────────────────────
+ *     >
+ *     ────────────────────────────────────────────────────────────
+ *     esc to cancel                 auto · Gemini 4 Neon · high
+ *
+ * Returns live thinking text while the bottom box shows "esc to cancel"; returns
+ * null on idle screens, permission prompts, cut frames, or when only raw terminal
+ * prose is present (agy's structured trajectory transcript delivers clean replies).
+ */
+function agyBlock(lines: readonly string[]): ChatLiveBlock | null {
+  const bounds = agyWorkingUpperRule(lines);
+  if (bounds === null) return null;
+  const { upperRule } = bounds;
+  // Find the start of the active turn: the last non-queued user prompt row (`> ...`) above the box.
+  let turnStart = 0;
+  let sawAgentAfter = false;
+  for (let index = upperRule - 1; index >= 0; index -= 1) {
+    const line = lines[index]!;
+    if (agyBoxFirst.test(line)) {
+      if (!isAgyQueuedPromptAt(lines, index, upperRule, sawAgentAfter)) {
+        turnStart = index + 1;
+        break;
+      }
+      continue;
+    }
+    if (isAgyAgentMarker(line)) {
+      sawAgentAfter = true;
+    }
+  }
+  const turnLines = lines.slice(turnStart, upperRule);
+  // Start in user-prompt skip mode until the first agent marker (tool, thought, or spinner)
+  // so both multiline prompts after `> ...` and scrolled-off user continuations at line 0 never leak.
+  let inUserPrompt = true;
+  let inQueuedPrompt = false;
+  let thinking: string | undefined;
+  let inThought = false;
+  let thoughtBuf = "";
+  let inTool = false;
+
+  const flushThought = (): void => {
+    if (!inThought) return;
+    inThought = false;
+    const parsed = agyThoughtText(thoughtBuf);
+    if (parsed !== null) thinking = parsed;
+    thoughtBuf = "";
+  };
+
+  for (const line of turnLines) {
+    if (line === "") {
+      flushThought();
+      inTool = false;
+      continue;
+    }
+    const lead = first(line);
+    if (lead === agyToolBullet && second(line) === " ") {
+      flushThought();
+      inUserPrompt = false;
+      inQueuedPrompt = false;
+      inTool = true;
+      continue;
+    }
+    if (lead !== undefined && agyThoughtGlyphs.has(lead) && second(line) === " ") {
+      flushThought();
+      inUserPrompt = false;
+      inQueuedPrompt = false;
+      inTool = false;
+      const trimmed = line.trim();
+      if (trimmed.includes("(") && !trimmed.endsWith(")")) {
+        inThought = true;
+        thoughtBuf = trimmed;
+      } else {
+        const parsed = agyThoughtText(trimmed);
+        if (parsed !== null) thinking = parsed;
+      }
+      continue;
+    }
+    const spinner = agySpinnerText(line);
+    if (spinner !== null) {
+      flushThought();
+      inUserPrompt = false;
+      inTool = false;
+      const parsed = agyThoughtText(spinner);
+      if (parsed !== null && thinking === undefined) thinking = parsed;
+      continue;
+    }
+    if (agyRuleRow.test(line)) {
+      flushThought();
+      inTool = false;
+      continue;
+    }
+    if (agyBoxFirst.test(line) || agyIndentedQueuedPromptRow.test(line) || agyQueuedHintRow.test(line)) {
+      flushThought();
+      inTool = false;
+      inQueuedPrompt = true;
+      continue;
+    }
+    if (isAgyMediaAttachment(line)) {
+      flushThought();
+      inTool = false;
+      inQueuedPrompt = true;
+      continue;
+    }
+    if (isAgyFoldOrAttachmentChrome(line)) {
+      flushThought();
+      continue;
+    }
+    if (inUserPrompt || inQueuedPrompt) {
+      continue;
+    }
+    if (inThought) {
+      thoughtBuf += " " + line.trim();
+      if (line.trim().endsWith(")")) flushThought();
+      continue;
+    }
+    if (inTool && indentOf(line) >= 2) {
+      continue;
+    }
+    if (lead !== " ") {
+      const parsed = agyThoughtText(line);
+      if (parsed !== null) {
+        thinking = parsed;
+      }
+    }
+  }
+  flushThought();
+
+  if (thinking === undefined) return null;
+  return liveBlock("", false, "agy", thinking);
+}
+
 /**
  * Reads a Claude Code screen (Claude Code 2.1, the fixtures' shape):
  *
@@ -585,6 +869,7 @@ export const ChatLiveScreen = {
     // Claude. No kind (a caller that does not know it): Claude Code's box, else Codex's, never Cursor's.
     if (kind === "cursor") return cursorBlock(lines);
     if (kind === "codex") return codexBlock(lines);
+    if (kind === "agy") return agyBlock(lines);
     // The input box: the last two rules; its rules are the pane's width. No such box: Codex's screen.
     // The bottom rule dashes only, the top one may carry the session's name (claude-box.ts).
     const rules = claudeBoxRules(lines);
@@ -622,6 +907,7 @@ export const ChatLiveScreen = {
   isDrawnInBoxes,
   codexBlock,
   cursorBlock,
+  agyBlock,
   isCursorSpinner,
 };
 
@@ -809,6 +1095,11 @@ export class ChatLiveMerge {
   /** The block on screen before this one (its keys), and the last block shown. */
   private previous: LiveKey[] = [];
   private lastText: string | null = null;
+  /** The live thinking channel on screen (null: none), tracked with its own baseline. */
+  private shownThinking: string | null = null;
+  private thinkingBaseTurn: string | null = null;
+  private thinkingBaseItems = new Set<string>();
+  private thinkingBaseTurnFinished = false;
 
   get block(): ChatLiveBlock | null {
     return this.shown;
@@ -822,6 +1113,10 @@ export class ChatLiveMerge {
     copy.baseTurnFinished = this.baseTurnFinished;
     copy.previous = [...this.previous];
     copy.lastText = this.lastText;
+    copy.shownThinking = this.shownThinking;
+    copy.thinkingBaseTurn = this.thinkingBaseTurn;
+    copy.thinkingBaseItems = new Set(this.thinkingBaseItems);
+    copy.thinkingBaseTurnFinished = this.thinkingBaseTurnFinished;
     return copy;
   }
 
@@ -831,13 +1126,19 @@ export class ChatLiveMerge {
       this.shown?.text === other.shown?.text &&
       this.shown?.finished === other.shown?.finished &&
       this.shown?.drawing === other.shown?.drawing &&
+      this.shown?.thinking === other.shown?.thinking &&
       this.baseTurn === other.baseTurn &&
       this.baseTurnFinished === other.baseTurnFinished &&
       this.lastText === other.lastText &&
       this.baseItems.size === other.baseItems.size &&
       [...this.baseItems].every((id) => other.baseItems.has(id)) &&
       this.previous.length === other.previous.length &&
-      this.previous.every((key, index) => sameKey(key, other.previous[index]!))
+      this.previous.every((key, index) => sameKey(key, other.previous[index]!)) &&
+      this.shownThinking === other.shownThinking &&
+      this.thinkingBaseTurn === other.thinkingBaseTurn &&
+      this.thinkingBaseTurnFinished === other.thinkingBaseTurnFinished &&
+      this.thinkingBaseItems.size === other.thinkingBaseItems.size &&
+      [...this.thinkingBaseItems].every((id) => other.thinkingBaseItems.has(id))
     );
   }
 
@@ -848,14 +1149,21 @@ export class ChatLiveMerge {
   update(read: ChatLiveBlock | null, timeline: ChatTimeline, caughtUp = true): void {
     // Your words never show as Cursor's reply.
     const screen = read !== null && read.drawing === "cursor" ? ChatLiveMerge.cursorFenced(read, timeline.turns.at(-1) ?? null) : read;
+    const turn = timeline.turns.at(-1) ?? null;
+    this.updateThinking(screen?.thinking ?? null, turn, caughtUp);
     if (screen === null) {
       this.shown = null;
+      return;
+    }
+    const now = ChatLiveMerge.key(screen.text);
+    if (now === "") {
+      // Thinking-only live block (no answer prose yet).
+      this.shown = this.shownThinking !== null ? screen : null;
       return;
     }
     const block = this.shown;
     if (block !== null) {
       const before = ChatLiveMerge.key(block.text);
-      const now = ChatLiveMerge.key(screen.text);
       // The same block, written on (or ended: tool rows after it). A block shown ended does not grow: more text is the next block.
       if (before !== "" && hasPrefix(now, before) && (!block.finished || now === before)) {
         this.shown = screen;
@@ -863,9 +1171,8 @@ export class ChatLiveMerge {
         return;
       }
     }
-    const turn = timeline.turns.at(-1) ?? null;
     if (screen.finished || !caughtUp || ChatLiveMerge.isLastText(screen.text, turn, screen.drawing) || ChatLiveMerge.cursorWaits(screen, turn)) {
-      this.shown = null;
+      this.shown = this.shownThinking !== null ? { ...screen, text: "" } : null;
       return;
     }
     this.previous = this.lastText === null ? [] : ChatLiveMerge.screenKeys(this.lastText);
@@ -874,6 +1181,74 @@ export class ChatLiveMerge {
     this.baseTurn = turn?.id ?? null;
     this.baseItems = new Set(turn?.items.map((item) => item.value.id) ?? []);
     this.baseTurnFinished = turn?.isFinished ?? false;
+  }
+
+  private updateThinking(incoming: string | null, turn: ChatTurn | null, caughtUp: boolean): void {
+    const trimmed = incoming === null ? "" : incoming.trim();
+    if (trimmed === "") {
+      this.shownThinking = null;
+      return;
+    }
+    if (this.shownThinking !== null) {
+      const before = ChatLiveMerge.key(this.shownThinking);
+      const now = ChatLiveMerge.key(trimmed);
+      if (
+        (before !== "" && hasPrefix(now, before)) ||
+        ChatLiveMerge.isGenericThinking(this.shownThinking) ||
+        ChatLiveMerge.isGenericThinking(trimmed)
+      ) {
+        this.shownThinking = trimmed;
+        return;
+      }
+    }
+    if (!caughtUp || ChatLiveMerge.isLastThinking(trimmed, turn)) {
+      this.shownThinking = null;
+      return;
+    }
+    this.shownThinking = trimmed;
+    this.thinkingBaseTurn = turn?.id ?? null;
+    this.thinkingBaseItems = new Set(turn?.items.map((item) => item.value.id) ?? []);
+    this.thinkingBaseTurnFinished = turn?.isFinished ?? false;
+  }
+
+  /** The live thinking text over this timeline (null: none or already landed in the transcript). */
+  thinkingRow(timeline: ChatTimeline): string | null {
+    const thinking = this.shownThinking;
+    if (thinking === null || thinking === "") return null;
+    const generic = ChatLiveMerge.isGenericThinking(thinking);
+    const turn = timeline.turns.at(-1);
+    if (turn !== undefined) {
+      if (turn.isFinished && (turn.id !== this.thinkingBaseTurn || !this.thinkingBaseTurnFinished)) return null;
+      const shownKey = ChatLiveMerge.key(thinking);
+      for (let index = turn.items.length - 1; index >= 0; index -= 1) {
+        const item = turn.items[index]!;
+        if (turn.id === this.thinkingBaseTurn && this.thinkingBaseItems.has(item.value.id)) break;
+        if (item.type === "thinking") {
+          if (generic || (shownKey !== "" && ChatLiveMerge.matches(shownKey, ChatLiveMerge.key(item.value.text)))) return null;
+        } else if (generic && (item.type === "agentText" || item.type === "progress")) {
+          return null;
+        }
+      }
+    }
+    if (generic && this.row(timeline) !== null) return null;
+    return thinking;
+  }
+
+  static isGenericThinking(text: string): boolean {
+    return /^(?:thinking(?:\.{1,3}|…)?|thought(?:\s+for\s+[\d.]+(?:ms|s|m|h)(?:\s+[\d.]+s)?)?)$/iu.test(text.trim());
+  }
+
+  static isLastThinking(text: string, turn: ChatTurn | null): boolean {
+    if (turn === null) return false;
+    if (ChatLiveMerge.isGenericThinking(text)) return turn.isFinished;
+    const shownKey = ChatLiveMerge.key(text);
+    if (shownKey === "") return true;
+    for (let index = turn.items.length - 1; index >= 0; index -= 1) {
+      const item = turn.items[index]!;
+      if (item.type === "user") break;
+      if (item.type === "thinking" && ChatLiveMerge.matches(shownKey, ChatLiveMerge.key(item.value.text))) return true;
+    }
+    return false;
   }
 
   /** The live row's text over this timeline (null: none). */

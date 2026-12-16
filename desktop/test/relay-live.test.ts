@@ -208,12 +208,12 @@ describe("the launch line, for real", () => {
   it("fits the 120,000-byte command limit with the socket setup included", () => {
     const bytes = Buffer.byteLength(launch, "utf8");
     console.log(`relay-live: desktop launch line ${bytes} bytes (script ${Buffer.byteLength(relayScript, "utf8")} bytes; limit ${maxCommandBytes})`);
-    expect(launch.startsWith("unset HERDR_SOCKET_PATH; CONFIG_ROOT=")).toBe(true);
-    expect(launch.endsWith(`| /usr/bin/base64 -D)" -- "$SOCKET"`)).toBe(true);
-    // Item 9: the soft file limit raised after the socket setup, right before the exec of Perl.
-    expect(launch).toContain(`exit 66; }; ${relayFileLimit}exec /usr/bin/perl -e `);
+    expect(launch.startsWith("/bin/sh -c 'unset HERDR_SOCKET_PATH; CONFIG_ROOT=")).toBe(true);
+    expect(launch.endsWith(`| (base64 -d 2>/dev/null || base64 -D) | "$GZIP" -dc)" -- "$SOCKET"'`)).toBe(true);
+    // Item 9: the soft file limit raised after the socket setup, right before the portable Perl lookup and exec.
+    expect(launch).toContain(`exit 66; }; ${relayFileLimit}PERL=$(command -v perl 2>/dev/null || echo /usr/bin/perl); `);
     expect(bytes).toBeLessThanOrEqual(maxCommandBytes);
-    expect(bytes).toBeLessThan(60_000);
+    expect(bytes).toBeLessThan(20_000);
   });
 
   for (const shell of ["/bin/zsh", "/bin/bash"]) {
@@ -486,7 +486,7 @@ describe("the real script with the real client, no SSH", () => {
   );
 
   it(
-    "ping and pong; no frame for 15 s (the relay stopped) drops the channel",
+    "ping and pong; no frame for 30 s (the relay stopped) drops the channel",
     async () => {
       const w = await world();
       const live = perlRelay(w);
@@ -510,7 +510,7 @@ describe("the real script with the real client, no SSH", () => {
       expect(silence).toBeLessThan(relaySilenceMs + 1_500);
       live.child.kill("SIGCONT");
     },
-    30_000,
+    45_000,
   );
 
   it("stdin closed: the child exits; the transport falls back on the next request (a new connection, relay first)", async () => {

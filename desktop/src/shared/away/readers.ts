@@ -14,7 +14,7 @@ import type { TranscriptFormat } from "../chat/parser";
 import { asObject, asString, ChatJSON, parseChatDate } from "../chat/tools";
 import type { AgentStatus } from "../sidebar-model";
 import { CancelledError, isCancelled, throwIfCancelled, withDeadline, type RemoteCommand, type RemoteCommandRunner } from "../remote-command";
-import { awayActivityOf, type AwayCommit, type AwayGitResult, type AwayMacInput, type AwayPane, type AwayTranscriptState } from "./digest";
+import { awayActivity, awayActivityOf, type AwayCommit, type AwayGitResult, type AwayMacInput, type AwayPane, type AwayTranscriptState } from "./digest";
 
 /** The digest's bounds. */
 export interface AwayLimits {
@@ -44,6 +44,30 @@ export const defaultAwayLimits: AwayLimits = {
 
 /** The first look at a machine (nothing stored yet) covers this much. */
 export const firstLookBackSeconds = 12 * 3600;
+
+/** Clock skew allowance (seconds) before an uncached file's mtime alone skips reading its tail. */
+export const awayMtimeSkewSeconds = 120;
+
+/** A transcript file's size (bytes) and modification time (seconds since 1970). */
+export interface TranscriptFileStat {
+  readonly size: number;
+  readonly mtime: number;
+}
+
+/** Reader with optional stat support so unchanged transcripts can be skipped without reading bytes. */
+export type AwayTranscriptReader = TranscriptFileReader<TranscriptSessionRef> & {
+  stat?(path: string): Promise<TranscriptFileStat | null>;
+};
+
+/** Cached result of a prior away transcript read, keyed by file path. */
+export interface AwayTranscriptCacheEntry {
+  readonly size: number;
+  readonly mtime: number | null;
+  readonly since: number;
+  readonly state: AwayTranscriptState;
+}
+
+const maxTranscriptCacheEntries = 256;
 
 export const firstSince = (now: number): number => now - firstLookBackSeconds;
 
@@ -93,8 +117,9 @@ export async function readTranscriptEnd(
   since: number,
   limits: AwayLimits = defaultAwayLimits,
   signal?: AbortSignal,
+  knownSize?: number,
 ): Promise<AwayTranscriptRead> {
-  const size = await reader.size(path);
+  const size = knownSize ?? (await reader.size(path));
   const earlier = new TranscriptEarlierReader(size, limits.chunkBytes);
   const chunks: TranscriptLine[][] = [];
   let crossed = false;
@@ -238,9 +263,11 @@ export interface AwayMacSource {
   /** The machine's agent panes (awayPanes). */
   readonly panes: readonly AwayPane[];
   /** The transcripts' reader; null reads none. */
-  readonly reader: TranscriptFileReader<TranscriptSessionRef> | null;
+  readonly reader: AwayTranscriptReader | null;
   /** The git runner; null runs none. */
   readonly runner: RemoteCommandRunner | null;
+  /** Optional per-machine cache of previously read transcript stats so unchanged files are not re-read. */
+  readonly transcriptCache?: Map<string, AwayTranscriptCacheEntry>;
 }
 
 function rank(status: AgentStatus): number {
@@ -263,13 +290,24 @@ function rank(status: AgentStatus): number {
  * whose folder is not the pane's (Herdr gave it another pane's session, the
  * chat's sessionMismatch).
  */
+function rememberTranscript(cache: Map<string, AwayTranscriptCacheEntry>, path: string, entry: AwayTranscriptCacheEntry): void {
+  cache.delete(path);
+  cache.set(path, entry);
+  while (cache.size > maxTranscriptCacheEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 export async function readPane(
   pane: AwayPane,
   session: ChatSession,
-  reader: TranscriptFileReader<TranscriptSessionRef>,
+  reader: AwayTranscriptReader,
   since: number,
   limits: AwayLimits = defaultAwayLimits,
   signal?: AbortSignal,
+  cache?: Map<string, AwayTranscriptCacheEntry>,
 ): Promise<AwayTranscriptState> {
   try {
     throwIfCancelled(signal);
@@ -280,12 +318,57 @@ export async function readPane(
     // A Grok session is the pane's only when its summary.json says so.
     if (session.ref.format === "grok" && !grokSessionOwned(await grokSessionFolder(reader, path), session.ref, paneFolders)) return { kind: "unreadable" };
     throwIfCancelled(signal);
-    const read = await readTranscriptEnd(reader, path, since, limits, signal);
+    let fileSize: number | null = null;
+    let fileMtime: number | null = null;
+    if (typeof reader.stat === "function") {
+      const info = await reader.stat(path);
+      throwIfCancelled(signal);
+      if (info !== null) {
+        fileSize = info.size;
+        fileMtime = info.mtime;
+      }
+    }
+    if (fileSize === null) {
+      fileSize = await reader.size(path);
+      throwIfCancelled(signal);
+    }
+    if (cache !== undefined) {
+      const cached = cache.get(path);
+      if (cached !== undefined && cached.size === fileSize && cached.mtime === fileMtime) {
+        if (cached.since === since) return cached.state;
+        if (cached.since < since) {
+          if (cached.state.kind !== "read") return cached.state;
+          if (cached.state.activity.lastActivityAt === null || cached.state.activity.lastActivityAt < since) {
+            const unchanged: AwayTranscriptState = {
+              kind: "read",
+              activity: awayActivity({ lastActivityAt: cached.state.activity.lastActivityAt, pendingCallAt: cached.state.activity.pendingCallAt }),
+            };
+            rememberTranscript(cache, path, { size: fileSize, mtime: fileMtime, since, state: unchanged });
+            return unchanged;
+          }
+        }
+      }
+    }
+    if (fileSize === 0) {
+      const empty: AwayTranscriptState = { kind: "read", activity: awayActivity() };
+      if (cache !== undefined) rememberTranscript(cache, path, { size: 0, mtime: fileMtime, since, state: empty });
+      return empty;
+    }
+    if (fileMtime !== null && pane.status !== "blocked" && fileMtime < since - awayMtimeSkewSeconds) {
+      const quiet: AwayTranscriptState = { kind: "read", activity: awayActivity({ lastActivityAt: fileMtime }) };
+      if (cache !== undefined) rememberTranscript(cache, path, { size: fileSize, mtime: fileMtime, since, state: quiet });
+      return quiet;
+    }
+    const read = await readTranscriptEnd(reader, path, since, limits, signal, fileSize);
     const folder = transcriptFolder(read.lines, session.ref.format);
     if (paneFolders.some((candidate) => ChatFolderMatch.normalised(candidate) !== "") && folder !== null && !ChatFolderMatch.transcript(folder, paneFolders)) {
-      return { kind: "unreadable" };
+      const mismatch: AwayTranscriptState = { kind: "unreadable" };
+      if (cache !== undefined) rememberTranscript(cache, path, { size: fileSize, mtime: fileMtime, since, state: mismatch });
+      return mismatch;
     }
-    return { kind: "read", activity: awayActivityOf(read.lines, session.ref.format, since, read.truncated) };
+    const result: AwayTranscriptState = { kind: "read", activity: awayActivityOf(read.lines, session.ref.format, since, read.truncated) };
+    if (cache !== undefined) rememberTranscript(cache, path, { size: fileSize, mtime: fileMtime, since, state: result });
+    return result;
   } catch (error) {
     if (isCancelled(error, signal)) throw new CancelledError();
     return { kind: "unreadable" };
@@ -347,7 +430,7 @@ export async function collectAway(source: AwayMacSource, limits: AwayLimits = de
       const job = jobs[next]!;
       next += 1;
       if (job.kind === "transcript") {
-        states[job.index] = await readPane(source.panes[job.index]!, job.session, source.reader!, source.since, limits, signal);
+        states[job.index] = await readPane(source.panes[job.index]!, job.session, source.reader!, source.since, limits, signal, source.transcriptCache);
       } else {
         git[job.folder] = await gitLog(job.folder, source.since, source.runner!, limits, signal);
       }

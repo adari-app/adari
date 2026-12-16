@@ -8,6 +8,7 @@
 // (`ps` reads its start) and every transcript written "since the agent
 // started" is dated ahead.
 
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
@@ -28,7 +29,7 @@ import {
   type CoreFolderRef,
 } from "../src/shared/chat/core-folder-lookup";
 import { sessionRefFromAgentSession, shellQuote } from "../src/shared/chat/locator";
-import { a, b, c, goneProcess, home, projectFolder as folder, runAt as run, setModified, transcript as file } from "./support/core-chat-home";
+import { a, b, c, goneProcess, home, projectFolder as folder, runAt as run, scratch, setModified, transcript as file } from "./support/core-chat-home";
 import { hasRepoFile, readRepoFile } from "./support/swift-fixtures";
 
 // The public copy holds the Mac app only: the comparison with the Swift file
@@ -44,11 +45,16 @@ function ref(format: CoreFolderFormat, options: { folder?: string; pid?: number;
   return made;
 }
 
-function locate(at: string, format: CoreFolderFormat, options: { folder?: string; pid?: number; excluding?: readonly string[]; earlier?: readonly CoreEarlierSession[] } = {}): string | null {
+function locate(
+  at: string,
+  format: CoreFolderFormat,
+  options: { folder?: string; pid?: number; excluding?: readonly string[]; earlier?: readonly CoreEarlierSession[]; roots?: readonly string[] } = {},
+): string | null {
   const lookup = ref(format, options);
-  const command = coreFolderCommand(lookup, options.earlier ?? []);
+  const roots = options.roots ?? [];
+  const command = coreFolderCommand(lookup, options.earlier ?? [], roots);
   if (command === null) throw new Error("no command");
-  return parseCoreFolderOutput(run(command, at), lookup)?.path ?? null;
+  return parseCoreFolderOutput(run(command, at), lookup, roots)?.path ?? null;
 }
 
 function generationNow(at: string, format: CoreFolderFormat = "claude"): string {
@@ -353,5 +359,72 @@ describe("the Codex folder lookup, run", () => {
     const newest = ids[Math.floor(ids.length / 2)] as string;
     setModified(newest, Date.now() / 1000 + 100);
     expect(locate(at, "codex")).toBe(newest);
+  });
+});
+
+describe("custom seat roots in the core folder lookup", () => {
+  it("validates custom root outputs strictly and rejects unconfigured or unsafe roots", () => {
+    const slug = coreClaudeProjectSlug(folder);
+    const start = "20261108210000";
+    const claude = ref("claude", { excluding: [b], pid: 7 });
+    const codex = ref("codex", { excluding: [b], pid: 7 });
+    const claudeHomePath = `/Users/alice/team's seat/projects/${slug}/${a}.jsonl`;
+    const claudeAbsPath = `/opt/seats/claude/projects/${slug}/${a}.jsonl`;
+    const codexHomePath = `/Users/alice/team's codex/sessions/2026/11/09/rollout-2026-11-09T00-00-00-${a}.jsonl`;
+    const codexAbsPath = `/opt/seats/codex/sessions/2026/11/09/rollout-2026-11-09T00-00-00-${a}.jsonl`;
+
+    expect(parseCoreFolderOutput(`${start}\t${claudeHomePath}\n`, claude, ["~/team's seat"])?.path).toBe(claudeHomePath);
+    expect(parseCoreFolderOutput(`${start}\t${claudeAbsPath}\n`, claude, ["/opt/seats/claude"])?.path).toBe(claudeAbsPath);
+    expect(parseCoreFolderOutput(`${start}\t${codexHomePath}\n`, codex, ["~/team's codex"])?.path).toBe(codexHomePath);
+    expect(parseCoreFolderOutput(`${start}\t${codexAbsPath}\n`, codex, ["/opt/seats/codex"])?.path).toBe(codexAbsPath);
+
+    // Reject paths under unconfigured custom roots, wrong prefix for absolute root, or traversal.
+    expect(parseCoreFolderOutput(`${start}\t${claudeHomePath}\n`, claude, [])).toBeNull();
+    expect(parseCoreFolderOutput(`${start}\t${claudeHomePath}\n`, claude, ["~/other"])).toBeNull();
+    expect(parseCoreFolderOutput(`${start}\t/tmp${claudeAbsPath}\n`, claude, ["/opt/seats/claude"])).toBeNull();
+    expect(parseCoreFolderOutput(`${start}\t/Users/alice/../team's seat/projects/${slug}/${a}.jsonl\n`, claude, ["~/team's seat"])).toBeNull();
+    expect(parseCoreFolderOutput(`${start}\t${codexHomePath}\n`, codex, [])).toBeNull();
+    expect(parseCoreFolderOutput(`${start}\t${codexHomePath}\n`, codex, ["~/other"])).toBeNull();
+    expect(parseCoreFolderOutput(`${start}\t/tmp${codexAbsPath}\n`, codex, ["/opt/seats/codex"])).toBeNull();
+
+    // Unsafe roots refuse command construction; valid custom roots use the single-word outer form.
+    for (const bad of ["relative", "~/a/../b", "~/$(id)", "/a;id"]) {
+      expect(coreFolderCommand(claude, [], [bad]), bad).toBeNull();
+    }
+    const wrapped = coreFolderCommand(claude, [], ["~/team's seat"]);
+    expect(wrapped).toMatch(/^\/bin\/sh -c '[^'\\!\n]*'$/);
+  });
+
+  it("finds custom-only Claude and Codex transcripts while rejecting unconfigured custom roots", () => {
+    const at = home();
+    const absBase = path.join(scratch, `core-abs-seat-${randomUUID()}`);
+    const claudeHomeSeat = path.join(at, "team's claude");
+    const claudeAbsSeat = path.join(absBase, "abs's claude");
+    const codexHomeSeat = path.join(at, "team's codex");
+    const codexAbsSeat = path.join(absBase, "abs's codex");
+
+    const claudeHomeFile = file(at, "claude", a, { customRoot: claudeHomeSeat, age: 10 });
+    const claudeAbsFile = file(at, "claude", b, { customRoot: claudeAbsSeat, age: 20 });
+    const codexHomeFile = file(at, "codex", a, { customRoot: codexHomeSeat, age: 10 });
+    const codexAbsFile = file(at, "codex", b, { customRoot: codexAbsSeat, age: 20 });
+
+    // Stock lookup ignores unconfigured custom roots.
+    expect(locate(at, "claude")).toBeNull();
+    expect(locate(at, "claude", { roots: ["~/other-seat"] })).toBeNull();
+    expect(locate(at, "codex")).toBeNull();
+    expect(locate(at, "codex", { roots: ["~/other-seat"] })).toBeNull();
+
+    // Configured custom roots find their transcripts and respect exclusions and header/folder checks.
+    expect(locate(at, "claude", { roots: ["~/team's claude"] })).toBe(claudeHomeFile);
+    expect(locate(at, "claude", { roots: ["~/team's claude"], excluding: [a] })).toBeNull();
+    expect(locate(at, "claude", { roots: [claudeAbsSeat] })).toBe(claudeAbsFile);
+    expect(locate(at, "claude", { roots: ["~/team's claude", claudeAbsSeat] })).toBe(claudeAbsFile);
+    expect(locate(at, "claude", { roots: ["~/team's claude", claudeAbsSeat], excluding: [b] })).toBe(claudeHomeFile);
+
+    expect(locate(at, "codex", { roots: ["~/team's codex"] })).toBe(codexHomeFile);
+    expect(locate(at, "codex", { roots: ["~/team's codex"], excluding: [a] })).toBeNull();
+    expect(locate(at, "codex", { roots: [codexAbsSeat] })).toBe(codexAbsFile);
+    expect(locate(at, "codex", { roots: ["~/team's codex", codexAbsSeat] })).toBe(codexAbsFile);
+    expect(locate(at, "codex", { roots: ["~/team's codex", codexAbsSeat], excluding: [b] })).toBe(codexHomeFile);
   });
 });

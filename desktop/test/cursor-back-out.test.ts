@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 
 import { DemoCursorMenu } from "../src/main/demo/demo-cursor-menu";
-import { cursorPickTexts, driveCursorPick, type CursorMenuIO } from "../src/main/herdr/send";
+import { cursorPickTexts, driveCursorPick, typedReadBackReads, type CursorMenuIO } from "../src/main/herdr/send";
 import { readCursorScreen, type CursorPick } from "../src/shared/agent-settings";
 import type { CursorPickResult } from "../src/shared/ipc-contract";
 import { cursorMenuScreen } from "./support/cursor-menu-fixtures";
@@ -40,6 +40,7 @@ async function drive(pick: CursorPick, glitch: (read: number, screen: string) =>
       menu.keys(keys);
     },
     check: () => null,
+    wait: async () => undefined,
   };
   const done = await driveCursorPick(io, pick);
   return { result: done.result, log, writesAtRead, menu };
@@ -124,9 +125,13 @@ describe("a Cursor pick backs out only from its own menu, read fresh", () => {
       count === 2 ? shown.replace("   \u{2192} /model [filter]", "     /model [filter]").replace("     /model-usage", "   \u{2192} /model-usage") : shown,
     );
     expect(listed.log).toEqual(["type /model", "Escape", "Backspace,Backspace,Backspace,Backspace,Backspace,Backspace"]);
-    const chosen = await drive({ kind: "effort", value: "high" }, (count, shown) =>
-      count === 11 ? shown.replace("\u{25CF} High \u{2713}", "\u{25CB} High").replace("\u{25CB} Medium", "\u{25CF} Medium \u{2713}") : shown,
-    );
+    // A single unchanged frame is a redraw delay. Keep the old selection through every confirmation read.
+    let beforeEnter = "";
+    const chosen = await drive({ kind: "effort", value: "high" }, (count, shown) => {
+      if (count === 10) beforeEnter = shown;
+      return count > 10 && count <= 10 + typedReadBackReads ? beforeEnter : shown;
+    });
+    expect(chosen.writesAtRead.slice(10, 10 + typedReadBackReads)).toEqual(Array(typedReadBackReads).fill(8));
     expect(chosen.log).toEqual(["type /model", "Enter", "Tab", ...down(4), "Enter", "Escape", "Escape"]);
     for (const done of [listed, chosen]) {
       expect(done.menu.state.stage).toBe("box");

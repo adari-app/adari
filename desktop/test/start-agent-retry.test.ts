@@ -16,6 +16,7 @@ import {
   newAgent,
   newAgentTexts,
   paneBusyRetryMs,
+  paneBusyRetryStepsMs,
   paneBusyTimeoutMs,
   withoutCode,
   type NewAgentHerdr,
@@ -107,7 +108,7 @@ const start = (herdr: StartHerdr, clock: ReturnType<typeof fakeClock>, request: 
   newAgent(herdr, commands, request, clock, 90_000, 1_000, mac);
 
 describe("a new shell not yet at its prompt", () => {
-  it("agent_pane_busy is sent again to the same pane every 250 ms until it is taken", async () => {
+  it("agent_pane_busy is sent again to the same pane with 50 -> 100 -> 200 ms backoff until it is taken", async () => {
     const clock = fakeClock();
     const herdr = new StartHerdr(clock);
     herdr.starts = [busy, busy, busy, "ok"];
@@ -115,9 +116,9 @@ describe("a new shell not yet at its prompt", () => {
     const result = await start(herdr, clock);
     expect(herdr.calls.filter((call) => call.startsWith("agent.start"))).toEqual([
       "agent.start w1:pn1 @0",
-      "agent.start w1:pn1 @250",
-      "agent.start w1:pn1 @500",
-      "agent.start w1:pn1 @750",
+      "agent.start w1:pn1 @50",
+      "agent.start w1:pn1 @150",
+      "agent.start w1:pn1 @350",
     ]);
     expect(herdr.count("tab.create")).toBe(1);
     expect(herdr.count("pane.close")).toBe(0);
@@ -129,7 +130,7 @@ describe("a new shell not yet at its prompt", () => {
     const herdr = new StartHerdr(clock);
     herdr.starts = [busy, "ok"];
     await start(herdr, clock, { ...codex, where: { type: "split", direction: "down", targetPaneId: "w1:p1" } });
-    expect(herdr.calls.filter((call) => call.startsWith("agent.start"))).toEqual(["agent.start w1:ps1 @0", "agent.start w1:ps1 @250"]);
+    expect(herdr.calls.filter((call) => call.startsWith("agent.start"))).toEqual(["agent.start w1:ps1 @0", "agent.start w1:ps1 @50"]);
     expect(herdr.count("pane.split")).toBe(1);
   });
 
@@ -143,9 +144,10 @@ describe("a new shell not yet at its prompt", () => {
     expect(failure.message).not.toMatch(rawCode);
     expect(herdr.calls.at(-1)).toBe("pane.close w1:pn1");
     const tries = herdr.calls.filter((call) => call.startsWith("agent.start"));
-    expect(tries).toHaveLength(paneBusyTimeoutMs / paneBusyRetryMs + 1);
     expect(tries.at(-1)).toBe(`agent.start w1:pn1 @${paneBusyTimeoutMs}`);
-    expect(clock.sleeps.every((ms) => ms === paneBusyRetryMs)).toBe(true);
+    expect(clock.sleeps.slice(0, 3)).toEqual(paneBusyRetryStepsMs);
+    expect(clock.sleeps.slice(3, -1).every((ms) => ms === paneBusyRetryStepsMs.at(-1))).toBe(true);
+    expect(paneBusyRetryMs).toBeGreaterThan(0);
     expect(herdr.count("tab.create")).toBe(1);
   });
 

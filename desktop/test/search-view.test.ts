@@ -45,6 +45,7 @@ import {
   type SearchViewState,
 } from "../src/shared/search/view";
 import { HookHost, elements, find } from "./support/fake-hooks";
+import { shownPane } from "./support/pane-area";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -56,7 +57,6 @@ const { SearchScreen, longMessageText, searchAllText } = await import("../src/re
 const { revealRequests, revealStep, maxRevealLoads, revealMissingText, useReveal } = await import("../src/renderer/search/reveal");
 const { App } = await import("../src/renderer/App");
 const { Sidebar } = await import("../src/renderer/components/Sidebar");
-const { MainPane } = await import("../src/renderer/components/MainPane");
 
 const date = (iso: string): number => Date.parse(iso) / 1000;
 const now = date("2026-11-02T15:00:00.000Z");
@@ -573,7 +573,7 @@ describe("search in the App", () => {
     expect(screenProps()["state"]).toEqual(results);
     (screenProps()["onOpen"] as (request: object) => void)({ macID: "studio", paneID: "w1:p1", messageID: "u7", lineOffset: 40 });
     expect(a.findType(SearchScreen)).toBeUndefined();
-    const main = a.findType(MainPane)!.props;
+    const main = shownPane(a.ui.tree)!.props;
     expect([(main["row"] as { paneID: string }).paneID, main["tab"] as MainTab]).toEqual(["w1:p1", "chat"]);
     expect(revealRequests.peek("studio", "w1:p1")).toMatchObject({ messageId: "u7" });
 
@@ -601,7 +601,7 @@ describe("search in the App", () => {
     a.search(results);
     a.command({ id: "c3", type: "search-open-first" });
     expect(a.findType(SearchScreen)).toBeUndefined();
-    expect((a.findType(MainPane)!.props["row"] as { paneID: string }).paneID).toBe("w1:p1");
+    expect((shownPane(a.ui.tree)!.props["row"] as { paneID: string }).paneID).toBe("w1:p1");
     expect(revealRequests.peek("studio", "w1:p1")).toMatchObject({ messageId: "u7" });
     for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
     expect(a.sent.filter((line) => line.startsWith("done c"))).toEqual(["done c1", "done c2", "done c3"]);

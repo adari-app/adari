@@ -87,6 +87,11 @@ export interface ChatFeedUpdate {
    */
   readonly caughtUp?: boolean;
   /**
+   * True when an already-live timeline with turns is being preserved across
+   * transient read or network timeout errors while retrying in the background.
+   */
+  readonly reconnecting?: boolean;
+  /**
    * While live, the rows of `timeline` a launch cache's count rule counts (cachedRowsMissing): rows the cache keeps
    * from lines before where this load's first read ended, that read's own and those its read back brought, never
    * those the follow brought after it. Absent: not known (no first read yet).
@@ -127,8 +132,9 @@ export interface TranscriptWatchSink {
   /**
    * Relay v1.2, client rule 7: `omitted`, the base64 runs the relay left out of this frame; `data` is
    * the file's bytes it covered all the same, each run filled (blobs.ts), so offsets stay the file's.
+   * `ino`, when the relay sent it, is the watched file's inode so Codex streaming skips an extra RPC.
    */
-  grew(offset: number, size: number, data: Uint8Array, omitted?: readonly BlobRange[]): void;
+  grew(offset: number, size: number, data: Uint8Array, omitted?: readonly BlobRange[], ino?: number): void;
   reset(): void;
   gone(): void;
   ended(): void;
@@ -161,6 +167,8 @@ export interface TranscriptReadOptions {
   readonly omit?: boolean;
   /** Read the file's last `tail` bytes (no size first); the reply's `offset` says where it started. */
   readonly tail?: number;
+  /** Ordinary tail window to fall back to when a pre-v1.2 relay cannot omit. */
+  readonly plainTail?: number;
   /**
    * A read nobody waits on: the chat on show's (`shown`) read back before its first screen and its chips'
    * look-back, and every read of a chat not on show (`warming`). A machine's reader sends such reads as relay
@@ -307,6 +315,8 @@ interface Watched {
   omitted: BlobRange[];
   /** The size the last `grew` gave, not yet used by the follow (null: none since). */
   size: number | null;
+  /** The file's inode when every buffered `grew` chunk carried the same one (null otherwise). */
+  ino: number | null;
   /** Ended (reset, gone, its end, or too much held): the follow polls and reads until it watches again. */
   over: boolean;
 }
@@ -358,16 +368,17 @@ export const defaultPollIntervalMs = 1_000;
 export const formatCheckLines = 200;
 /**
  * This many reads in a row that missed (failed, or past the reader's deadline): a chat no window shows ends as
- * unreadable (its first read's miss ends it at once); a chat on show says so (unreadable, or its screenful's
- * "could not be read") and tries on behind it.
+ * unreadable (its first read's miss ends it at once); a chat on show says so (or preserves an already-live timeline
+ * with turns in a non-destructive reconnecting state) and tries on behind it.
  */
-export const liveFailureLimit = 3;
+export const liveFailureLimit = 6;
 /** A read a chat on show made by itself that missed is tried again after these waits in turn, the last from then on. */
 export const readRetryMs: readonly number[] = [1_000, 2_000, 4_000, 8_000];
 
-/** The wait before the next try after `misses` misses in a row: 1 s, 2 s, 4 s, then every 8 s. */
-export function readRetryDelay(misses: number): number {
-  return readRetryMs[Math.min(Math.max(1, Math.floor(misses)), readRetryMs.length) - 1]!;
+/** The wait before the next try after `misses` misses in a row: 1x, 2x, 4x, then 8x `baseMs` (1 s, 2 s, 4 s, 8 s at default 1 s poll). */
+export function readRetryDelay(misses: number, baseMs = defaultPollIntervalMs): number {
+  const index = Math.min(Math.max(1, Math.floor(misses)), readRetryMs.length) - 1;
+  return Math.round((readRetryMs[index]! / defaultPollIntervalMs) * baseMs);
 }
 /** One load of earlier messages reads this much at a time… */
 export const defaultEarlierStepBytes = 2 * 1_024 * 1_024;
@@ -407,10 +418,13 @@ export interface ChatColdLoad {
    */
   readonly readBackBytes?: number;
   readonly emptyReadBackBytes?: number;
+  /** Initial tail read window when the reader supports `omit_runs` (relay skips base64 blobs on the Mac). */
+  readonly omitWindow?: number;
 }
 
 /**
- * 512 KB first, then a screenful (four turns or 20 items) read back in reads of 1 to 4 MB (`relayReadMax`:
+ * 512 KB first on plain SFTP (1.5 MiB with `omit_runs` over the relay so a single frame covers a screenful without
+ * repeated read-backs), then a screenful (four turns or 20 items) read back in reads of 1 to 4 MB (`relayReadMax`:
  * one relay frame each), bringing 16 MB over the link at most (24 MB while nothing shows); 2 MB reads where a
  * line's start is looked for. A long agent run's screenful takes about 2 MB, a screenful of pictures read without
  * the relay up to 12.5 MB: the bound keeps every such screen whole and stops a tail with few items short of the
@@ -418,6 +432,7 @@ export interface ChatColdLoad {
  */
 export const standardColdLoad: ChatColdLoad = {
   window: 512 * 1_024,
+  omitWindow: 1_536 * 1_024,
   turns: 4,
   items: 20,
   chunkBytes: 2 * 1_024 * 1_024,
@@ -430,6 +445,7 @@ export const standardColdLoad: ChatColdLoad = {
 /** A cold load as the feed runs it (every field given). */
 interface ColdLoad {
   readonly window: number;
+  readonly omitWindow: number;
   readonly turns: number;
   readonly chunkBytes: number;
   /** `Infinity`: turns only. */
@@ -442,12 +458,15 @@ interface ColdLoad {
 }
 
 function coldLoad(cold: ChatColdLoad): ColdLoad {
+  const window = Math.max(1, cold.window);
+  const omitWindow = cold.omitWindow === undefined ? window : Math.max(window, cold.omitWindow);
   const chunkBytes = Math.max(1, cold.chunkBytes);
   const range = cold.readBytes ?? [chunkBytes, chunkBytes];
   const least = Math.max(1, range[0]);
   const readBackBytes = cold.readBackBytes === undefined ? Infinity : Math.max(1, cold.readBackBytes);
   return {
-    window: Math.max(1, cold.window),
+    window,
+    omitWindow,
     turns: Math.max(1, cold.turns),
     chunkBytes,
     items: cold.items === undefined ? Infinity : Math.max(1, cold.items),
@@ -562,6 +581,7 @@ export { ChatFolderMatch };
 /** Two snapshots show the same (items are never changed in place, so identity is enough). */
 export function sameTimeline(a: ChatTimeline, b: ChatTimeline): boolean {
   if (a === b) return true;
+  if (a.queuePopped !== b.queuePopped) return false;
   if (a.title !== b.title || a.earlier !== b.earlier || a.newerWaiting !== b.newerWaiting || a.turns.length !== b.turns.length) return false;
   // The running subagents out of the window count too (absent: none), so the Working line's count follows them.
   if ((a.hiddenRunning?.background ?? 0) !== (b.hiddenRunning?.background ?? 0) || (a.hiddenRunning?.foreground ?? 0) !== (b.hiddenRunning?.foreground ?? 0)) return false;
@@ -704,8 +724,11 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
   private earlierAsked = false;
   /** Ends the screenful's wait before its next try now (Try again); null while it does not wait. */
   private fillWake: (() => void) | null = null;
-  /** The follow's reads missed three times in a row on show: unreadable is said while it tries on behind it. */
+  /** The follow's reads missed liveFailureLimit times in a row on show: unreadable is said while it tries on behind it. */
   private triesBehind = false;
+  /** Live timeline with turns preserved across transient read/timeout failures while retrying quietly. */
+  private reconnectingState = false;
+  private publishedReconnecting = false;
   private earlierLoadSerial = 0;
   /** The opening of what is held, from `historyStart` to the live parser's last line. */
   private earliestOpening: TranscriptSeamOpening | null = null;
@@ -927,6 +950,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     watched.chunks = [];
     watched.length = 0;
     watched.omitted = [];
+    watched.ino = null;
     watched.handle?.close();
     watched.handle = null;
   }
@@ -942,7 +966,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     const now = this.watched;
     if (now !== null && now.path === file && !now.over) return;
     this.closeWatch();
-    const watched: Watched = { path: file, handle: null, start: offset, chunks: [], length: 0, omitted: [], size: null, over: false };
+    const watched: Watched = { path: file, handle: null, start: offset, chunks: [], length: 0, omitted: [], size: null, ino: null, over: false };
     this.watched = watched;
     const ended = (): void => {
       if (this.watched !== watched) return;
@@ -951,16 +975,20 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     };
     void this.reader
       .watch(file, offset, {
-        grew: (at, size, data, omitted) => {
+        grew: (at, size, data, omitted, ino) => {
           if (this.watched !== watched || watched.over) return;
           // Bytes that do not follow what is held start the hold again from them.
           if (at !== watched.start + watched.length) {
             watched.chunks = [];
             watched.length = 0;
             watched.omitted = [];
+            watched.ino = null;
             watched.start = at;
           }
           if (data.length > 0) {
+            const chunkIno = ino ?? null;
+            if (watched.length === 0) watched.ino = chunkIno;
+            else if (watched.ino !== chunkIno) watched.ino = null;
             watched.chunks.push(data);
             watched.length += data.length;
             // Relay rule 7: each grew's runs, judged on its own bytes (a run across two comes in parts).
@@ -1004,14 +1032,14 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
    * The bytes a follow read asks for, when the watch pushed them all from its offset, with the runs left out
    * of them; null otherwise.
    */
-  private pushedBytes(file: string, offset: number, maxBytes: number): { readonly data: Uint8Array; readonly omitted: readonly BlobRange[] } | null {
+  private pushedBytes(file: string, offset: number, maxBytes: number): { readonly data: Uint8Array; readonly omitted: readonly BlobRange[]; readonly ino: number | null } | null {
     const watched = this.watchLive(file);
     if (watched === null || offset < watched.start || offset >= watched.start + watched.length) return null;
     const joined = joinChunks(watched.chunks);
     watched.chunks = [joined];
     const from = offset - watched.start;
     const data = joined.subarray(from, Math.min(joined.length, from + maxBytes));
-    return { data, omitted: clipBlobs(watched.omitted, offset, offset + data.length) };
+    return { data, omitted: clipBlobs(watched.omitted, offset, offset + data.length), ino: watched.ino };
   }
 
   /** What the follow took is let go of (it reads on from `offset`). */
@@ -1023,6 +1051,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     const rest = joined.subarray(cut);
     watched.chunks = rest.length === 0 ? [] : [rest];
     watched.length = rest.length;
+    if (rest.length === 0) watched.ino = null;
     watched.start += cut;
     if (watched.omitted.length > 0) watched.omitted = clipBlobs(watched.omitted, watched.start, Infinity);
   }
@@ -1513,6 +1542,7 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
   private cancelWork(): void {
     this.generation += 1;
     this.triesBehind = false;
+    this.reconnectingState = false;
     if (this.work !== null) this.work.cancelled = true;
     this.work = null;
     this.followed = null;
@@ -1868,8 +1898,13 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           const reader = this.reader;
           if (!isStoreFormat(format) && !follower.hasLoaded && this.cold !== null && this.rereadFile !== file && isTranscriptIdentityReading(reader)) {
             if (isStartOverListening(reader)) reader.startingOver(file, false);
-            tailRead = await reader.readWithIdentity(file, 0, follower.firstLoadBytes, { omit: true, tail: follower.firstLoadBytes });
+            const tailWindow = this.cold.omitWindow;
+            tailRead = await reader.readWithIdentity(file, 0, tailWindow, { omit: true, tail: tailWindow, plainTail: this.cold.window });
             if (!this.isCurrent(current)) return;
+            if (tailRead !== null && tailRead.omitted !== undefined && tailRead.offset !== undefined) {
+              const actualTail = tailRead.offset > 0 && tailRead.offset < tailRead.size ? tailRead.size - tailRead.offset : tailWindow;
+              follower.firstLoadBytes = Math.min(tailWindow, actualTail);
+            }
             noRelay = tailRead === null;
           }
           const combined =
@@ -1904,6 +1939,9 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           if (!this.isCurrent(current)) return;
           if (readRevision !== null && readRevision !== revision) follower.reset();
           readRevision = revision;
+        }
+        if (this.cold !== null && !follower.hasLoaded && !(tailRead !== null && tailRead.omitted !== undefined && tailRead.offset !== undefined)) {
+          follower.firstLoadBytes = this.cold.window;
         }
         const request = follower.nextRead(size);
         // The tail read is the first load's read when it starts where the load does (a reader
@@ -2024,14 +2062,16 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
             if (isStartOverListening(reader)) reader.keptIdentityRead(file);
           } else bytes = await this.reader.read(file, request.offset, request.maxBytes);
           if (!this.isCurrent(current)) return;
-          // Bytes a watch pushed or a plain read gave carry no inode (a combined
-          // read's are its inode's, the one the follow read): the file is proven the same before they show.
-          if (format === "codex" && identified === null && !(await this.codexBytesProven(file, watchedBytes === null && pushed !== null ? inode : null, current))) {
+          // Bytes a watch pushed carry their inode when the relay sent it (0-RTT Codex verification);
+          // otherwise a watch without `ino` or a plain read proves the file before showing.
+          const pushedIno = watchedBytes !== null ? watchedBytes.ino : (pushed !== null ? inode : null);
+          if (format === "codex" && identified === null && !(await this.codexBytesProven(file, pushedIno, current))) {
             if (!this.isCurrent(current)) return;
             this.codexReplaced(follower, file);
             inode = null;
             continue;
           }
+          if (watchedBytes !== null && watchedBytes.ino !== null && inode === null) inode = watchedBytes.ino;
           this.fileInode = inode;
           this.bytesRead += keptLength(bytes.length, omitted);
           // Laid out again while this read was out: read it again.
@@ -2066,15 +2106,20 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
             const folderBefore = parser.cwd;
             if (keepsTop) {
               const parserBefore = parser.clone();
-              const builderBefore = this.builder.clone();
               result = parser.parse(line.text, line.offset, line.blobs);
-              this.builder.apply(result.events, line.offset);
-              if (this.builder.topMoves !== builderBefore.topMoves) {
-                parser = parserBefore;
-                this.builder = builderBefore;
-                follower.rewind(line.offset);
-                this.newerWaiting = true;
-                break;
+              // Only clone the whole builder when this line could reach historyCap and advance topMoves.
+              if (Math.max(this.builder.limit, this.builder.heldItemCount) + result.events.length > this.historyCap) {
+                const builderBefore = this.builder.clone();
+                this.builder.apply(result.events, line.offset);
+                if (this.builder.topMoves !== builderBefore.topMoves) {
+                  parser = parserBefore;
+                  this.builder = builderBefore;
+                  follower.rewind(line.offset);
+                  this.newerWaiting = true;
+                  break;
+                }
+              } else {
+                this.builder.apply(result.events, line.offset);
               }
             } else {
               result = parser.parse(line.text, line.offset, line.blobs);
@@ -2149,11 +2194,16 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           if (this.noteTrims() && this.historyStart !== null) parser.forgetInputs(this.historyStart);
           this.earliestOpening = parser.seamOpening;
         }
-        // A line not read again counts as a failed read (the limit ends the follow as unreadable; on show it says so
-        // and tries on behind it).
+        // A line not read again counts as a failed read (the limit ends the follow as unreadable when not live with
+        // turns; an already-live timeline with turns stays visible and retries quietly in a reconnecting state).
         if (unread) {
           failures += 1;
           if (failures >= liveFailureLimit) {
+            if (this.hasLiveTimeline(loaded)) {
+              this.markReconnecting(current);
+              if (!(await this.sleep(current, false, readRetryDelay(failures)))) return;
+              continue;
+            }
             if (!this.isOpen()) return this.end("unreadable", current);
             this.missedBehind(current);
             if (!(await this.sleep(current, false, readRetryDelay(failures)))) return;
@@ -2173,9 +2223,10 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
         // What the follow took is let go of; at the end, the file is watched from there.
         this.dropPushedBefore(file, follower.offset);
         if (reachedEnd && !isStoreFormat(format)) this.ensureWatch(file, follower.offset, current);
-        if (!loaded || this.triesBehind || !sameTimeline(snapshot, this.timeline) || reachedEnd !== this.caught) {
+        if (!loaded || this.triesBehind || this.reconnectingState || !sameTimeline(snapshot, this.timeline) || reachedEnd !== this.caught) {
           loaded = true;
           this.triesBehind = false;
+          this.reconnectingState = false;
           this.caught = reachedEnd;
           this.publish({ status: "live" }, snapshot);
         }
@@ -2196,11 +2247,17 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
         if (!this.isCurrent(current)) return;
         if (error instanceof TranscriptNotFoundError) return this.end("notFound", current);
         failures += 1;
+        if (this.hasLiveTimeline(loaded)) {
+          // Never wipe an already-live timeline with turns on transient read or network timeouts.
+          if (failures >= liveFailureLimit) this.markReconnecting(current);
+          if (!(await this.sleep(current, false, readRetryDelay(failures, this.pollIntervalMs)))) return;
+          continue;
+        }
         if (!this.isOpen()) {
           if (!loaded || failures >= liveFailureLimit) return this.end("unreadable", current);
         } else {
           // On show, a read that missed (the first load's too) is tried again by itself after 1, 2, 4, then every
-          // 8 s, one at a time; the third miss in a row says so (unreadable), and the tries go on behind it.
+          // 8 s, one at a time; liveFailureLimit misses in a row say so (unreadable), and the tries go on behind it.
           if (failures >= liveFailureLimit) this.missedBehind(current);
           if (!(await this.sleep(current, false, readRetryDelay(failures)))) return;
           continue;
@@ -2212,9 +2269,23 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     }
   }
 
+  /** Whether the feed already holds a live timeline with turns that must not be wiped on transient timeouts. */
+  private hasLiveTimeline(loaded: boolean): boolean {
+    return loaded && this.state.status === "live" && this.timeline.turns.length > 0;
+  }
+
+  /** Preserves the live timeline while retrying quietly in the background after consecutive transient errors. */
+  private markReconnecting(current: number): void {
+    if (!this.isCurrent(current)) return;
+    const changed = !this.reconnectingState || this.caught;
+    this.reconnectingState = true;
+    this.caught = false;
+    if (changed) this.publish({ status: "live" }, this.timeline);
+  }
+
   /**
-   * The follow's third miss in a row on show: the chat says it could not be read (unreadable, as a chat that ended
-   * so), and its follow tries on behind it; the next read that answers shows the chat again, as it was held.
+   * The follow's liveFailureLimit miss in a row on show when no live timeline with turns is held:
+   * the chat says it could not be read (unreadable, as a chat that ended so), and its follow tries on behind it.
    */
   private missedBehind(current: number): void {
     if (!this.isCurrent(current) || this.triesBehind) return;
@@ -2341,7 +2412,11 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
           older.apply(parser.parse(made?.text ?? line.text, line.offset, made?.blobs ?? null).events, line.offset);
         }
         if (!bounded || parseItems === null || parsedFrom <= 0 || older.heldItemCount >= parseItems) break;
-        count = Math.min(lines.length, count * 2);
+        const step =
+          older.heldItemCount > 0
+            ? Math.max(64, Math.min(256, Math.ceil((count * (parseItems - older.heldItemCount)) / older.heldItemCount) + 16))
+            : 128;
+        count = Math.min(lines.length, count + step);
       }
       // A load ends with something to show, at the file's start, or after its steps,
       // but never before a whole line was read past.
@@ -2466,13 +2541,27 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     return this.caught;
   }
 
+  /** True while preserving a live timeline across transient read/timeout failures. */
+  get reconnecting(): boolean {
+    return this.reconnectingState;
+  }
+
   private publish(state: ChatFeedState, timeline: ChatTimeline): void {
-    if (state.status !== "live") this.caught = false;
+    if (state.status !== "live") {
+      this.caught = false;
+      this.reconnectingState = false;
+    }
     const caughtUp = this.caught;
-    const unchanged = sameState(state, this.state) && sameTimeline(timeline, this.timeline) && caughtUp === this.publishedCaught;
+    const reconnecting = this.reconnectingState;
+    const unchanged =
+      sameState(state, this.state) &&
+      sameTimeline(timeline, this.timeline) &&
+      caughtUp === this.publishedCaught &&
+      reconnecting === this.publishedReconnecting;
     this.state = state;
     this.timeline = timeline;
     this.publishedCaught = caughtUp;
+    this.publishedReconnecting = reconnecting;
     if (unchanged && state.status !== "loading") return;
     const loadRows = state.status === "live" ? this.loadRowsOf(timeline) : null;
     // The window hands the saved chat over on the first update its rule does not hold it for (the service's
@@ -2480,7 +2569,13 @@ export class ChatFeed<S extends FeedSession = FeedSession> {
     if (this.savedOnShow && !(state.status === "loading" && timeline.turns.length === 0) && !(state.status === "live" && holdsCache(this.fillCache, timeline, loadRows))) {
       this.savedOnShow = false;
     }
-    const update: ChatFeedUpdate = loadRows === null ? { state, timeline, caughtUp } : { state, timeline, caughtUp, loadRows };
+    const update: ChatFeedUpdate = {
+      state,
+      timeline,
+      caughtUp,
+      ...(reconnecting ? { reconnecting: true } : {}),
+      ...(loadRows === null ? {} : { loadRows }),
+    };
     for (const listener of this.listeners) listener(update);
   }
 }

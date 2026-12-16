@@ -9,7 +9,7 @@ import path from "node:path";
 import { Ghostty } from "ghostty-web";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { screenText } from "../src/shared/ghostty-screen";
+import { screenText } from "./support/ghostty-screen";
 import { checkpointMarks, parseReplay, replayDuration, screenLines, ReplayFormatError } from "../src/shared/replay";
 import { desktopRoot, fixturesRoot } from "./support/swift-fixtures";
 

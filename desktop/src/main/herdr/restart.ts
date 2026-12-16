@@ -69,8 +69,10 @@ import { APIError, type AgentInfo, type TopologyPaneInfo } from "./wire";
 
 /** How long the agent has to leave its pane after its /exit. */
 export const restartExitTimeoutMs = 20_000;
-/** How often the pane is looked at while it exits. */
+/** How often the pane is looked at while it exits (ceiling of the fast-poll ramp). */
 export const restartPollMs = 1_000;
+/** Fast-poll ramp while waiting for an agent to exit after `/exit`, capping at `restartPollMs`. */
+export const restartExitPollStepsMs: readonly number[] = [100, 150, 250, 500, restartPollMs];
 
 export interface RestartWriter {
   sendText(paneID: string, text: string): Promise<void>;
@@ -107,6 +109,8 @@ export interface RestartSite {
   note?(text: string): void;
   now?(): number;
   sleep?(ms: number): Promise<void>;
+  /** Optional event-driven waiter that resolves early on topology changes (or after `ms`). */
+  waitForChange?(ms: number): Promise<void>;
 }
 
 /** How long a screen read may take before it counts as none. */
@@ -421,10 +425,14 @@ async function restartNow(site: RestartSite, paneID: string, expected: RestartBi
     const row = rowKind ? await exitRow(site) : null;
     return row === "exit" || row === "typed" || row === "unsure" ? restartTexts.exitTyped(expected.name) : restartTexts.didNotExit(expected.name);
   };
+  const waitExit = (ms: number): Promise<void> => (site.waitForChange !== undefined ? site.waitForChange(ms) : sleep(ms));
+  let pollIndex = 0;
   for (;;) {
     // Each wait bounded by the time left, the limit checked before a shell is taken.
     if (now() >= deadline) return await gaveUp();
-    await sleep(Math.min(restartPollMs, deadline - now()));
+    const step = restartExitPollStepsMs[Math.min(pollIndex, restartExitPollStepsMs.length - 1)]!;
+    pollIndex += 1;
+    await waitExit(Math.min(step, deadline - now()));
     const fresh = await within(site.fresh(), deadline - now());
     if (now() >= deadline) return await gaveUp();
     const changed = connectionNote(site, expected);
@@ -436,7 +444,7 @@ async function restartNow(site: RestartSite, paneID: string, expected: RestartBi
       const agent = site.agent();
       if (!runsAgent(pane, agent)) break;
       const kind = agentKind(agent, pane);
-      if (kind !== expected.kind || (agent?.agentSession?.value ?? null) !== expected.session) return restartTexts.otherAgent;
+      if (kind !== expected.kind || agentSession(agent) !== expected.session) return restartTexts.otherAgent;
       if (watching) {
         // A dialog: no key, and the note says it waits for an answer.
         if (agent?.inputPending === true || (agent?.agentStatus ?? pane.agentStatus) === "blocked") return restartTexts.waiting(expected.name);

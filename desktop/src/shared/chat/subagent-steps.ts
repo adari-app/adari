@@ -113,12 +113,39 @@ interface Followed {
   step: string | null;
 }
 
+/** Maximum concurrent subagent file reads in one pass. */
+const maxConcurrentSubagentReads = 4;
+/** Negative-cache TTL before re-checking an unparseable or ownerless meta.json file's size. */
+const badMetaRecheckMs = 30_000;
+
+interface MetaRead {
+  readonly meta: SubagentMeta | null;
+  readonly bytes: number | null;
+}
+
+/** Runs `worker` over `items` with at most `limit` in flight at once. */
+async function runBounded<T>(items: readonly T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const run = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      await worker(items[index]!);
+    }
+  };
+  const workers = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workers }, () => run()));
+}
+
 /** One feed's reads of its running subagents' steps. */
 export class SubagentSteps {
   /** agentId → the Agent call id its meta.json names (read once each). */
   private readonly owners = new Map<string, string>();
   /** Agent ids whose meta.json said finished: never read again. */
   private readonly finished = new Set<string>();
+  /** Unparseable or ownerless meta.json files, negative-cached by last observed byte count and timestamp. */
+  private readonly badMeta = new Map<string, { readonly size: number; at: number }>();
   private readonly followed = new Map<string, Followed>();
   private lastPass = Number.NEGATIVE_INFINITY;
   /** Bytes read (diagnostics, tests). */
@@ -157,30 +184,59 @@ export class SubagentSteps {
     if (folder === null || running.length === 0) return steps;
     const found = new Map<string, string>();
     for (const [agentID, callID] of this.owners) found.set(callID, agentID);
+    // Meta files already read during discovery in this tick (avoid reading the same meta.json twice).
+    const tickMeta = new Map<string, SubagentMeta | null>();
     // A foreground agent's id is not in the parent transcript while it runs: its meta.json names its call.
     const unmatched = running.filter((agent) => agent.agentID === null && !found.has(agent.id));
     if (unmatched.length > 0 && isFolderListing(reader) && alive()) {
       try {
         const names = (await reader.list(folder)).slice(0, maxListedNames);
         if (!alive()) return steps;
-        let reads = 0;
+        const candidates: string[] = [];
+        const now = this.now();
         for (const name of names) {
           const match = /^agent-(.+)\.meta\.json$/.exec(name);
           const agentID = match?.[1];
           if (agentID === undefined || !agentIDPattern.test(agentID) || this.owners.has(agentID) || this.finished.has(agentID)) continue;
-          if (reads >= maxMetaReadsPerPass) break;
-          reads += 1;
-          const meta = await this.meta(reader, folder, agentID);
-          if (!alive()) return steps;
-          if (meta?.toolUseID == null) continue;
-          this.owners.set(agentID, meta.toolUseID);
-          found.set(meta.toolUseID, agentID);
-          if (meta.finished) this.finished.add(agentID);
+          const bad = this.badMeta.get(agentID);
+          if (bad !== undefined && now - bad.at < badMetaRecheckMs) continue;
+          candidates.push(agentID);
+          if (candidates.length >= maxMetaReadsPerPass) break;
         }
+        await runBounded(candidates, maxConcurrentSubagentReads, async (agentID) => {
+          if (!alive()) return;
+          const bad = this.badMeta.get(agentID);
+          if (bad !== undefined) {
+            try {
+              const size = await reader.size(`${folder}/agent-${agentID}.meta.json`);
+              if (!alive()) return;
+              if (size === bad.size) {
+                bad.at = this.now();
+                return;
+              }
+            } catch {
+              bad.at = this.now();
+              return;
+            }
+          }
+          const read = await this.meta(reader, folder, agentID);
+          if (!alive()) return;
+          tickMeta.set(agentID, read.meta);
+          if (read.meta?.toolUseID == null) {
+            if (read.bytes !== null) this.badMeta.set(agentID, { size: read.bytes, at: this.now() });
+            if (read.meta?.finished === true) this.finished.add(agentID);
+            return;
+          }
+          this.badMeta.delete(agentID);
+          this.owners.set(agentID, read.meta.toolUseID);
+          found.set(read.meta.toolUseID, agentID);
+          if (read.meta.finished) this.finished.add(agentID);
+        });
       } catch {
         // The folder does not read: those agents show without a step.
       }
     }
+    const work: { readonly agent: ChatSubagent; readonly agentID: string; readonly knownAgentID: boolean }[] = [];
     for (const agent of running) {
       if (!alive()) return steps;
       // A call that ended while the pass ran is not read on.
@@ -190,38 +246,68 @@ export class SubagentSteps {
         steps.set(agent.id, null);
         continue;
       }
-      const step = await this.step(reader, folder, agentID, agent.id, alive);
-      if (!alive(agent.id)) continue;
-      steps.set(agent.id, step);
+      work.push({ agent, agentID, knownAgentID: agent.agentID !== null });
     }
+    await runBounded(work, maxConcurrentSubagentReads, async ({ agent, agentID, knownAgentID }) => {
+      if (!alive() || !alive(agent.id)) return;
+      const cached = tickMeta.has(agentID) ? tickMeta.get(agentID) : undefined;
+      const step = await this.step(reader, folder, agentID, agent.id, alive, knownAgentID, cached);
+      if (!alive(agent.id)) return;
+      steps.set(agent.id, step);
+    });
     return steps;
   }
 
-  private async meta(reader: SubagentStepReader, folder: string, agentID: string): Promise<SubagentMeta | null> {
+  private async meta(reader: SubagentStepReader, folder: string, agentID: string): Promise<MetaRead> {
     try {
       const bytes = await reader.read(`${folder}/agent-${agentID}.meta.json`, 0, maxSubagentMetaBytes);
       this.bytesRead += bytes.length;
-      return subagentMetaOf(bytes);
+      return { meta: subagentMetaOf(bytes), bytes: bytes.length };
     } catch {
-      return null;
+      return { meta: null, bytes: null };
     }
   }
 
   /**
    * The agent's newest step: its meta.json checked (its call's, not finished), then its transcript's tail when it
-   * grew. No request and nothing kept once `alive` says no for the call.
+   * grew. When `knownAgentID` is true (background agent whose id came from the launch result) and meta.json is absent
+   * or unparseable, do not stall: still read `agent-<agentID>.jsonl`. No request and nothing kept once `alive` says no.
    */
-  private async step(reader: SubagentStepReader, folder: string, agentID: string, callID: string, alive: StepPassAlive): Promise<string | null> {
+  private async step(
+    reader: SubagentStepReader,
+    folder: string,
+    agentID: string,
+    callID: string,
+    alive: StepPassAlive,
+    knownAgentID: boolean,
+    cachedMeta: SubagentMeta | null | undefined,
+  ): Promise<string | null> {
     const kept = this.followed.get(agentID) ?? null;
     if (this.finished.has(agentID)) return kept?.step ?? null;
     try {
-      const meta = await this.meta(reader, folder, agentID);
-      if (!alive(callID) || meta === null) return kept?.step ?? null;
-      if (meta.toolUseID !== null && meta.toolUseID !== callID) return null;
-      if (meta.toolUseID !== null) this.owners.set(agentID, meta.toolUseID);
-      if (meta.finished) {
-        this.finished.add(agentID);
-        return kept?.step ?? null;
+      let meta: SubagentMeta | null;
+      if (cachedMeta !== undefined) {
+        meta = cachedMeta;
+      } else {
+        const read = await this.meta(reader, folder, agentID);
+        if (!alive(callID)) return kept?.step ?? null;
+        meta = read.meta;
+        if (meta?.toolUseID == null && read.bytes !== null) {
+          this.badMeta.set(agentID, { size: read.bytes, at: this.now() });
+        }
+      }
+      if (meta === null) {
+        if (!knownAgentID) return kept?.step ?? null;
+      } else {
+        if (meta.toolUseID !== null && meta.toolUseID !== callID) return null;
+        if (meta.toolUseID !== null) {
+          this.badMeta.delete(agentID);
+          this.owners.set(agentID, meta.toolUseID);
+        }
+        if (meta.finished) {
+          this.finished.add(agentID);
+          return kept?.step ?? null;
+        }
       }
       const path = `${folder}/agent-${agentID}.jsonl`;
       const size = await reader.size(path);

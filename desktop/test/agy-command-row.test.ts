@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { agyViewStillOpenText, readAgyView } from "../src/shared/agy-input";
 import { commandAnswerCall, showsUnavailableCommands, type CommandRow } from "../src/renderer/chat/command-rows";
-import { commandRowLabel, ToolRow } from "../src/renderer/chat/ToolRows";
+import { CommandOutput, commandRowLabel, ToolRow } from "../src/renderer/chat/ToolRows";
 
 const rightRow = (left: string, right: string, width: number): string =>
   left + " ".repeat(Math.max(2, width - left.length - Array.from(right).length)) + right;
@@ -39,13 +39,14 @@ const view119 = [
 ].join("\n");
 
 describe("Antigravity CLI command answer rendering via Claude Code's ToolRow", () => {
-  it("renders a 119-column view answer titled with the command, fixed width, folded at 8 rows with Show all", () => {
+  it("renders a 119-column view answer collapsed by default and opens to fixed-width output folded at 8 rows with Show all", () => {
     const parsed = readAgyView(view119)!;
     const row: CommandRow = { id: "cmd-1", text: "/context", state: "sent", at: 1_000, answer: { kind: "view", text: parsed.text, stillOpen: false } };
     const call = commandAnswerCall(row)!;
-    const html = renderToStaticMarkup(createElement(ToolRow, { call }));
-    expect(html).toContain(`<span class="v">${commandRowLabel}</span><span class="tg2">/context</span>`);
-    expect(html).toContain('aria-expanded="true"');
+    const rowHtml = renderToStaticMarkup(createElement(ToolRow, { call }));
+    expect(rowHtml).toContain(`<span class="v">${commandRowLabel}</span><span class="tg2">/context</span>`);
+    expect(rowHtml).toContain('aria-expanded="false"');
+    const html = renderToStaticMarkup(createElement(CommandOutput, { call, text: parsed.text, chat: "" }));
     expect(html).toContain('class="tblock cmd-out"');
     expect(html).toContain('class="cmd-out-t folded" style="max-height:8lh"');
     expect(html).toContain(">Show all</button>");
@@ -53,7 +54,7 @@ describe("Antigravity CLI command answer rendering via Claude Code's ToolRow", (
     expect(inner.split("\n")).toHaveLength(view119Body.length);
   });
 
-  it("renders an inline model-set answer without folding when under 8 rows", () => {
+  it("renders an inline model-set answer collapsed by default and without folding when expanded under 8 rows", () => {
     const row: CommandRow = {
       id: "cmd-2",
       text: "/model gemini-4-hydrogen-medium",
@@ -62,8 +63,10 @@ describe("Antigravity CLI command answer rendering via Claude Code's ToolRow", (
       answer: { kind: "inline", text: "Model set to Gemini 4 Hydrogen (Medium)" },
     };
     const call = commandAnswerCall(row)!;
-    const html = renderToStaticMarkup(createElement(ToolRow, { call }));
-    expect(html).toContain(`<span class="v">${commandRowLabel}</span><span class="tg2">/model gemini-4-hydrogen-medium</span>`);
+    const rowHtml = renderToStaticMarkup(createElement(ToolRow, { call }));
+    expect(rowHtml).toContain(`<span class="v">${commandRowLabel}</span><span class="tg2">/model gemini-4-hydrogen-medium</span>`);
+    expect(rowHtml).toContain('aria-expanded="false"');
+    const html = renderToStaticMarkup(createElement(CommandOutput, { call, text: "Model set to Gemini 4 Hydrogen (Medium)", chat: "" }));
     expect(html).toContain("Model set to Gemini 4 Hydrogen (Medium)");
     expect(html).not.toContain("Show all");
   });

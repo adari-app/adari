@@ -422,7 +422,8 @@ describe("the pane's width, tied to the read", () => {
     show(herdr, "w1:p1", longWord(140));
     const asked = request("1");
     expect((await service.answer(asked)).type).toBe("sent");
-    expect(herdr.sent("pane.layout").length).toBeGreaterThanOrEqual(4);
+    // 1 pane.layout after pane.read matched on poll + 2 pane.layout around the answer's read.
+    expect(herdr.sent("pane.layout").length).toBeGreaterThanOrEqual(3);
   });
 
   it("no layout call for a pane whose reader takes no width", async () => {

@@ -201,16 +201,19 @@ function drawnRows(canvas: FakeCanvas, upTo = canvas.glyphs.length): string[] {
 
 let frames: ((time: number) => void)[] = [];
 let opened: string[] = [];
+/** The machine each open went with (undefined: none). */
+let openedWith: unknown[] = [];
 
 /** One animation frame: the render loop draws what changed. */
 function frame(): void {
   for (const run of frames.splice(0)) run(0);
 }
 
-function fakePort() {
+function fakePort(hostId?: string) {
   const subscribers = new Set<(bytes: Uint8Array) => void>();
   return {
     port: {
+      ...(hostId === undefined ? {} : { hostId }),
       subscribe(onData: (bytes: Uint8Array) => void) {
         subscribers.add(onData);
         return () => subscribers.delete(onData);
@@ -236,8 +239,8 @@ interface Pane {
 }
 
 /** A pane's TerminalView up on its port, the way the app mounts one. */
-async function pane(): Promise<Pane> {
-  const { port, send } = fakePort();
+async function pane(hostId?: string): Promise<Pane> {
+  const { port, send } = fakePort(hostId);
   const frameElement = new FakeElement();
   const hostElement = new FakeElement();
   const before = made.length;
@@ -274,13 +277,20 @@ beforeEach(() => {
   made.length = 0;
   frames = [];
   opened = [];
+  openedWith = [];
   vi.stubGlobal("document", new FakeDocument());
   vi.stubGlobal("window", {
     devicePixelRatio: 1,
     setTimeout,
     clearTimeout,
     getComputedStyle: () => ({ getPropertyValue: () => "0" }),
-    herdrDesktop: { copyText() {}, openLink: (url: string) => opened.push(url) },
+    herdrDesktop: {
+      copyText: vi.fn(),
+      openLink: (url: string, context?: unknown) => {
+        opened.push(url);
+        openedWith.push(context);
+      },
+    },
   });
   // ghostty-web's own loader resolves its embedded data: URL against self.location (a browser global).
   vi.stubGlobal("self", { location: new URL("app://app/") });
@@ -441,5 +451,35 @@ describe("a new terminal starts blank after another one closed", () => {
     // The bound: nothing keeps a closed terminal's instance, so at most one is still uncollected.
     const alive = closed.filter((ref) => ref.deref() !== undefined).length;
     expect(alive).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("a terminal's links carry the pane's machine", () => {
+  it("a URL opens with the machine, and ghostty-web's OSC 8 provider is replaced by one that opens the same way", async () => {
+    const { OSC8LinkProvider } = await import("ghostty-web");
+    const p = await pane("mini");
+    p.send("http://localhost:3000/a");
+    frame();
+    const detector = (p.terminal as unknown as {
+      linkDetector: { providers: unknown[]; getLinkAt(x: number, y: number): Promise<{ text: string; activate(event: unknown): void } | undefined> };
+    }).linkDetector;
+    const url = await detector.getLinkAt(2, 0);
+    expect(url?.text).toBe("http://localhost:3000/a");
+    url!.activate({ metaKey: true, ctrlKey: false });
+    expect(opened).toEqual(["http://localhost:3000/a"]);
+    expect(openedWith).toEqual([{ hostId: "mini", source: "terminal" }]);
+    // File locations copy locally. Only the URL should go to the machine-aware opener.
+    p.send("\r\nsrc/main/ipc.ts:42:3");
+    frame();
+    const file = await detector.getLinkAt(2, 1);
+    expect(file?.text).toBe("src/main/ipc.ts:42:3");
+    file!.activate({ metaKey: true, ctrlKey: false });
+    expect(window.herdrDesktop.copyText).toHaveBeenCalledWith(file!.text);
+    expect(opened).toEqual(["http://localhost:3000/a"]);
+    // ghostty-web 0.4.0's engine does not give an OSC 8 link's address yet (getHyperlinkUri is null), so its links
+    // are tested on the wrapper itself (test/port-forward.test.ts).
+    expect(detector.providers).toHaveLength(3);
+    expect(detector.providers.some((provider) => provider instanceof OSC8LinkProvider)).toBe(false);
+    close(p);
   });
 });

@@ -50,6 +50,8 @@ export class RemoteSocketFailedError extends TransportError {
   constructor(
     readonly path: string,
     readonly detail: string,
+    /** True only when the remote confirmed the socket is absent (sentinel or relay socket_missing). */
+    readonly socketMissing: boolean = false,
   ) {
     super(`couldn't reach the official Herdr socket at ~/${path}: ${detail}`);
     this.name = "RemoteSocketFailedError";

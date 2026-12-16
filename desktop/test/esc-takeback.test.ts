@@ -92,7 +92,7 @@ describe("takeBackQueued", () => {
     claude.state.queued.push("from the terminal");
     const result = await takeBackQueued(siteOf(claude), forTexts(claude, ["abc"]));
     // Claude Code's record shows the pull held Terminal's line too: nothing cleared.
-    expect(result).toEqual({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true });
+    expect(result).toEqual({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true, pulledTexts: ["abc"] });
     expect(claude.keysSent()).toEqual(["Up"]);
     expect(claude.state.input).toBe("abc\nfrom the terminal");
   });
@@ -158,7 +158,7 @@ describe("takeBackQueued", () => {
   it("two queued but the pull is not exactly the user's texts: nothing more is pressed and the note says why", async () => {
     const claude = new FakeClaudeQueue({ queued: ["one", "someone else's"] });
     const result = await takeBackQueued(siteOf(claude), forTexts(claude, ["one", "two"]));
-    expect(result).toEqual({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true });
+    expect(result).toEqual({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true, pulledTexts: ["one"] });
     expect(claude.keysSent()).toEqual(["Up"]);
   });
 
@@ -181,7 +181,7 @@ describe("takeBackQueued", () => {
     claude.beforeKey = (keys) => {
       if (keys[0] === "Up") holds = false;
     };
-    expect(await takeBackQueued(site, forTexts(claude, ["abc"]))).toEqual({ type: "left", note: takeBackTexts.changed, pressed: true });
+    expect(await takeBackQueued(site, forTexts(claude, ["abc"]))).toEqual({ type: "left", note: takeBackTexts.changed, pressed: true, pulledTexts: ["abc"] });
     expect(claude.keysSent()).toEqual(["Up"]);
   });
 

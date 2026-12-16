@@ -55,7 +55,7 @@
 //   answered): a `/model` the user types in its terminal starts no turn, so neither
 //   the live reads nor a turn's end would read the model line it leaves.
 
-import { ChatLiveReader, PaneReadGate } from "../../shared/chat/live-reader";
+import { adaptiveLiveReadIntervalMs, ChatLiveReader, PaneReadGate } from "../../shared/chat/live-reader";
 import { ChatLiveScreen, type ChatLiveBlock } from "../../shared/chat/live-screen";
 import type { ChatLiveEvent, CursorFooterEvent, PaneModeEvent } from "../../shared/ipc-contract";
 import { cursorModelLineOf, parseCursorFooter, readGrokScreen, screenMode } from "../../shared/agent-settings";
@@ -80,8 +80,8 @@ export interface LiveHosts {
   run?(hostId: string, paneId: string): { connection: number; arrival: number } | null;
 }
 
-/** The agents whose screens read (Claude Code's, Codex's and Cursor's layouts, ChatLiveScreen). */
-export const liveKinds: ReadonlySet<string> = new Set(["claude", "codex", "cursor"]);
+/** The agents whose screens read (Claude Code's, Codex's, Cursor's and Antigravity CLI's layouts, ChatLiveScreen). */
+export const liveKinds: ReadonlySet<string> = new Set(["claude", "codex", "cursor", "agy"]);
 
 /** The pane's key in the read gate: the same as the needs-you card's watch key. */
 export const paneReadKey = (hostId: string, paneId: string): string => `${hostId}\u0000${paneId}`;
@@ -419,7 +419,10 @@ export class LiveReads {
   private start(key: string, chat: ShownChat, wanted: string): void {
     const { hostId, paneId } = chat;
     let follow: LiveFollow | null = null;
-    const reader = new ChatLiveReader((_pane, block) => this.delivered(key, follow, block), { intervalMs: this.intervalMs, gate: this.gate });
+    const reader = new ChatLiveReader((_pane, block) => this.delivered(key, follow, block), {
+      intervalMs: () => adaptiveLiveReadIntervalMs(this.hosts.backend(hostId)?.observedRttMs?.() ?? null, this.intervalMs),
+      gate: this.gate,
+    });
     follow = { chat, hostId, paneId, key: wanted, reader };
     this.follows.set(key, follow);
     const calls = (): ReturnType<NonNullable<HerdrHostBackend["promptIO"]>> | null => this.hosts.backend(hostId)?.promptIO?.() ?? null;
@@ -433,8 +436,8 @@ export class LiveReads {
         const io = calls();
         if (io === null) return Promise.reject(new Error("the machine cannot be read"));
         const read = io.paneRead(paneId, ChatLiveScreen.readLines);
-        // While Cursor works, its footer comes from these reads (and Claude's mode).
-        const noted = kind === "cursor" || (kind === "claude" && this.modeSink !== null);
+        // While Cursor works, its footer comes from these reads (and Claude's / Antigravity's mode).
+        const noted = kind === "cursor" || ((kind === "claude" || kind === "agy") && this.modeSink !== null);
         return noted ? read.then((screen) => (this.noteScreen(hostId, paneId, screen), screen)) : read;
       },
       kind,

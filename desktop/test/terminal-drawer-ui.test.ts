@@ -18,6 +18,7 @@ import type { PaneLayout } from "../src/shared/pane-layout";
 import { terminalDrawersKey } from "../src/shared/terminal-drawer";
 import type { ViewCommand } from "../src/shared/view-commands";
 import { HookHost, elements } from "./support/fake-hooks";
+import { areaTree, shownPane } from "./support/pane-area";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -164,7 +165,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function window_(options: { storage?: MemoryStorage; panes?: readonly FixturePane[]; answer?: Promise<void> } = {}) {
+async function window_(options: { storage?: MemoryStorage; panes?: readonly FixturePane[]; answer?: Promise<void> | (() => Promise<void> | undefined) } = {}) {
   const storage = options.storage ?? new MemoryStorage();
   // Every row of w1 drawn (more than five: past "Show N more"), so the sidebar's rows can be read whole.
   if (storage.getItem("adari.sidebar.fold") === null) storage.setItem("adari.sidebar.fold", JSON.stringify({ expandedWorkspaces: { host: ["w1"] } }));
@@ -214,7 +215,7 @@ async function window_(options: { storage?: MemoryStorage; panes?: readonly Fixt
       panes = [...panes, { id: paneId, tab: tabId }];
       push();
       // As main does: the machine's snapshot listing the new pane is sent before the answer naming it (`answer` holds it).
-      await options.answer;
+      await (typeof options.answer === "function" ? options.answer() : options.answer);
       return { paneId, tabId, folder: request.folder, place: "folder" as const };
     },
     drawerShellBusy: async (_hostId: string, paneId: string) => {
@@ -256,11 +257,12 @@ async function window_(options: { storage?: MemoryStorage; panes?: readonly Fixt
   app.render();
   await settle();
   cleanup = () => app.unmount();
-  const main = () => one(app.tree, "MainPane")?.props as Record<string, unknown> | undefined;
+  const main = () => shownPane(app.tree)?.props as Record<string, unknown> | undefined;
   const drawer = () => (main()?.["drawer"] ?? one(app.tree, "SplitView")?.props["drawer"] ?? null) as {
     state: { open: boolean; shells: { paneId: string }[]; active: string | null; height: number | null };
     shells: { paneId: string; label: string; row: unknown; needsYou?: boolean }[];
     needsYou?: boolean;
+    review?: { text: string; shellId: string; dismiss(): void };
     wantsKeys: boolean;
     focusSignal: number;
     onToggle(): void;
@@ -291,6 +293,8 @@ async function window_(options: { storage?: MemoryStorage; panes?: readonly Fixt
     main,
     drawer,
     split: () => one(app.tree, "SplitView")?.props as Record<string, unknown> | undefined,
+    /** The pane area as SplitView draws it (the drawer sits under its tiles). */
+    area: () => areaTree(app.tree),
     layout: async (layout: PaneLayout, paneId: string) => {
       layoutListener!({ hostId: "host", paneId, tabId: layout.tabId, layout, error: null });
       await settle();
@@ -384,6 +388,93 @@ describe("the pane switch", () => {
 });
 
 describe("the drawer", () => {
+  it("reviews shell code in a new tab, never the current terminal, and clears it on hide", async () => {
+    const w = await window_();
+    await w.select("w1:p1");
+    await w.key("j", { metaKey: true });
+    const review = w.split()!["onReviewCommand"] as (host: string, pane: string, text: string) => void;
+    review("host", "w1:p1", "echo first\\necho second");
+    await settle();
+    expect(w.opened).toHaveLength(2);
+    expect(w.drawer()!.review).toMatchObject({ text: "echo first\\necho second", shellId: "w1:s2" });
+    expect(w.actions).toEqual([]);
+    w.drawer()!.onToggle();
+    await settle();
+    expect(w.drawer()!.review).toBeUndefined();
+  });
+
+  it("drops a delayed Run review and focus steal when the drawer is hidden and reopened before shell creation resolves", async () => {
+    let releaseRun!: () => void;
+    let calls = 0;
+    const w = await window_({
+      answer: () => {
+        calls += 1;
+        return calls === 2 ? new Promise<void>((done) => (releaseRun = done)) : undefined;
+      },
+    });
+    await w.select("w1:p1");
+    await w.key("j", { metaKey: true });
+    expect(w.drawer()!.state.active).toBe("w1:s1");
+
+    const review = w.split()!["onReviewCommand"] as (host: string, pane: string, text: string) => void;
+    review("host", "w1:p1", "echo delayed-hide");
+    await settle();
+
+    // Hide and reopen the drawer, then move focus out before the slow shell answer arrives.
+    w.drawer()!.onToggle();
+    await settle();
+    w.drawer()!.onToggle();
+    await settle();
+    w.drawer()!.onEscape();
+    await settle();
+    const signalBefore = w.drawer()!.focusSignal;
+    expect(w.drawer()!.wantsKeys).toBe(false);
+
+    releaseRun();
+    await settle();
+
+    expect(w.drawer()!.state.shells.map((s) => s.paneId)).toEqual(["w1:s1", "w1:s2"]);
+    expect(rowsOf(w.sidebar())).not.toContain("w1:s2");
+    expect(w.drawer()!.state.active).toBe("w1:s1");
+    expect(w.drawer()!.review).toBeUndefined();
+    expect(w.drawer()!.wantsKeys).toBe(false);
+    expect(w.drawer()!.focusSignal).toBe(signalBefore);
+  });
+
+  it("drops a delayed Run review and focus steal when switching pane A -> B -> A before shell creation resolves", async () => {
+    let releaseRun!: () => void;
+    let calls = 0;
+    const w = await window_({
+      answer: () => {
+        calls += 1;
+        return calls === 2 ? new Promise<void>((done) => (releaseRun = done)) : undefined;
+      },
+    });
+    await w.select("w1:p1");
+    await w.key("j", { metaKey: true });
+    expect(w.drawer()!.state.active).toBe("w1:s1");
+
+    const review = w.split()!["onReviewCommand"] as (host: string, pane: string, text: string) => void;
+    review("host", "w1:p1", "echo delayed-switch");
+    await settle();
+
+    // Switch pane A -> B -> A before the slow openDrawerShell resolves.
+    await w.select("w1:p2");
+    await w.select("w1:p1");
+    const signalBefore = w.drawer()!.focusSignal;
+    expect(w.drawer()!.wantsKeys).toBe(false);
+
+    releaseRun();
+    await settle();
+
+    expect(w.drawer()!.state.shells.map((s) => s.paneId)).toEqual(["w1:s1", "w1:s2"]);
+    expect(rowsOf(w.sidebar())).not.toContain("w1:s2");
+    expect(w.drawer()!.state.active).toBe("w1:s1");
+    expect(w.drawer()!.review).toBeUndefined();
+    expect(w.drawer()!.wantsKeys).toBe(false);
+    expect(w.drawer()!.focusSignal).toBe(signalBefore);
+  });
+
   it("⌘J opens it under the pane's view and makes one shell with tab.create's path in the workspace folder; ⌘J again closes it", async () => {
     const w = await window_();
     await w.select("w1:p1");
@@ -398,7 +489,7 @@ describe("the drawer", () => {
     expect(w.main()!["tab"]).toBe("chat");
     expect(w.panes().find((pane) => pane.id === "w1:p1")).toEqual({ id: "w1:p1", tab: "w1:t1", agent: "claude" });
     const pane = render({ type: MainPane, props: w.main()! });
-    expect(one(pane.tree, "TerminalDrawer")?.props["drawer"]).toBeDefined();
+    expect(one(w.area(), "TerminalDrawer")?.props["drawer"]).toBeDefined();
     expect(one(pane.tree, "ChatView")).toBeDefined();
     expect(headerButton(pane)?.props["aria-pressed"]).toBe(true);
     pane.unmount();
@@ -521,11 +612,9 @@ describe("the drawer", () => {
     w.doc.activeElement = box;
     await w.key("j", { metaKey: true });
     expect(w.drawer()!.wantsKeys).toBe(true);
-    const pane = render({ type: MainPane, props: w.main()! });
-    const drawerUi = render(one(pane.tree, "TerminalDrawer")! as never);
+    const drawerUi = render(one(w.area(), "TerminalDrawer")! as never);
     expect(one(drawerUi.tree, "TerminalTab")?.props).toMatchObject({ autoFocus: true });
     drawerUi.unmount();
-    pane.unmount();
     // The shell has the keyboard; ⌘J closes the drawer and the box has it again.
     w.doc.activeElement = focusable("drawer");
     await new Promise((resolve) => setTimeout(resolve, 450));
@@ -627,9 +716,10 @@ describe("the drawer", () => {
     await w.select("w1:pA");
     await w.layout(splitLayout, "w1:pA");
     expect(w.split()).toBeDefined();
-    expect(w.main()).toBeUndefined();
+    // Two tiles: the focused one's slim header, not the lone pane's.
+    expect(w.main()?.["tile"]).toMatchObject({ lone: false, focused: true });
     const view = render({ type: SplitView, props: w.split()! });
-    const tile = named(view.tree, "Tile").find((candidate) => (candidate.props["entry"] as { paneId: string }).paneId === "w1:pB")!;
+    const tile = named(view.tree, "MainPane").find((candidate) => (candidate.props["row"] as { paneID: string }).paneID === "w1:pB")!;
     const tileUi = render(tile as never);
     const toggle = elements(tileUi.tree).find((element) => element.type === "button" && element.props["data-drawer-toggle"] !== undefined)!;
     expect(toggle.props["aria-label"]).toMatch(/^Terminal drawer for /u);
@@ -685,7 +775,7 @@ describe("the drawer's shells and the sidebar", () => {
     expect(w.drawer()!.shells.map((shell) => shell.needsYou === true)).toEqual([false, true]);
     const pane = render({ type: MainPane, props: w.main()! });
     expect(hasDot(headerButton(pane))).toBe(true);
-    const drawerUi = render(one(pane.tree, "TerminalDrawer")! as never);
+    const drawerUi = render(one(w.area(), "TerminalDrawer")! as never);
     expect(elements(drawerUi.tree).filter((element) => element.props["role"] === "tab").map((tab) => hasDot(tab))).toEqual([false, true]);
     drawerUi.unmount();
     pane.unmount();

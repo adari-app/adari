@@ -215,7 +215,7 @@ export interface PromptMatch {
   readonly fingerprint: PromptFingerprint;
   /** Claude Code's Bash command as its frame draws it, and its description; absent elsewhere. */
   readonly run?: ClaudeRun;
-  /** The header chip's text over Claude Code's question dialog ("Q95"); absent elsewhere. */
+  /** The header chip's text over Claude Code's question dialog ("Q01"); absent elsewhere. */
   readonly askHeader?: string;
   /** Codex's own question's header row ("Question 1/2 (2 unanswered)"), as numbers; absent elsewhere. */
   readonly codexProgress?: CodexQuestionProgress;
@@ -2486,14 +2486,14 @@ function askUnmarked(row: string): string {
  * question, one choice) at the screen's end, read whole, as recorded:
  *
  *     ──────────────────────────────── (the whole width)
- *      ☐ Q95
+ *      ☐ Q01
  *
- *     Q95: what should Z research next for the earning talk?
+ *     Q01: which check should we run before cutting the tag?
  *
- *     ❯ 1. Teams and T3 gaps (Recommended)
- *          What teams pay for in this category and where T3 Code falls short.
- *       2. Phone pricing only
- *          Moshi and the SSH apps in detail.
+ *     ❯ 1. CLI and API tests (Recommended)
+ *          Run the full CLI suite and snapshot checks in headless mode right now.
+ *       2. Lint and type only
+ *          Check types and lint rules today.
  *       3. Type something.
  *     ────────────────────────────────
  *       4. Chat about this
@@ -3210,20 +3210,58 @@ export const agyCommandFooter = "↑/↓ navigate · tab amend · ctrl+g edit/ex
 export const agyFileFooter = "↑/↓ navigate · f full diff";
 /** Its last row under a permission question: "esc to cancel", then maybe the model line at the right edge. */
 const agyCancelRow = /^esc to cancel(?: {2,}(\S.*))?$/u;
-/** The mode line's words ("auto · Gemini 4 Hydrogen · low"): one to four parts joined by " · ", plain words only. */
-const agyModeWords = /^[\w.()/+-]+(?: [\w.()/+-]+)*(?: · [\w.()/+-]+(?: [\w.()/+-]+)*){0,3}$/u;
+/** One plain-word segment of Antigravity CLI's mode line (allows `%` for context indicators like `42%`). */
+const agyModeSegment = /^[\w.%()/+-]+(?: [\w.%()/+-]+)*$/u;
+/** Antigravity CLI's background-task count segment ("1 task", "2 tasks", "2 task(s)", "1 background task", "2 running"). */
+const agyModeTaskCount = /^[0-9]+ (?:(?:background )?task(?:\(s\)|s)?|running)$/u;
+/** Antigravity CLI's `/tasks` footer segment, including narrow-pane ellipsis truncation like `/tas…`. */
+function isAgyTasksHint(part: string): boolean {
+  if (part === "/tasks") return true;
+  if (part.startsWith("/") && part.endsWith("…")) {
+    const prefix = part.slice(0, -1);
+    return prefix.length >= 2 && "/tasks".startsWith(prefix);
+  }
+  return false;
+}
+/**
+ * Validates Antigravity CLI's mode line (`auto · Gemini 4 Neon · high`, plus optional `1.5.25+` trailing
+ * background-task footer `· N task(s)` / `· /tasks`) without loosening into arbitrary prose.
+ */
+function isAgyModeWords(text: string): boolean {
+  const parts = text.split(" · ");
+  let core = parts;
+  if (parts.length >= 2 && isAgyTasksHint(parts[parts.length - 1]!) && agyModeTaskCount.test(parts[parts.length - 2]!)) {
+    core = parts.slice(0, -2);
+  } else if (parts.length >= 1 && agyModeTaskCount.test(parts[parts.length - 1]!)) {
+    core = parts.slice(0, -1);
+  }
+  if (core.length < 1 || core.length > 4) return false;
+  if (core.length < parts.length) {
+    const tail = core[core.length - 1]!;
+    if (isAgyTasksHint(tail) || agyModeTaskCount.test(tail)) return false;
+  }
+  return core.every((part) => agyModeSegment.test(part));
+}
 /** A choice row of the trust question: the marker's cell (`>` or blank), a space, the words. */
 const agyTrustChoice = /^([> ]) (\S.*)$/u;
 /** A numbered choice row of a permission question: the marker's cell, a space, the digit, `. `, the words. */
 const agyAskChoice = /^([> ]) ([1-9])\. (\S.*)$/u;
+/** An explicitly bulleted / radio choice row of an interactive agy question (e.g. `> ○ Option A`, `  ● Option B`). */
+const agyMarkedBulletChoice = /^([> ]) [○●•▪-]\s+(\S.*)$/u;
+/** A plain cursor-selected choice row without bullet glyphs (e.g. `> Option A`, `  Option B`). */
+const agyPlainCursorChoice = /^([> ]) (\S.*)$/u;
 /** Any numbered choice-like row (including 0, 01, or 10+), so a choice outside 1..9 is never read as a wrapped row. */
 const agyAskNumberedRow = /^[> ] ?\d+\. \S/u;
-/** A wrapped choice's next row: indented two to five cells, then words (assumed from Ink's wrapping; not seen live). */
-const agyAskWrapped = /^ {2,5}(\S.*)$/u;
+/** A wrapped choice's next row: indented two to eight cells, then words (never a rule). */
+const agyAskWrapped = /^ {2,8}(\S.*)$/u;
+/** Maximum wrapped continuation rows under a single numbered Antigravity CLI choice (bounded within the 200-row read). */
+const agyAskMaxWrapped = 160;
 /** The hint prefix shared by Antigravity CLI's question footers, lowercased. */
 const agyNavigatePrefix = "↑/↓ navigate";
 /** Hint words that belong to open views and selection lists rather than answerable questions. */
 const agyNonQuestionHint = /\b(?:esc close|enter select)\b/u;
+/** Hint words that indicate Enter confirms the currently highlighted interactive choice. */
+const agyConfirmHint = /\benter (?:confirm|submit)\b/u;
 /** The rule under a permission question's title. */
 const agyRule = /^─{4,}$/u;
 /** The subject of a file question: the path, two spaces, "+N" and maybe " -N". */
@@ -3391,7 +3429,7 @@ export function agyTrust(text: string, paneID: string): PromptMatch | null {
   const rows = drawnRows(text);
   const raw = rawRows(text);
   const mode = lastWords(rows, rows.length - 1);
-  if (mode < 0 || !agyModeWords.test(trimWhitespace(rows[mode]!))) return null;
+  if (mode < 0 || !isAgyModeWords(trimWhitespace(rows[mode]!))) return null;
   const footer = lastWords(rows, mode - 1);
   if (footer < 0 || normalisedLower(collapse(trimWhitespace(rows[footer]!))) !== agyTrustFooter) return null;
   const second = lastWords(rows, footer - 1);
@@ -3465,11 +3503,15 @@ interface AgyAskBottom {
   readonly ask: AgyAskWords | null;
   readonly form: readonly AgyAskChoiceWords[] | null;
   readonly choices: readonly AgyChoice[];
+  /** True when choices are numbered (`1. `, `2. `, ...) and accept digit keys; false for cursor-selected bulleted choices. */
+  readonly numbered: boolean;
   readonly questionRow: number;
   readonly question: string;
   readonly footerRow: number;
   readonly cancelRow: number;
   readonly cancelTail: string | null;
+  /** True when `cancelRow` starts with `esc to cancel`; false when it is a standalone mode row. */
+  readonly hasCancelPrefix: boolean;
 }
 
 /** Whether a normalized, lowercased hint row is valid for a generic Antigravity CLI question. */
@@ -3489,6 +3531,7 @@ const agyWidePhrases = [
   "do not ask again",
   "remember",
   "persist",
+  "settings.json",
 ] as const;
 
 /** Whether a choice's words describe a grant wider than this one question. */
@@ -3549,10 +3592,10 @@ function agyFrameRule(rows: readonly string[], bottom: AgyAskBottom): AgyFrameRu
   const ruleWidth = (i: number): number => cells(trimWhitespace(rows[i]!));
   let qualifying: number[];
   if (bottom.cancelTail !== null) {
-    const cancelText = trimWhitespace(rows[bottom.cancelRow]!);
+    const cancelText = bottom.hasCancelPrefix ? trimWhitespace(rows[bottom.cancelRow]!) : rows[bottom.cancelRow]!;
     const cancelWidth = cells(cancelText);
-    const afterHead = cancelText.slice("esc to cancel".length);
-    const gap = afterHead.length - afterHead.replace(/^ +/u, "").length;
+    const afterHead = bottom.hasCancelPrefix ? cancelText.slice("esc to cancel".length) : "";
+    const gap = bottom.hasCancelPrefix ? afterHead.length - afterHead.replace(/^ +/u, "").length : 3;
     if (gap >= 3 || allRules.some((i) => ruleWidth(i) >= cancelWidth)) {
       qualifying = allRules.filter((i) => ruleWidth(i) >= cancelWidth);
     } else {
@@ -3575,25 +3618,74 @@ function agyFrameRule(rows: readonly string[], bottom: AgyAskBottom): AgyFrameRu
   return fullRules.every((r) => r === 0) ? { kind: "cut" } : { kind: "invalid" };
 }
 
+/** The cancel and footer anchor rows at the bottom of an Antigravity CLI question. */
+interface AgyAskFooterAnchor {
+  readonly cancelRow: number;
+  readonly cancelTail: string | null;
+  readonly hasCancelPrefix: boolean;
+  readonly footerRow: number;
+  readonly footer: string;
+}
+
+/** Validates the cancel/mode row and hint row at the bottom of `rows`, shared by `agyAskBottom` and `agyAskClippedBottom`. */
+function agyAskFooterAnchor(rows: readonly string[]): AgyAskFooterAnchor | null {
+  const cancel = lastWords(rows, rows.length - 1);
+  if (cancel < 0) return null;
+  const cancelTrim = trimWhitespace(rows[cancel]!);
+  const cancelMatch = agyCancelRow.exec(cancelTrim);
+  let hasCancelPrefix = false;
+  let cancelTail: string | null = null;
+  let footerRow = -1;
+  if (cancelMatch !== null) {
+    const tail = cancelMatch[1];
+    if (tail !== undefined && !isAgyModeWords(tail)) return null;
+    hasCancelPrefix = true;
+    cancelTail = tail ?? null;
+    footerRow = cancel - 1;
+  } else if (isAgyModeWords(cancelTrim)) {
+    cancelTail = cancelTrim;
+    footerRow = lastWords(rows, cancel - 1);
+  } else {
+    return null;
+  }
+  if (footerRow < 0) return null;
+  const footer = normalisedLower(collapse(trimWhitespace(rows[footerRow]!)));
+  if (!hasCancelPrefix && !(isAgyAskFooter(footer) && agyConfirmHint.test(footer))) return null;
+  return { cancelRow: cancel, cancelTail, hasCancelPrefix, footerRow, footer };
+}
+
+/**
+ * A wrapped continuation row of a numbered Antigravity CLI choice (such as `(Persist to settings.json)` or a long
+ * wrapped command prefix). Accepts 1..8 leading spaces anywhere under a choice, or 0..8 leading spaces strictly
+ * between numbered choices (or above a clipped choice), while rejecting blank rows, rules, cursor lines, numbered
+ * choice-like rows, and prompt footers.
+ */
+function isAgyNumberedWrapped(row: string, betweenChoices: boolean): boolean {
+  const trimmed = trimWhitespace(row);
+  if (trimmed === "" || agyRule.test(trimmed) || trimmed.startsWith(">")) return false;
+  if (agyAskNumberedRow.test(row)) return false;
+  const footer = normalisedLower(collapse(trimmed));
+  if (isAgyAskFooter(footer) || agyCancelRow.test(trimmed)) return false;
+  const indent = leadingSpaces(row);
+  return betweenChoices ? indent <= 8 : indent >= 1 && indent <= 8;
+}
+
 /**
  * The bottom of an Antigravity CLI question at the screen's end, read whole: "esc to cancel" the last row with
  * words (the model line at its right maybe), a hint row right above it starting with "↑/↓ Navigate" (not an open
  * view's "esc Close" or a list's "enter Select"), then (blank rows allowed) two to nine numbered choices counted
- * from 1 with exactly one marked `>`, at most three wrapped rows under a choice, and a non-blank question row right
- * above choice 1. Known permission questions also record their table entry and form; anything else is null.
+ * from 1 with exactly one marked `>`, wrapped continuation rows under a choice (including `(Persist to settings.json)`
+ * indented 2..8 spaces or narrower), and a non-blank question row right above choice 1. Known permission questions
+ * also record their table entry and form; anything else is null.
  */
 function agyAskBottom(rows: readonly string[], raw: readonly string[]): AgyAskBottom | null {
-  const cancel = lastWords(rows, rows.length - 1);
-  if (cancel < 0 || !agyCancelRow.test(trimWhitespace(rows[cancel]!))) return null;
-  const tail = agyCancelRow.exec(trimWhitespace(rows[cancel]!))![1];
-  if (tail !== undefined && !agyModeWords.test(tail)) return null;
-  const cancelTail = tail ?? null;
-  const footerRow = cancel - 1;
-  if (footerRow < 0) return null;
-  const footer = normalisedLower(collapse(trimWhitespace(rows[footerRow]!)));
+  const anchor = agyAskFooterAnchor(rows);
+  if (anchor === null) return null;
+  const { cancelRow: cancel, cancelTail, hasCancelPrefix, footerRow, footer } = anchor;
   const end = lastWords(rows, footerRow - 1);
   if (end < 0) return null;
-  // The choices, bottom up: a choice row, or a wrapped row joined to the choice above it.
+
+  // Try numbered choices first (`> 1. ...`, `  2. ...`).
   const choices: AgyChoice[] = [];
   let wrapped: string[] = [];
   let wrappedRaw: string[] = [];
@@ -3602,37 +3694,117 @@ function agyAskBottom(rows: readonly string[], raw: readonly string[]): AgyAskBo
     const row = rows[index]!;
     const choice = agyAskChoice.exec(row);
     if (choice !== null) {
+      const number = Number(choice[2]);
       const label = [choice[3]!, ...wrapped.map(trimWhitespace)].join(" ");
-      choices.unshift({ marked: choice[1] === ">", number: Number(choice[2]), label, drawn: [` ${raw[index]!.slice(1)}`, ...wrappedRaw] });
+      choices.unshift({ marked: choice[1] === ">", number, label, drawn: [` ${raw[index]!.slice(1)}`, ...wrappedRaw] });
       wrapped = [];
       wrappedRaw = [];
+      // Nothing above choice 1 can be a wrapped continuation of choice 1.
+      if (number === 1) {
+        index -= 1;
+        break;
+      }
       continue;
     }
     // A numbered row outside 1..9 (such as 0 or 10+) is never a wrapped continuation row.
     if (agyAskNumberedRow.test(row)) return null;
-    // At most three wrapped rows under a choice.
-    if (agyAskWrapped.test(row) && wrapped.length < 3) {
+    if (isAgyNumberedWrapped(row, choices.length > 0) && wrapped.length < agyAskMaxWrapped) {
       wrapped.unshift(row);
       wrappedRaw.unshift(raw[index]!);
       continue;
     }
     break;
   }
-  if (wrapped.length > 0 || choices.length < 2 || choices.length > 9) return null;
-  if (choices.some((choice, at) => choice.number !== at + 1)) return null;
-  if (choices.filter((choice) => choice.marked).length !== 1) return null;
-  const questionRow = index;
+  if (wrapped.length === 0 && choices.length >= 2 && choices.length <= 9 && !choices.some((choice, at) => choice.number !== at + 1) && choices.filter((choice) => choice.marked).length === 1) {
+    let questionRow = index;
+    if (!hasCancelPrefix && questionRow >= 0 && trimWhitespace(rows[questionRow]!) === "") {
+      questionRow = lastWords(rows, questionRow - 1);
+    }
+    if (questionRow < 0) return null;
+    // Reject contradictory overlapping redraws where another numbered or marked choice is connected above choice 1.
+    for (let probe = questionRow; probe >= 0; probe -= 1) {
+      const candidate = rows[probe]!;
+      const candidateTrim = trimWhitespace(candidate);
+      if (candidateTrim === "" || agyRule.test(candidateTrim)) break;
+      if (agyAskNumberedRow.test(candidate) || candidateTrim.startsWith(">")) return null;
+    }
+    const question = trimWhitespace(rows[questionRow]!);
+    if (question === "" || agyRule.test(question)) return null;
+    const ask = hasCancelPrefix ? (agyAsks.find((candidate) => candidate.question === question && candidate.footer === footer) ?? null) : null;
+    const form = ask?.forms.find((candidate) => candidate.length === choices.length && candidate.every((words, at) => words.words.test(choices[at]!.label))) ?? null;
+    if (ask === null || form === null) {
+      if (!isAgyAskFooter(footer)) return null;
+      return { ask: null, form: null, choices, numbered: true, questionRow, question, footerRow, cancelRow: cancel, cancelTail, hasCancelPrefix };
+    }
+    return { ask, form, choices, numbered: true, questionRow, question, footerRow, cancelRow: cancel, cancelTail, hasCancelPrefix };
+  }
+
+  // Interactive bulleted / cursor-selected choices (`> ○ Option A` / `  ○ Option B` with optional wrapped
+  // continuations, or plain `> Option A` / `  Option B`), allowed only when the footer explicitly names
+  // `↑/↓ navigate` + `enter confirm` / `enter submit`.
+  if (choices.length > 0 || !isAgyAskFooter(footer) || !agyConfirmHint.test(footer)) return null;
+  let blockStart = end;
+  let hasMarkedBullet = false;
+  while (blockStart >= 0) {
+    const row = rows[blockStart]!;
+    if (trimWhitespace(row) === "" || agyRule.test(trimWhitespace(row))) break;
+    if (agyAskNumberedRow.test(row)) return null;
+    if (agyMarkedBulletChoice.test(row)) {
+      hasMarkedBullet = true;
+      blockStart -= 1;
+      continue;
+    }
+    if (agyPlainCursorChoice.test(row) || (agyAskWrapped.test(row) && !agyRule.test(trimWhitespace(row)))) {
+      blockStart -= 1;
+      continue;
+    }
+    break;
+  }
+  const firstChoiceRow = blockStart + 1;
+  if (firstChoiceRow > end) return null;
+  const bulleted: AgyChoice[] = [];
+  if (hasMarkedBullet) {
+    let bWrapped: string[] = [];
+    let bWrappedRaw: string[] = [];
+    for (let i = end; i >= firstChoiceRow; i -= 1) {
+      const row = rows[i]!;
+      const match = agyMarkedBulletChoice.exec(row);
+      if (match !== null) {
+        const label = [trimWhitespace(match[2]!), ...bWrapped.map(trimWhitespace)].join(" ");
+        bulleted.unshift({ marked: match[1] === ">", number: 0, label, drawn: [` ${raw[i]!.slice(1)}`, ...bWrappedRaw] });
+        bWrapped = [];
+        bWrappedRaw = [];
+        continue;
+      }
+      // Unambiguous indented continuation line (2..8 spaces, not starting with `>` or a bullet marker or a rule).
+      if (agyAskWrapped.test(row) && !agyRule.test(trimWhitespace(row)) && bWrapped.length < 3) {
+        bWrapped.unshift(row);
+        bWrappedRaw.unshift(raw[i]!);
+        continue;
+      }
+      // Mixed unbulleted choice row (e.g. `> Plain`) or >3 wrapped rows is ambiguous -> unmatched.
+      return null;
+    }
+    if (bWrapped.length > 0) return null;
+  } else {
+    for (let i = end; i >= firstChoiceRow; i -= 1) {
+      const row = rows[i]!;
+      const match = agyPlainCursorChoice.exec(row);
+      if (match === null || row.startsWith("   ")) return null;
+      bulleted.unshift({ marked: match[1] === ">", number: 0, label: trimWhitespace(match[2]!), drawn: [` ${raw[i]!.slice(1)}`] });
+    }
+  }
+  if (bulleted.length < 2 || bulleted.length > 9) return null;
+  if (bulleted.filter((choice) => choice.marked).length !== 1) return null;
+  // Number the choices 1..N in order.
+  const numberedBulleted = bulleted.map((choice, at): AgyChoice => ({ ...choice, number: at + 1 }));
+  // Allow one optional blank row between the question row and the first choice.
+  let questionRow = blockStart;
+  if (questionRow >= 0 && trimWhitespace(rows[questionRow]!) === "") questionRow = lastWords(rows, questionRow - 1);
   if (questionRow < 0) return null;
   const question = trimWhitespace(rows[questionRow]!);
   if (question === "" || agyRule.test(question)) return null;
-  const ask = agyAsks.find((candidate) => candidate.question === question && candidate.footer === footer) ?? null;
-  // Exactly one of its forms, choice for choice: another set or order is not a known permission question.
-  const form = ask?.forms.find((candidate) => candidate.length === choices.length && candidate.every((words, at) => words.words.test(choices[at]!.label))) ?? null;
-  if (ask === null || form === null) {
-    if (!isAgyAskFooter(footer)) return null;
-    return { ask: null, form: null, choices, questionRow, question, footerRow, cancelRow: cancel, cancelTail };
-  }
-  return { ask, form, choices, questionRow, question, footerRow, cancelRow: cancel, cancelTail };
+  return { ask: null, form: null, choices: numberedBulleted, numbered: false, questionRow, question, footerRow, cancelRow: cancel, cancelTail, hasCancelPrefix };
 }
 
 /**
@@ -3716,15 +3888,28 @@ export function agyAsk(text: string, paneID: string): PromptMatch | null {
     }
   }
   // Any other question of this shape: its own title, body rows, question and choices.
+  const markedIndex = choices.findIndex((choice) => choice.marked);
   const options = choices.map(
-    (choice): PromptOption => ({
-      key: String(choice.number),
-      label: choice.label,
-      isReturnDefault: choice.marked,
-      isSessionWide: isAgyWideChoice(choice.label),
-      opensComposer: false,
-      keys: [String(choice.number)],
-    }),
+    (choice, index): PromptOption => {
+      let keys: readonly string[];
+      if (bottom.numbered) {
+        keys = [String(choice.number)];
+      } else if (choice.marked) {
+        keys = ["Enter"];
+      } else {
+        const delta = index - markedIndex;
+        const dir = delta > 0 ? "Down" : "Up";
+        keys = [...Array.from({ length: Math.abs(delta) }, () => dir), "Enter"];
+      }
+      return {
+        key: String(choice.number),
+        label: choice.label,
+        isReturnDefault: choice.marked,
+        isSessionWide: isAgyWideChoice(choice.label),
+        opensComposer: false,
+        keys,
+      };
+    },
   );
   return {
     kind: "agyAsk",
@@ -3812,15 +3997,65 @@ export function agyAskKind(match: Pick<PromptMatch, "kind" | "question" | "conte
 }
 
 /**
- * The bottom of an Antigravity CLI question whole at the end of `text` (agyAskBottom) with the title over its
- * full-width rule not in it (`agyFrameRule` reports `cut`). A read of the last `promptReadLines` rows that ends
- * so is read again taller (`needsTallRead`).
+ * Whether `rows` ends in the clipped bottom of a numbered Antigravity CLI question whose earlier choices (e.g.
+ * `1..3` above `(Persist to settings.json)` and `4. No, cancel`) or question row scrolled above row 0 of the
+ * initial 40-row read. Only used to escalate to the 200-row read; never matches or answers a prompt on its own.
+ */
+function agyAskClippedBottom(rows: readonly string[]): boolean {
+  const anchor = agyAskFooterAnchor(rows);
+  if (anchor === null || !isAgyAskFooter(anchor.footer)) return false;
+  const end = lastWords(rows, anchor.footerRow - 1);
+  if (end < 0) return false;
+  const choices: { readonly marked: boolean; readonly number: number }[] = [];
+  let wrappedCount = 0;
+  let index = end;
+  for (; index >= 0; index -= 1) {
+    const row = rows[index]!;
+    const choice = agyAskChoice.exec(row);
+    if (choice !== null) {
+      const number = Number(choice[2]);
+      if (choices.length > 0 && number !== choices[0]!.number - 1) return false;
+      choices.unshift({ marked: choice[1] === ">", number });
+      wrappedCount = 0;
+      if (number === 1) {
+        index -= 1;
+        break;
+      }
+      continue;
+    }
+    if (agyAskNumberedRow.test(row)) return false;
+    if (isAgyNumberedWrapped(row, choices.length > 0)) {
+      if (wrappedCount >= agyAskMaxWrapped) return false;
+      wrappedCount += 1;
+      continue;
+    }
+    break;
+  }
+  if (choices.length === 0) return false;
+  const markedCount = choices.filter((choice) => choice.marked).length;
+  if (markedCount > 1) return false;
+  const firstNumber = choices[0]!.number;
+  if (firstNumber === 1) {
+    // All choices 1..N fit in the read, so the frame is clipped only when the question row itself lies above row 0.
+    if (choices.length < 2 || markedCount !== 1) return false;
+    if (index < 0) return true;
+    return !anchor.hasCancelPrefix && lastWords(rows, index) < 0;
+  }
+  // Choices 1..(firstNumber - 1) were clipped above row 0: every row above choices[0] down to row 0 was a
+  // continuation line of the clipped choice above it (or choices[0] itself sat at row 0).
+  return index < 0;
+}
+
+/**
+ * The bottom of an Antigravity CLI question at the end of `text` with its title over its full-width rule not in it
+ * (`agyFrameRule` reports `cut`), OR with its earlier choices / question row clipped above row 0 (`agyAskClippedBottom`).
+ * A read of the last `promptReadLines` rows that ends so is read again taller (`needsTallRead`).
  */
 export function agyAskCut(text: string): boolean {
   const rows = drawnRows(text);
   const bottom = agyAskBottom(rows, rawRows(text));
-  if (bottom === null) return false;
-  return agyFrameRule(rows, bottom).kind === "cut";
+  if (bottom !== null) return agyFrameRule(rows, bottom).kind === "cut";
+  return agyAskClippedBottom(rows);
 }
 
 /** Antigravity CLI's periodic feedback survey title, compared trimmed and exact. */
@@ -3858,7 +4093,7 @@ export function agySurvey(text: string, paneID: string): PromptMatch | null {
   if (last < 0) return null;
   const shortcuts = agyShortcutsRow.exec(trimWhitespace(rows[last]!));
   if (shortcuts === null) return null;
-  if (shortcuts[1] !== undefined && !agyModeWords.test(shortcuts[1])) return null;
+  if (shortcuts[1] !== undefined && !isAgyModeWords(shortcuts[1])) return null;
   const choicesRow = lastWords(rows, last - 1);
   if (choicesRow < 0 || !agySurveyChoicesRow.test(trimWhitespace(rows[choicesRow]!))) return null;
   const questionRow = lastWords(rows, choicesRow - 1);
@@ -3901,5 +4136,5 @@ export function agyTrace(text: string): boolean {
   const rows = drawnRows(text)
     .map((row) => normalisedLower(collapse(trimWhitespace(row))))
     .filter((row) => row !== "");
-  return rows.slice(-3).some((row) => row === agyTrustFooter || row === agyCommandFooter || row === agyFileFooter);
+  return rows.slice(-3).some((row) => row === agyTrustFooter || row === agyCommandFooter || row === agyFileFooter || isAgyAskFooter(row));
 }

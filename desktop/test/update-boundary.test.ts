@@ -221,8 +221,8 @@ describe("About's privacy line is true for the running build", () => {
     // A signed build whose own signature check failed is off too.
     expect(settingsText.privacyLine(shared.onUpdatesOff(shared.initialUpdateView("0.1.0", null, true), "unsigned"))).toBe(base);
     const on = shared.initialUpdateView("0.1.0", null, true);
-    expect(settingsText.privacyLine(on)).toBe(`${base} It checks GitHub for updates, which you can turn off.`);
-    expect(settingsText.privacyLine({ ...on, automatic: false })).toBe(`${base} It checks GitHub for updates only when you ask.`);
+    expect(settingsText.privacyLine(on)).toBe(`${base} It checks GitHub for app updates, which you can turn off.`);
+    expect(settingsText.privacyLine({ ...on, automatic: false })).toBe(`${base} It checks GitHub for app updates only when you ask.`);
     // The README says the same of the signed download.
     expect(readFileSync(path.join(root, "..", "README.md"), "utf8").replace(/\s+/gu, " ")).toContain("The signed download checks GitHub for updates, which you can turn off.");
   });

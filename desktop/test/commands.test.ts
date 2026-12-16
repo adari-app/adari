@@ -10,15 +10,22 @@ import { describe, expect, it } from "vitest";
 
 import {
   attachCommand,
+  attachScript,
   encodedRequest,
   heldSocketCommand,
   herdrPathResolution,
   maxCommandBytes,
   officialRequestCommand,
   officialSessionName,
+  perlUnixSocketBridgeBase64,
+  portableBase64Decode,
+  portableUnixSocketExec,
+  posixCommand,
   resolvedSocketSetup,
   sessionSocketPath,
   shellQuote,
+  shellWord,
+  socketAccessGuard,
   socketCommand,
   socketMissingSentinel,
   socketPayload,
@@ -39,13 +46,15 @@ function between(from: string, to: string): (string | undefined)[] {
 
 // The Swift literals, in source order.
 const swiftPathResolution = hasSwift ? extractRawString(swift, "static let herdrPathResolution =") : undefined;
-const [setupDefault, setupNamedHead, setupNamedTail, setupRoot, setupGuard] = between(
+const swiftBase64Decode = hasSwift ? extractRawString(swift, "public static let portableBase64Decode =") : undefined;
+const swiftPerlBridgeB64 = hasSwift ? extractRawString(swift, "public static let perlUnixSocketBridgeBase64 =") : undefined;
+const swiftSocketAccessGuard = hasSwift ? extractRawString(swift, "static let socketAccessGuard =") : undefined;
+const [setupDefault, setupNamedHead, setupNamedTail, setupRoot] = between(
   "static func resolvedSocketSetup(session: String) -> String {",
   "static func heldSocketCommand(",
 );
-const [heldExec] = between("static func heldSocketCommand(", "static var notificationHelperCommand");
-const [requestPrintf, requestPipe] = between("static func officialRequestCommand(", "static func bridgeCommand(");
-const [socketHome, socketGuardPrintf, socketPipe] = between(
+const [requestPrintf] = between("static func officialRequestCommand(", "static func bridgeCommand(");
+const [socketHome] = between(
   "static func socketCommand(for requestLine: String, remoteSocketPath: String)",
   "static func resolvedSocketSetup(",
 );
@@ -55,31 +64,32 @@ const [attachExec] = between(
 );
 
 function swiftSetup(session: string): string {
-  const location = session === "default" ? setupDefault! : setupNamedHead! + shellQuote(session) + setupNamedTail!;
-  return setupRoot! + location + setupGuard!;
+  const location = session === "default" ? setupDefault! : setupNamedHead! + shellWord(session) + setupNamedTail!;
+  return setupRoot! + location + swiftSocketAccessGuard!;
 }
 
 describe("CitadelTransport's literals", () => {
   withSwift("are all found in the Swift source", () => {
     for (const value of [
       swiftPathResolution,
+      swiftBase64Decode,
+      swiftPerlBridgeB64,
+      swiftSocketAccessGuard,
       setupDefault,
       setupNamedHead,
       setupNamedTail,
       setupRoot,
-      setupGuard,
-      heldExec,
       requestPrintf,
-      requestPipe,
       socketHome,
-      socketGuardPrintf,
-      socketPipe,
       attachExec,
     ]) {
       expect(value).toBeTypeOf("string");
       expect(value!.length).toBeGreaterThan(0);
     }
     expect(setupRoot).toBe('unset HERDR_SOCKET_PATH; CONFIG_ROOT=${XDG_CONFIG_HOME:-"$HOME/.config"}; ');
+    expect(portableBase64Decode).toBe(swiftBase64Decode);
+    expect(perlUnixSocketBridgeBase64).toBe(swiftPerlBridgeB64);
+    expect(socketAccessGuard).toBe(swiftSocketAccessGuard);
   });
 
   withSwift("herdrPathResolution is the Swift string", () => {
@@ -101,8 +111,16 @@ describe("the request command", () => {
   withSwift("officialRequestCommand matches CitadelTransport byte for byte", () => {
     for (const session of sessions) {
       for (const line of lines) {
-        const expected =
-          swiftSetup(session) + requestPrintf! + shellQuote(encodedRequest(socketPayload(line))) + requestPipe!;
+        const expected = posixCommand(
+          swiftSetup(session) +
+            requestPrintf! +
+            shellWord(encodedRequest(socketPayload(line))) +
+            " | " +
+            swiftBase64Decode! +
+            " | { " +
+            portableUnixSocketExec +
+            "; }",
+        );
         expect(officialRequestCommand(line, session)).toBe(expected);
       }
     }
@@ -112,9 +130,10 @@ describe("the request command", () => {
     const line = '{"id":"1","method":"agent.list","params":{"text":"\' $(touch /tmp/nope); `id`"}}';
     const command = officialRequestCommand(line, "default");
     expect(command).not.toContain("touch /tmp/nope");
-    const quoted = /printf '%s' '([A-Za-z0-9+/=]+)' \| \/usr\/bin\/base64 -D \| \/usr\/bin\/nc -U "\$SOCKET"$/.exec(command);
+    const quoted = /printf %s ([A-Za-z0-9+/=]+) \| \(base64 -d 2>\/dev\/null \|\| base64 -D\) \| \{ /.exec(command);
     expect(quoted).not.toBeNull();
     expect(Buffer.from(quoted![1]!, "base64").toString("utf8")).toBe(line + "\n");
+    expect(command).toContain(portableUnixSocketExec);
   });
 
   it("the client's real request line goes through unchanged", () => {
@@ -123,7 +142,7 @@ describe("the request command", () => {
     expect(line).toBe(
       '{"id":"herdrkit:pane.send_input:1","method":"pane.send_input","params":{"pane_id":"w1:p2","text":"ship it","keys":["Enter"]}}',
     );
-    expect(officialRequestCommand(line, "default")).toContain(shellQuote(encodedRequest(line + "\n")));
+    expect(officialRequestCommand(line, "default")).toContain("printf %s " + encodedRequest(line + "\n") + " |");
   });
 
   const socketRequest = '{"id":"1","method":"agent.list","params":{"text":"\' $(touch /tmp/nope); `id`"}}';
@@ -131,17 +150,30 @@ describe("the request command", () => {
 
   withSwift("socketCommand matches CitadelTransport", () => {
     expect(socketCommand(socketRequest, socketPath)).toBe(
-      socketHome! + shellQuote(socketPath) + socketGuardPrintf! + shellQuote(encodedRequest(socketPayload(socketRequest))) + socketPipe!,
+      posixCommand(
+        socketHome! +
+          shellWord(socketPath) +
+          "; " +
+          swiftSocketAccessGuard! +
+          "echo " +
+          shellWord(encodedRequest(socketPayload(socketRequest))) +
+          " | " +
+          swiftBase64Decode! +
+          " | { " +
+          portableUnixSocketExec +
+          "; }",
+      ),
     );
   });
 
   it("socketCommand keeps the Swift test's vectors", () => {
     const command = socketCommand(socketRequest, socketPath);
     expect(command).toContain("/usr/bin/nc -U");
-    expect(command).toContain("/usr/bin/base64 -D");
+    expect(command).toContain("socat - ");
+    expect(command).toContain(portableBase64Decode);
     expect(command).not.toContain("api-bridge");
     expect(command).not.toContain("touch /tmp/nope");
-    expect(socketCommand("{}", "")).toContain(shellQuote(".config/herdr/herdr.sock"));
+    expect(socketCommand("{}", "")).toContain('SOCKET="$HOME"/.config/herdr/herdr.sock;');
   });
 
   it("refuses a command over the byte budget", () => {
@@ -162,15 +194,35 @@ describe("quoting and sessions", () => {
   });
 
   withSwift("the held subscription command matches CitadelTransport", () => {
-    expect(heldSocketCommand("work'; unsafe")).toBe(swiftSetup("work'; unsafe") + heldExec!);
+    expect(heldSocketCommand("work'; unsafe")).toBe(posixCommand(swiftSetup("work'; unsafe") + portableUnixSocketExec));
   });
 
-  it("the held subscription command quotes the session and ends in nc", () => {
+  it("the held subscription command quotes the session and ends with the portable Unix socket bridge", () => {
     const command = heldSocketCommand("work'; unsafe");
-    expect(command.endsWith('exec /usr/bin/nc -U "$SOCKET"')).toBe(true);
-    expect(command).toContain(shellQuote("work'; unsafe"));
+    expect(command).toBe(posixCommand(resolvedSocketSetup("work'; unsafe") + portableUnixSocketExec));
+    expect(resolvedSocketSetup("work'; unsafe")).toContain(shellWord("work'; unsafe"));
     expect(command).toContain("XDG_CONFIG_HOME");
     expect(command).toContain(socketMissingSentinel);
+    expect(heldSocketCommand("work")).toContain('SOCKET="$CONFIG_ROOT/herdr/sessions/"work"/herdr.sock"; ');
+  });
+
+  it("leaves a value bare only when sh treats none of its characters specially", () => {
+    for (const plain of ["default", "work-2", "mobile_test.1", "w7:p1", "air-box/w1:p9", "eyJpZCI6IjEifQ==", "a+b/c=", "x@y%z,w"]) {
+      expect(shellWord(plain)).toBe(plain);
+    }
+    for (const special of ["it's", "a b", "$HOME", "~", "a;b", "a*b", "a\\b", '"q"', "a!b", "(x)", "a#b", "x\ny", "`id`", "'\u0301"]) {
+      const word = shellWord(special);
+      expect(word).toBe('"$(echo ' + Buffer.from(special, "utf8").toString("base64") + " | " + portableBase64Decode + ')"');
+      expect(word).not.toMatch(/['\\!\n]/);
+    }
+    expect(shellWord("")).toBe('""');
+  });
+
+  it("matches the Swift vectors (LoginShellWrapTests), including an apostrophe before a combining mark", () => {
+    expect(shellWord("Jane's")).toBe('"$(echo SmFuZSdz | ' + portableBase64Decode + ')"');
+    expect(shellWord("a b")).toBe('"$(echo YSBi | ' + portableBase64Decode + ')"');
+    expect(shellQuote("'\u0301")).toBe("''\"'\"'\u0301'");
+    expect(shellWord("'\u0301")).toBe('"$(echo J8yB | ' + portableBase64Decode + ')"');
   });
 
   it("validates session names like OfficialHerdrSession", () => {
@@ -187,27 +239,31 @@ describe("quoting and sessions", () => {
 
 describe("the attach command", () => {
   withSwift("matches CitadelTransport for agent and terminal targets", () => {
-    const agent = attachCommand({ kind: "agent", paneID: "pane'; echo unsafe" }, "default");
-    expect(agent).toBe(swiftPathResolution + attachExec! + shellQuote("default") + " agent attach " + shellQuote("pane'; echo unsafe"));
-    const terminal = attachCommand({ kind: "terminal", terminalID: "term'; echo unsafe" }, "mobile-test");
-    expect(terminal).toBe(
-      swiftPathResolution + attachExec! + shellQuote("mobile-test") + " terminal attach " + shellQuote("term'; echo unsafe"),
-    );
+    const agent = attachScript({ kind: "agent", paneID: "pane'; echo unsafe" }, "default");
+    expect(agent).toBe(swiftPathResolution + attachExec! + "default" + " agent attach " + shellWord("pane'; echo unsafe"));
+    const terminal = attachScript({ kind: "terminal", terminalID: "term'; echo unsafe" }, "mobile-test");
+    expect(terminal).toBe(swiftPathResolution + attachExec! + "mobile-test" + " terminal attach " + shellWord("term'; echo unsafe"));
+  });
+
+  it("is exec /bin/sh -c of the attach script, so the login shell that reads it is replaced", () => {
+    const target = { kind: "agent", paneID: "pane'; echo unsafe" } as const;
+    expect(attachCommand(target, "default")).toBe("exec " + posixCommand(attachScript(target, "default")));
+    expect(attachCommand(target, "default", true)).toBe("exec " + posixCommand(attachScript(target, "default", true)));
   });
 
   it("quotes the target and never takes over unless asked (OfficialCompanionTests, OfficialAttachEndingTests)", () => {
     const target = "pane'; echo unsafe";
-    const command = attachCommand({ kind: "agent", paneID: target }, "default");
-    expect(command).toContain("/opt/homebrew/bin/herdr");
-    expect(command.startsWith("unset HERDR_SOCKET_PATH;")).toBe(true);
-    expect(command.endsWith("--session 'default' agent attach " + shellQuote(target))).toBe(true);
-    expect(command).not.toContain("--takeover");
+    const script = attachScript({ kind: "agent", paneID: target }, "default");
+    expect(script).toContain("/opt/homebrew/bin/herdr");
+    expect(script.startsWith("unset HERDR_SOCKET_PATH;")).toBe(true);
+    expect(script.endsWith("--session default agent attach " + shellWord(target))).toBe(true);
+    expect(attachCommand({ kind: "agent", paneID: target }, "default")).not.toContain("--takeover");
 
     expect(attachCommand({ kind: "agent", paneID: "w7:p1" }, "default", true).endsWith(
-      "--session 'default' agent attach 'w7:p1' --takeover",
+      "--session default agent attach w7:p1 --takeover'",
     )).toBe(true);
-    expect(attachCommand({ kind: "terminal", terminalID: "term'; echo x" }, "mobile", true).endsWith(
-      "--session 'mobile' terminal attach " + shellQuote("term'; echo x") + " --takeover",
+    expect(attachScript({ kind: "terminal", terminalID: "term'; echo x" }, "mobile", true).endsWith(
+      "--session mobile terminal attach " + shellWord("term'; echo x") + " --takeover",
     )).toBe(true);
     expect(attachCommand({ kind: "terminal", terminalID: "t1" }, "default", false)).not.toContain("--takeover");
   });

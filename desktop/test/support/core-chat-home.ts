@@ -48,6 +48,8 @@ export interface FileOptions {
   readonly age?: number;
   readonly filename?: string;
   readonly seat?: string;
+  /** Explicit config root directory (absolute path) in place of `.claude` / `.claude-seats` / `.codex`. */
+  readonly customRoot?: string;
   /** The whole file, in place of the one record. */
   readonly lines?: readonly string[];
 }
@@ -58,11 +60,12 @@ export function transcript(at: string, format: CoreFolderFormat, id: string, opt
   let target: string;
   let object: Record<string, unknown>;
   if (format === "claude") {
-    const config = options.seat === undefined ? ".claude" : `.claude-seats/${options.seat}`;
-    target = path.join(at, config, "projects", coreClaudeProjectSlug(options.filedUnder ?? cwd), options.filename ?? `${id}.jsonl`);
+    const configRoot = options.customRoot ?? path.join(at, options.seat === undefined ? ".claude" : `.claude-seats/${options.seat}`);
+    target = path.join(configRoot, "projects", coreClaudeProjectSlug(options.filedUnder ?? cwd), options.filename ?? `${id}.jsonl`);
     object = { type: "user", cwd, sessionId: id, isSidechain: false, message: { role: "user", content: "synthetic prompt text" }, ...options.extra };
   } else {
-    target = path.join(at, ".codex/sessions/2026/11/09", options.filename ?? `rollout-2026-11-09T00-00-00-${id}.jsonl`);
+    const configRoot = options.customRoot ?? path.join(at, ".codex");
+    target = path.join(configRoot, "sessions/2026/11/09", options.filename ?? `rollout-2026-11-09T00-00-00-${id}.jsonl`);
     const payload: Record<string, unknown> = { id, cwd, source: options.source === undefined ? "cli" : options.source, ...options.extra };
     object = { type: "session_meta", payload };
   }
@@ -85,8 +88,14 @@ export class LocalHomeReader implements CoreTranscriptLocating {
   readonly checked: number[] = [];
   private readonly inner: CoreTranscriptLocating;
 
-  constructor(readonly home: string) {
-    this.inner = coreTranscriptLocator(() => ({ runReadOnlyCommand: async (command, max) => runAt(command, home).slice(0, max) }));
+  constructor(
+    readonly home: string,
+    rootsForFormat?: (format: CoreFolderFormat) => readonly string[] | Promise<readonly string[]>,
+  ) {
+    this.inner = coreTranscriptLocator(
+      () => ({ runReadOnlyCommand: async (command, max) => runAt(command, home).slice(0, max) }),
+      rootsForFormat,
+    );
   }
 
   locateCore(ref: CoreFolderRef, earlier: readonly CoreEarlierSession[]): Promise<CoreFolderResult | null> {

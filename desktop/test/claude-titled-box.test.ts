@@ -14,7 +14,7 @@
 // plain rules read as before; a bottom rule with a label is no box; a ruled
 // transcript line above the box never becomes it. The same cases as
 // Tests/HerdrKitTests/ClaudeTitledBoxTests.swift and
-// Tests/HerdrCompanionTests/CompanionClaudeTitledBoxTests.swift.
+// CompanionClaudeTitledBoxTests.swift.
 
 import { describe, expect, it } from "vitest";
 

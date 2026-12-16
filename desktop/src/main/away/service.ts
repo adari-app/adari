@@ -14,8 +14,11 @@
 // removed) is acknowledged only through the moment it stopped: what it did
 // after was not read.
 
+import fs from "node:fs";
+
 import type { HostView } from "../../shared/ipc-contract";
-import { paneSession, type ChatSession } from "../../shared/chat/locator";
+import { TranscriptNotFoundError, type TranscriptFileReader } from "../../shared/chat/feed";
+import { paneSession, type ChatSession, type TranscriptSessionRef } from "../../shared/chat/locator";
 import { isGeminiFamilyFormat } from "../../shared/chat/agents/gemini-family";
 import { isStoreAgentFormat } from "../../shared/chat/agents/store-agents";
 import { isPiFormat } from "../../shared/chat/agents/pi-locator";
@@ -28,17 +31,32 @@ import {
   type AwayMacInput,
   type AwayViewState,
 } from "../../shared/away/digest";
-import { collectAway, defaultAwayLimits, firstSince, type AwayLimits } from "../../shared/away/readers";
+import {
+  collectAway,
+  defaultAwayLimits,
+  firstSince,
+  type AwayLimits,
+  type AwayTranscriptCacheEntry,
+  type AwayTranscriptReader,
+  type TranscriptFileStat,
+} from "../../shared/away/readers";
 import { isCancelled, type RemoteCommandRunner } from "../../shared/remote-command";
 import type { SessionTopology } from "../herdr/wire";
 import type { HerdrHostBackend } from "../herdr/backend";
 import type { SinceStore } from "./since-store";
+
+/** Minimum time the window must stay blurred before regaining focus starts a background away scan (5 minutes). */
+export const awayMinBlurSeconds = 5 * 60;
 
 /** What the service needs of the HostRegistry. */
 export interface AwayHosts {
   list(): HostView[];
   backend(id: string): HerdrHostBackend | null;
   refreshAll(): Promise<HostView[]>;
+  /** Whether a machine's live sidebar event stream is active (no redundant snapshot needed on focus). */
+  eventsLive?(id: string): boolean;
+  /** Refresh a single machine that does not have an active live event stream. */
+  refresh?(id: string): Promise<void>;
 }
 
 export interface AwayServiceOptions {
@@ -49,6 +67,8 @@ export interface AwayServiceOptions {
   /** Seconds since 1970. */
   readonly now?: () => number;
   readonly limits?: AwayLimits;
+  /** Minimum blurred duration (seconds) before automatic focus collection runs (defaults to 5 minutes). */
+  readonly minBlurSeconds?: number;
 }
 
 interface Visit {
@@ -104,7 +124,12 @@ export class AwayService {
   private readonly sendState: (state: AwayViewState) => void;
   private readonly now: () => number;
   private readonly limits: AwayLimits;
+  private readonly minBlurSeconds: number;
   private visit: Visit | null = null;
+  private focused = false;
+  private blurredAt: number | null = null;
+  /** Per-machine transcript (size, mtime) cache across visits so unchanged files are not re-read. */
+  private readonly transcriptCaches = new Map<string, Map<string, AwayTranscriptCacheEntry>>();
   /** Machines whose current digest the user was shown. */
   private readonly shownHosts = new Set<string>();
   private current: AwayViewState = initialAwayViewState;
@@ -115,20 +140,58 @@ export class AwayService {
     this.sendState = options.send;
     this.now = options.now ?? (() => Date.now() / 1000);
     this.limits = options.limits ?? defaultAwayLimits;
+    this.minBlurSeconds = options.minBlurSeconds ?? awayMinBlurSeconds;
   }
 
   get state(): AwayViewState {
     return this.current;
   }
 
-  /** The window has focus: a visit starts (once). */
-  focus(): void {
+  /**
+   * The window has focus: starts a background visit on first focus or after at least `minBlurSeconds` blurred.
+   * Pass `force = true` (or call `open()`) when the user explicitly opens the Away view so it refreshes immediately.
+   */
+  focus(force = false): void {
+    this.focused = true;
     if (this.visit !== null) return;
+    if (!force && this.blurredAt !== null && this.now() - this.blurredAt < this.minBlurSeconds) return;
     const visit: Visit = { abort: new AbortController(), since: new Map(), started: new Set(), inputs: new Map(), reads: 0, seenAt: null, departed: new Map() };
     this.visit = visit;
     this.shownHosts.clear();
     this.current = { digest: null, building: true, seenAt: null };
     this.publish();
+    this.refreshForVisit(visit);
+  }
+
+  /** Explicit user open of the Away view: starts a visit immediately even after a brief focus switch. */
+  open(): void {
+    this.focus(true);
+  }
+
+  private refreshForVisit(visit: Visit): void {
+    const checkLive = this.hosts.eventsLive;
+    if (typeof checkLive === "function") {
+      const list = this.hosts.list();
+      const stale = list.filter((host) => !(host.state === "connected" && host.topology !== null && checkLive.call(this.hosts, host.id)));
+      if (stale.length === 0) {
+        queueMicrotask(() => {
+          if (this.visit === visit) this.hostsChanged();
+        });
+        return;
+      }
+      const refreshOne = this.hosts.refresh;
+      if (typeof refreshOne === "function") {
+        // Start reading already-live machines right away; refresh only machines without a live stream.
+        queueMicrotask(() => {
+          if (this.visit === visit) this.hostsChanged();
+        });
+        void Promise.all(stale.map((host) => refreshOne.call(this.hosts, host.id))).then(
+          () => this.hostsChanged(),
+          () => this.hostsChanged(),
+        );
+        return;
+      }
+    }
     void this.hosts.refreshAll().then(
       () => this.hostsChanged(),
       () => this.hostsChanged(),
@@ -138,8 +201,11 @@ export class AwayService {
   /** The window lost focus: what the user was shown is seen up to now; reads stop. */
   blur(): void {
     const visit = this.visit;
-    if (visit === null) return;
+    if (!this.focused && visit === null) return;
     const at = this.now();
+    this.focused = false;
+    this.blurredAt = at;
+    if (visit === null) return;
     for (const host of this.shownHosts) if (visit.inputs.has(host)) this.store.set(host, acknowledged(visit, host, at));
     this.shownHosts.clear();
     visit.abort.abort();
@@ -206,9 +272,18 @@ export class AwayService {
     const panes = awayPanes(input, paneSessions(topology));
     visit.reads += 1;
     this.rebuild(visit);
+    const cache = this.cacheFor(host.id);
     try {
       const mac = await collectAway(
-        { id: host.id, name: host.name, since, panes, reader: backend?.transcripts() ?? null, runner: commandsOf(backend) },
+        {
+          id: host.id,
+          name: host.name,
+          since,
+          panes,
+          reader: awayReaderOf(backend?.transcripts() ?? null, host.kind),
+          runner: commandsOf(backend),
+          transcriptCache: cache,
+        },
         this.limits,
         visit.abort.signal,
       );
@@ -250,10 +325,43 @@ export class AwayService {
     this.sendState(this.current);
   }
 
+  private cacheFor(hostId: string): Map<string, AwayTranscriptCacheEntry> {
+    let cache = this.transcriptCaches.get(hostId);
+    if (cache === undefined) {
+      cache = new Map();
+      this.transcriptCaches.set(hostId, cache);
+    }
+    return cache;
+  }
+
   close(): void {
     this.visit?.abort.abort();
     this.visit = null;
+    this.focused = false;
+    this.transcriptCaches.clear();
   }
+}
+
+/** Adapts a transcript reader to expose `stat(path)` on local hosts when the reader does not already provide one. */
+function awayReaderOf(reader: TranscriptFileReader<TranscriptSessionRef> | null, kind: HostView["kind"]): AwayTranscriptReader | null {
+  if (reader === null) return null;
+  const candidate = reader as AwayTranscriptReader;
+  if (typeof candidate.stat === "function" || kind !== "local") return candidate;
+  return {
+    locate: (session) => reader.locate(session),
+    size: (path) => reader.size(path),
+    read: (path, offset, maxBytes, options) => reader.read(path, offset, maxBytes, options),
+    stat: async (path): Promise<TranscriptFileStat | null> => {
+      try {
+        const info = await fs.promises.stat(path);
+        return { size: info.size, mtime: Math.floor(info.mtimeMs / 1000) };
+      } catch (error) {
+        const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+        if (code === "ENOENT") throw new TranscriptNotFoundError(path);
+        return null;
+      }
+    },
+  };
 }
 
 /** What a machine's digest covers: through `at`, or through when it stopped answering this visit. */

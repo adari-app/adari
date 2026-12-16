@@ -16,17 +16,36 @@
 // Each terminal runs on a Ghostty engine of its own, so a new one never shows
 // a closed one's text (terminal-core.ts).
 
-import { FitAddon, Terminal, UrlRegexProvider } from "ghostty-web";
-import { useEffect, useRef, useState } from "react";
+import { FitAddon, OSC8LinkProvider, Terminal, UrlRegexProvider } from "ghostty-web";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ClipboardFiles, UploadedAttachment } from "../../shared/ipc-contract";
+import { FindBar } from "../components/FindBar";
+import { stepMatchIndex } from "../components/find-matches";
 import { prepareImage } from "../components/image-prepare";
 import { openLink } from "../open-link";
 import { Osc52Clipboard } from "./osc52";
 import { installSelectionCopy, type SelectionCopy } from "./terminal-copy";
 import { newTerminalCore, openTerminal } from "./terminal-core";
-import { ghosttyLinkBuffer, hasLinkAt, isTerminalLinkActivation, replaceUrlProvider, terminalLinkProvider } from "./terminal-links";
-import { TerminalInput, type TerminalSurface, type WheelEventLike } from "./terminal-input";
+import {
+  clearTerminalLocally,
+  readTerminalBufferLines,
+  searchTerminalLines,
+  terminalScrollOffsetForMatch,
+  type TerminalFindMatch,
+} from "./terminal-find";
+import {
+  ghosttyLinkBuffer,
+  hasLinkAt,
+  isTerminalLinkActivation,
+  replaceUrlProvider,
+  routeOsc8Links,
+  terminalFileLinkProvider,
+  terminalLinkProvider,
+} from "./terminal-links";
+import { safePasteLine } from "../../shared/chat/markdown-qol";
+import type { DrawerView } from "./TerminalDrawer";
+import { bracketed, TerminalInput, type TerminalSurface, type WheelEventLike } from "./terminal-input";
 import { installTerminalMouse, MouseReports, pointIn, type MouseSurface, type PointerLike } from "./terminal-mouse";
 import { darkPastel, terminalFontFamily, terminalFontSize } from "./theme";
 
@@ -48,6 +67,8 @@ export interface TerminalPort {
    * release before the attach closes); returns the function that takes it back. Absent where a port has no end.
    */
   beforeDispose?(finish: () => void): () => void;
+  /** The machine the pane runs on (its localhost links open that machine's port); absent where none is known. */
+  readonly hostId?: string;
 }
 
 const noClipboardFiles: ClipboardFiles = { files: [], refused: [], excess: [], failures: [] };
@@ -94,6 +115,7 @@ function mouseSurfaceOf(terminal: Terminal, canvas: HTMLCanvasElement): MouseSur
 }
 
 export interface TerminalViewProps {
+  readonly review?: DrawerView["review"];
   readonly port: TerminalPort;
   /** Takes the keyboard when shown. */
   readonly autoFocus?: boolean;
@@ -106,6 +128,8 @@ export interface TerminalViewProps {
   readonly onNote?: (text: string) => void;
   /** The visible screen as text, about once a second after new output (the context ring reads it). */
   readonly onScreen?: (text: string) => void;
+  /** Drops selected terminal text as a fenced code snippet into this pane's chat composer. */
+  readonly onAddToChat?: (selectedText: string) => void;
 }
 
 /** How long after output the screen is read for onScreen. */
@@ -119,7 +143,50 @@ function visibleText(terminal: Terminal): string {
   return lines.join("\n");
 }
 
-export function TerminalView({ port, autoFocus = true, onSize, fontSize = terminalFontSize, focusSignal = 0, onNote, onScreen }: TerminalViewProps) {
+function ReviewCommand({ review, paste }: { review: NonNullable<DrawerView["review"]>; paste(line: string): void }) {
+  const [line, setLine] = useState(review.text);
+  const enterArmed = useRef(false);
+  const safe = safePasteLine(line);
+  return (
+    <div className="tdr-review">
+      <textarea rows={2} spellCheck={false} value={line} aria-label="Review command" onChange={e => setLine(e.target.value)}
+        onKeyDown={event => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+            event.stopPropagation();
+            review.dismiss();
+          }
+        }} />
+      <span>{safe ? "Check the shell prompt. Press Return there to run." : "Edit down to one line without control characters."}</span>
+      <button
+        type="button"
+        className="btn sm"
+        disabled={!safe}
+        onClick={() => paste(line)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.nativeEvent?.isComposing) return;
+          event.preventDefault();
+          if (!event.repeat && safe) enterArmed.current = true;
+        }}
+        onKeyUp={(event) => {
+          if (event.key !== "Enter") return;
+          const armed = enterArmed.current;
+          enterArmed.current = false;
+          if (!armed || !safe) return;
+          event.preventDefault();
+          paste(line);
+        }}
+        onBlur={() => {
+          enterArmed.current = false;
+        }}
+      >
+        Paste into shell
+      </button>
+      <button type="button" className="btn sm" onClick={review.dismiss}>Cancel</button>
+    </div>
+  );
+}
+
+export function TerminalView({ port, review, autoFocus = true, onSize, fontSize = terminalFontSize, focusSignal = 0, onNote, onScreen, onAddToChat }: TerminalViewProps) {
   const noteListener = useRef(onNote);
   noteListener.current = onNote;
   const frame = useRef<HTMLDivElement>(null);
@@ -128,7 +195,7 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
   sizeListener.current = onSize;
   const size = useRef(fontSize);
   size.current = fontSize;
-  const live = useRef<{ terminal: Terminal; layout: () => void } | null>(null);
+  const live = useRef<{ terminal: Terminal; layout: () => void; readSelection: () => string; suppressHeldEnter: () => void } | null>(null);
   // Whether this view should have the keyboard: read when the terminal comes
   // up (a focus asked while the engine loads), never a reason to rebuild it.
   const wantsFocus = useRef(autoFocus);
@@ -136,6 +203,8 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
   // The screen listener (after the refs the tests place by their order).
   const screenListener = useRef(onScreen);
   screenListener.current = onScreen;
+  const addToChatListener = useRef(onAddToChat);
+  addToChatListener.current = onAddToChat;
   // "Copied" for a moment after each copy; a new copy shows it afresh.
   const [copied, setCopied] = useState<number | null>(null);
   useEffect(() => {
@@ -143,6 +212,107 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
     const timer = setTimeout(() => setCopied(null), copiedMs);
     return () => clearTimeout(timer);
   }, [copied]);
+
+  // Terminal Cmd+F find bar state (with live refresh on output, reconnect, or Cmd+K clear).
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findMatches, setFindMatches] = useState<TerminalFindMatch[]>([]);
+  const [findIndex, setFindIndex] = useState(-1);
+  const [findRevision, setFindRevision] = useState(0);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const findOpenRef = useRef(false);
+  findOpenRef.current = findOpen;
+  const lastSearchKeyRef = useRef("");
+  const openTermFind = useCallback((): void => {
+    setFindOpen(true);
+    setFindRevision((rev) => rev + 1);
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, []);
+  const openTermFindRef = useRef(openTermFind);
+  openTermFindRef.current = openTermFind;
+
+  const scrollToTerminalMatch = useCallback((match: TerminalFindMatch | undefined): void => {
+    const term = live.current?.terminal;
+    if (term === undefined || match === undefined) return;
+    const bufferLength = term.buffer?.active?.length ?? term.rows;
+    const bottomOffset = terminalScrollOffsetForMatch(match.lineIndex, bufferLength, term.rows);
+    const maybeScrollToLine = (term as unknown as { scrollToLine?: (line: number) => void }).scrollToLine;
+    if (typeof maybeScrollToLine === "function") {
+      maybeScrollToLine.call(term, bottomOffset);
+      return;
+    }
+    const currentBottomOffset = Math.max(0, Math.floor(term.getViewportY()));
+    // scrollLines: positive scrolls down (decreases bottom offset), negative scrolls up (increases bottom offset).
+    term.scrollLines(currentBottomOffset - bottomOffset);
+  }, []);
+
+  useEffect(() => {
+    if (!findOpen) {
+      lastSearchKeyRef.current = "";
+      setFindMatches([]);
+      setFindIndex(-1);
+      return;
+    }
+    const term = live.current?.terminal;
+    if (term === undefined || findQuery.trim() === "") {
+      lastSearchKeyRef.current = "";
+      setFindMatches([]);
+      setFindIndex(-1);
+      return;
+    }
+    const lines = readTerminalBufferLines(term.buffer.active);
+    const nextMatches = searchTerminalLines(lines, findQuery);
+    setFindMatches(nextMatches);
+    const searchKey = `${findQuery.trim().toLowerCase()}`;
+    const queryChanged = searchKey !== lastSearchKeyRef.current;
+    lastSearchKeyRef.current = searchKey;
+    if (nextMatches.length === 0) {
+      setFindIndex(-1);
+    } else if (queryChanged) {
+      const startIndex = nextMatches.length - 1;
+      setFindIndex(startIndex);
+      scrollToTerminalMatch(nextMatches[startIndex]);
+    } else {
+      setFindIndex((current) => {
+        if (current >= 0 && current < nextMatches.length) return current;
+        const clamped = nextMatches.length - 1;
+        scrollToTerminalMatch(nextMatches[clamped]);
+        return clamped;
+      });
+    }
+  }, [findOpen, findQuery, findRevision, scrollToTerminalMatch]);
+
+  const stepTermFind = useCallback(
+    (delta: 1 | -1): void => {
+      if (findMatches.length === 0) return;
+      setFindIndex((current) => {
+        const next = stepMatchIndex(current, findMatches.length, delta);
+        scrollToTerminalMatch(findMatches[next]);
+        return next;
+      });
+    },
+    [findMatches, scrollToTerminalMatch],
+  );
+  const closeTermFind = useCallback((): void => {
+    setFindOpen(false);
+    live.current?.terminal.focus();
+  }, []);
+
+  // Selected terminal text for the floating "Add to chat" button.
+  const [selectedSnippet, setSelectedSnippet] = useState("");
+  const refreshSelection = useCallback((): void => {
+    if (addToChatListener.current === undefined) {
+      setSelectedSnippet("");
+      return;
+    }
+    const text = live.current?.readSelection() ?? "";
+    setSelectedSnippet(text.trim() === "" ? "" : text);
+  }, []);
+  const refreshSelectionRef = useRef(refreshSelection);
+  refreshSelectionRef.current = refreshSelection;
 
   useEffect(() => {
     const frameElement = frame.current;
@@ -171,6 +341,14 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
     for (const type of ["keydown", "mousedown"] as const) frameElement.addEventListener(type, onAction, { capture: true });
     const pending: Uint8Array[] = [];
     let screenTimer: ReturnType<typeof setTimeout> | null = null;
+    let findRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const refreshFindSoon = (): void => {
+      if (!findOpenRef.current || findRefreshTimer !== null) return;
+      findRefreshTimer = setTimeout(() => {
+        findRefreshTimer = null;
+        if (!disposed && findOpenRef.current) setFindRevision((rev) => rev + 1);
+      }, 120);
+    };
     const screenSoon = (): void => {
       if (screenTimer !== null || screenListener.current === undefined) return;
       screenTimer = setTimeout(() => {
@@ -186,6 +364,7 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
         terminal.write(bytes);
         port.parsed?.(bytes.length);
         screenSoon();
+        refreshFindSoon();
       }
     });
 
@@ -220,10 +399,22 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
       closeTerminal = openTerminal(terminal, hostElement);
       terminal.onData((data) => port.input(data));
       const term = terminal;
-      // Http and https URLs are links; ⌘-click opens one in the default browser (terminal-links.ts).
-      const urls = terminalLinkProvider(() => ghosttyLinkBuffer(term), (url) => void openLink(url));
-      replaceUrlProvider(term, urls, (provider) => provider instanceof UrlRegexProvider);
+      // Http and https URLs are links; ⌘-click opens one in the default browser (terminal-links.ts), with the pane's
+      // machine, so another machine's localhost opens through a port forward. A program's OSC 8 links go the same way.
+      const linkHost = port.hostId === undefined ? {} : { hostId: port.hostId };
       const bridge = window.herdrDesktop;
+      const urls = terminalLinkProvider(() => ghosttyLinkBuffer(term), (url) => void openLink(url, { ...linkHost, source: "terminal" }));
+      const fileLinks = terminalFileLinkProvider(
+        () => ghosttyLinkBuffer(term),
+        (match) => {
+          bridge.copyText(match.text);
+          markCopied();
+          noteListener.current?.(`Copied file location: ${match.text}`);
+        },
+      );
+      replaceUrlProvider(term, urls, (provider) => provider instanceof UrlRegexProvider);
+      if (typeof term.registerLinkProvider === "function") term.registerLinkProvider(fileLinks as never);
+      routeOsc8Links(term, (provider) => provider instanceof OSC8LinkProvider, (url) => void openLink(url, { ...linkHost, source: "osc8" }));
       const canvas = term.renderer?.getCanvas();
       // Copy on select, by Ghostty's rules, in place of ghostty-web's own copy (terminal-copy.ts).
       selectionCopy =
@@ -237,6 +428,7 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
               copied: markCopied,
               note: (text) => noteListener.current?.(text),
             });
+      const readSelection = (): string => (selectionCopy === null ? term.getSelection() : selectionCopy.text());
       const input = new TerminalInput(surfaceOf(term, hostElement, selectionCopy), {
         send: (data) => port.input(data),
         copy: (text) => {
@@ -248,6 +440,14 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
           port.upload === undefined ? Promise.reject(new Error("Uploads are not available for this machine.")) : port.upload(data, extension),
         clipboardFiles: () => bridge.clipboardFiles?.() ?? Promise.resolve(noClipboardFiles),
         prepareImage,
+        clear: () => {
+          clearTerminalLocally(term);
+          setSelectedSnippet("");
+          setFindMatches([]);
+          setFindIndex(-1);
+          if (findOpenRef.current) setFindRevision((rev) => rev + 1);
+        },
+        openFind: () => openTermFindRef.current(),
       });
       // A click, and a drag handed over with Option, to a program that asked for the mouse; ghostty-web's selection
       // keeps the rest, a drag held back from it included.
@@ -276,7 +476,7 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
             const y = (term.wasmTerm?.getScrollbackLength() ?? 0) - Math.max(0, Math.floor(term.getViewportY())) + point.row - 1;
             // A program's own hyperlink (OSC 8), which ghostty-web's provider opens, or a web address.
             if ((term.buffer.active.getLine(y)?.getCell(point.col - 1)?.getHyperlinkId() ?? 0) > 0) return true;
-            return hasLinkAt(urls, point.col - 1, y);
+            return hasLinkAt(urls, point.col - 1, y) || hasLinkAt(fileLinks, point.col - 1, y);
           },
           // The release of a press the program took is your own action: its copy (OSC 52) as the drag ends is honoured.
           released: () => programCopy.action(),
@@ -308,13 +508,29 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
       const onDrop = (event: DragEvent): void => {
         if (input.drop(event)) term.focus();
       };
+      const onPointerCheckSelection = (): void => {
+        requestAnimationFrame(() => refreshSelectionRef.current());
+      };
+      const onKeyUp = (event: KeyboardEvent): void => {
+        if (event.key === "Enter") input.releaseHeldEnter();
+      };
+      const onWindowBlur = (): void => {
+        input.releaseHeldEnter();
+      };
       hostElement.addEventListener("paste", onPaste, { capture: true });
       frameElement.addEventListener("dragover", onDragOver);
       frameElement.addEventListener("drop", onDrop);
+      frameElement.addEventListener("mouseup", onPointerCheckSelection);
+      frameElement.addEventListener("keyup", onKeyUp, { capture: true });
+      const hasWindowEvents = typeof window.addEventListener === "function";
+      if (hasWindowEvents) window.addEventListener("blur", onWindowBlur);
       detach = () => {
         hostElement.removeEventListener("paste", onPaste, { capture: true });
         frameElement.removeEventListener("dragover", onDragOver);
         frameElement.removeEventListener("drop", onDrop);
+        frameElement.removeEventListener("mouseup", onPointerCheckSelection);
+        frameElement.removeEventListener("keyup", onKeyUp, { capture: true });
+        if (hasWindowEvents) window.removeEventListener("blur", onWindowBlur);
       };
       for (const bytes of pending.splice(0)) {
         terminal.write(bytes);
@@ -322,15 +538,18 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
       }
       screenSoon();
       layout();
-      live.current = { terminal, layout };
+      live.current = { terminal, layout, readSelection, suppressHeldEnter: () => input.suppressHeldEnter() };
+      if (findOpenRef.current) setFindRevision((rev) => rev + 1);
       observer = new ResizeObserver(() => requestAnimationFrame(layout));
       observer.observe(frameElement);
+      observer.observe(hostElement);
       if (wantsFocus.current) terminal.focus();
     })();
 
     return () => {
       disposed = true;
       if (screenTimer !== null) clearTimeout(screenTimer);
+      if (findRefreshTimer !== null) clearTimeout(findRefreshTimer);
       live.current = null;
       observer?.disconnect();
       detach?.();
@@ -364,9 +583,62 @@ export function TerminalView({ port, autoFocus = true, onSize, fontSize = termin
     if (focusSignal > 0) live.current?.terminal.focus();
   }, [focusSignal]);
 
+  // Refit the terminal grid whenever the review bar appears or dismisses inside a fixed drawer frame.
+  const hasReview = review !== undefined;
+  useEffect(() => {
+    let cancelled = false;
+    requestAnimationFrame(() => {
+      if (!cancelled) live.current?.layout();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasReview]);
+
   return (
     <div className="term-frame" ref={frame}>
       <div className="term-host" ref={host} />
+      {review && <ReviewCommand review={review} paste={line => {
+        const current = live.current;
+        const terminal = current?.terminal;
+        if (current === null || !safePasteLine(line) || !terminal?.hasBracketedPaste() || terminal.buffer.active.type === "alternate" || terminal.hasMouseTracking()) {
+          onNote?.("Wait for a shell prompt with bracketed paste enabled.");
+          return;
+        }
+        current.suppressHeldEnter();
+        port.input(bracketed(line));
+        review.dismiss();
+        terminal.focus();
+      }} />}
+      <FindBar
+        open={findOpen}
+        query={findQuery}
+        matchCount={findMatches.length}
+        currentIndex={findIndex}
+        placeholder="Find in terminal..."
+        ariaLabel="Find in terminal"
+        inputRef={findInputRef}
+        onQuery={setFindQuery}
+        onNext={() => stepTermFind(1)}
+        onPrev={() => stepTermFind(-1)}
+        onClose={closeTermFind}
+      />
+      {onAddToChat !== undefined && selectedSnippet !== "" ? (
+        <button
+          type="button"
+          className="qol-term-add-chat"
+          data-term-add-chat=""
+          title="Insert selected terminal text into chat composer"
+          onClick={() => {
+            const text = selectedSnippet;
+            setSelectedSnippet("");
+            live.current?.terminal.clearSelection?.();
+            onAddToChat(text);
+          }}
+        >
+          Add to chat
+        </button>
+      ) : null}
       {copied === null ? null : (
         <div className="term-copied" role="status">
           Copied

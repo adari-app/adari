@@ -319,10 +319,10 @@ describe("the launch cache has a byte budget", () => {
     const cache = new LaunchCache(files, () => 0);
     cache.noteChat("mini", "w1:p1", timelineOf(turnOf("turn-1", [user("I".repeat(2 * MiB), "ok"), reply("a1", "T".repeat(2 * MiB)), user("u2", "hello")])));
     cache.flush(true);
-    const text = [...files.stored.values()][0]!;
-    expect(bytes(text)).toBeLessThanOrEqual(chatBudget + 1_024);
-    const file = JSON.parse(text) as { chats: Record<string, ChatTimeline> };
-    const chat = file.chats["w1:p1"]!;
+    const text = files.stored.get(LaunchCache.paneFileOf("mini", "w1:p1"))!;
+    expect(bytes(text)).toBeLessThanOrEqual(chatBudget);
+    const file = JSON.parse(text) as { timeline: ChatTimeline };
+    const chat = file.timeline;
     expect(bytes(chat)).toBeLessThanOrEqual(chatBudget);
     const items = chat.turns.flatMap((turn) => turn.items);
     // The item with the 2 MiB id is left out (never cut); the 2 MiB text is cut to 64 KiB.
@@ -338,7 +338,9 @@ describe("the launch cache has a byte budget", () => {
     const items = Array.from({ length: 40 }, (_, n) => reply(`a${n}`, `${n}:`.padEnd(60_000, "x")));
     cache.noteChat("mini", "w1:p1", timelineOf(turnOf("turn-1", items.slice(0, 20)), turnOf("turn-2", items.slice(20))));
     cache.flush(true);
-    const chat = (JSON.parse([...files.stored.values()][0]!) as { chats: Record<string, ChatTimeline> }).chats["w1:p1"]!;
+    const raw = files.stored.get(LaunchCache.paneFileOf("mini", "w1:p1"))!;
+    expect(bytes(raw)).toBeLessThanOrEqual(chatBudget);
+    const chat = (JSON.parse(raw) as { timeline: ChatTimeline }).timeline;
     expect(bytes(chat)).toBeLessThanOrEqual(chatBudget);
     const kept = chat.turns.flatMap((turn) => turn.items).map((item) => item.value.id);
     expect(kept.length).toBeGreaterThan(10);
@@ -356,17 +358,21 @@ describe("the launch cache has a byte budget", () => {
     for (let n = 0; n < 4; n += 1) cache.noteChat("mini", `w1:p${n + 1}`, big(n));
     cache.noteChat("mini", "P".repeat(300), big(9));
     cache.flush(true);
-    const text = [...files.stored.values()][0]!;
+    const hostKey = `${LaunchCache.hostHash("mini")}.json`;
+    const text = files.stored.get(hostKey)!;
     expect(bytes(text)).toBeLessThanOrEqual(hostBudget);
-    const file = JSON.parse(text) as { topology: unknown; chats: Record<string, ChatTimeline> };
+    const file = JSON.parse(text) as { topology: unknown; panes: string[] };
     expect(file.topology).toBeNull();
-    expect(Object.keys(file.chats).length).toBeGreaterThan(0);
-    expect(Object.keys(file.chats).some((pane) => pane.length > 256)).toBe(false);
-    for (const chat of Object.values(file.chats)) expect(bytes(chat)).toBeLessThanOrEqual(chatBudget);
+    expect(file.panes.length).toBe(4);
+    expect(file.panes.some((pane) => pane.length > 256)).toBe(false);
+    for (const pane of file.panes) {
+      const paneRaw = files.stored.get(LaunchCache.paneFileOf("mini", pane))!;
+      expect(bytes(paneRaw)).toBeLessThanOrEqual(chatBudget);
+    }
     // A topology within its budget is kept.
     cache.noteTopology("mini", { workspaces: [], panes: [{ pane_id: "w1:p1", label: "small" }] } as never);
     cache.flush(true);
-    expect((JSON.parse([...files.stored.values()][0]!) as { topology: unknown }).topology).toEqual({ workspaces: [], panes: [{ pane_id: "w1:p1", label: "small" }] });
+    expect((JSON.parse(files.stored.get(hostKey)!) as { topology: unknown }).topology).toEqual({ workspaces: [], panes: [{ pane_id: "w1:p1", label: "small" }] });
   });
 
   it("an oversize file on disk is ignored at launch (not read, not parsed); one within budget loads", () => {

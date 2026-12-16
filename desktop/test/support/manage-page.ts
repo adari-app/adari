@@ -12,6 +12,7 @@ import type { AppCommand, GhosttyAvailability, HostView, LayoutUpdateEvent, Pane
 import type { PaneLayout } from "../../src/shared/pane-layout";
 import { parseStartCommands } from "../../src/shared/start-commands";
 import { HookHost, elements } from "./fake-hooks";
+import { shownPane } from "./pane-area";
 
 type Element = ReturnType<typeof elements>[number];
 
@@ -233,7 +234,7 @@ export async function page(options: PageOptions = {}) {
   app.render();
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
   const sidebar = () => one(app.tree, "Sidebar")!.props as Record<string, unknown>;
-  const main = () => one(app.tree, "MainPane")?.props as Record<string, unknown> | undefined;
+  const main = () => shownPane(app.tree)?.props as Record<string, unknown> | undefined;
   const toast = (): string | null => {
     const element = elements(app.tree).find((candidate) => candidate.props["className"] === "app-toast");
     return element === undefined ? null : text(element);

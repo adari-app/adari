@@ -1,0 +1,117 @@
+/* Collapsible streaming thinking row (T3-style compact 1-line header + bounded scrollable trace). */
+
+.think-row { margin: 2px 0; }
+
+.think-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 4px;
+  color: var(--ink-3);
+  font-size: 13px;
+  white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
+}
+.think-head:hover .think-label,
+.think-head:hover .think-preview { color: var(--ink-2); }
+
+.think-head .think-icon {
+  width: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-4);
+  flex: none;
+}
+
+.think-head .think-label {
+  color: var(--ink-3);
+  font-weight: 400;
+  flex: none;
+}
+
+.think-row.streaming .think-label {
+  background: linear-gradient(90deg, var(--ink-3) 0%, var(--ink) 50%, var(--ink-3) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: think-shimmer 1.8s ease-in-out infinite;
+}
+
+.think-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  flex: none;
+  animation: think-pulse 1.2s ease-in-out infinite;
+}
+
+.think-head .think-preview {
+  color: var(--ink-4);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.think-head .think-chev {
+  margin-left: auto;
+  color: var(--ink-4);
+  display: flex;
+  flex: none;
+  transition: transform 200ms ease;
+}
+.think-head[aria-expanded="true"] .think-chev {
+  transform: rotate(90deg);
+}
+
+.think-body {
+  margin: 2px 0 8px 24px;
+  padding: 8px 12px;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-left: 1px solid var(--line);
+  border-radius: 0 6px 6px 0;
+  background: var(--bg-sunk);
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 19px;
+  user-select: text;
+  cursor: text;
+}
+.think-body .md,
+.think-body .md p {
+  font-size: 12.5px;
+  line-height: 19px;
+  color: var(--ink-3);
+}
+
+@keyframes think-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@keyframes think-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .think-row.streaming .think-label {
+    animation: none;
+    background: none;
+    color: var(--ink-2);
+  }
+  .think-dot {
+    animation: none;
+    opacity: 0.8;
+  }
+}

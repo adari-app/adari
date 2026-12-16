@@ -268,7 +268,7 @@ describe("the card rendered", () => {
     needsCards.receive([prompt(claudeReading(tail(tallBash(heredoc(60)), 200)))]);
     const page = render();
     expect(page).toContain('data-needs-card="run"');
-    expect(page).toContain('<span class="nc-t">Claude Code wants to run</span>');
+    expect(page).toContain('<span class="nc-t">Claude needs you</span><span class="nc-action">to run</span>');
     expect(page).not.toContain("nc-target");
     expect(page).toContain(`<div class="nc-desc">${tallDescription}</div>`);
     expect(page).toContain(`<pre class="nc-cmd">${html(heredoc(60).slice(0, 6).join("\n"))}</pre>`);
@@ -320,7 +320,7 @@ describe("the card rendered", () => {
   it("an Edit with a long diff: read whole, its file and diff rows; its header scrolled away, Chat's Edit under its label, the file's name only", () => {
     needsCards.receive([prompt(claudeReading(tail(tallEdit(longDiff(40)), 200)))]);
     let page = render();
-    expect(page).toContain('<span class="nc-t">Claude Code wants to edit</span>');
+    expect(page).toContain('<span class="nc-t">Claude needs you</span><span class="nc-action">to edit</span>');
     expect(page).toContain(`<code class="nc-target" title="${tallEditFile}">`);
     expect(page.match(/class="dl removed"/g)).toHaveLength(3);
     expect(page).toContain('<div class="dl more">75 more lines</div>');

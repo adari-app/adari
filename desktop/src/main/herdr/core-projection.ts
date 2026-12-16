@@ -8,6 +8,8 @@
 // terminals in no space go to a group named after the machine; terminals on
 // machines the core added (`studio/t7`) go under that machine.
 
+import { coreStartKinds } from "../../shared/new-agent";
+import { openCodeSessionFromArgv } from "../../shared/chat/agents/opencode-locate";
 import { isGrokSessionID, isValidSessionID } from "../../shared/chat/locator";
 import { isCoreGeneration } from "../../shared/chat/core-folder-lookup";
 import { coreFolderKinds, isAmbiguousSession } from "../../shared/chat/core-pane-session";
@@ -22,10 +24,10 @@ import { codexResumeArgvID } from "../../shared/codex-start";
 /** Which agent runs in a terminal, from what runs in it now. */
 export const CoreAgentKind = {
   /** The kinds the app knows by name. */
-  known: ["claude", "codex", "grok", "cursor"] as readonly string[],
+  known: [...coreStartKinds, "cursor"] as readonly string[],
 
   /**
-   * `claude`, `codex`, `grok` or `cursor`, from the foreground process (its name, argv[0], or for a script host
+   * A known agent from the foreground process (its name, argv[0], or for a script host
    * such as node the script it runs), then the program's 7501 `app`; undefined for anything else (a shell, vim).
    * A process is Cursor's agent by a name that starts with `cursor-agent`, or as `cursor agent` (the Cursor app's
    * launcher with `agent`); `cursor` alone is the editor. A bare `agent` is not Cursor's (Grok Build installs
@@ -97,6 +99,9 @@ export const CoreAgentKind = {
         // `--no-daemon` before or after the id (codex-start.ts codexResumeArgvID).
         id = codexResumeArgvID(argv) ?? undefined;
         break;
+      case "opencode":
+      case "kilo":
+        return openCodeSessionFromArgv(argv, kind) ?? undefined;
       case "grok":
         // `grok -r <id>`, `--resume <id>`, `--resume=<id>`; `--resume` also takes a title, which is no id.
         argv.forEach((word, index) => {

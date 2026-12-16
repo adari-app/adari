@@ -123,7 +123,7 @@ describe("the host channels", () => {
     state.handlers.clear();
     registerIpc({
       info: { passwordStorage: book.passwordsAvailable() } as never,
-      hosts: { list: () => [], refreshAll: async () => [] } as never,
+      hosts: { list: () => [], backend: () => null, refreshAll: async () => [] } as never,
       terminals: {} as never,
       chat: {} as never,
       changes: {} as never,
@@ -148,10 +148,17 @@ describe("the host channels", () => {
 
   it("check the sender and the request on every host channel", () => {
     const invoke = boundary(setup().book);
-    for (const channel of [IPC.hostsAdd, IPC.hostsUpdate, IPC.hostsSettings, IPC.hostsRemove, IPC.hostsRetry]) {
+    for (const channel of [IPC.hostsDiscover, IPC.hostsAdd, IPC.hostsUpdate, IPC.hostsSettings, IPC.hostsRemove, IPC.hostsRetry]) {
       expect(() => invoke(channel, request, { ...trusted, senderFrame: { url: "https://untrusted.invalid/" } })).toThrow("untrusted sender");
       expect(() => invoke(channel, undefined)).toThrow("bad request");
     }
+  });
+
+  it("rejects arbitrary discovery sources and malformed SSH settings", () => {
+    const invoke = boundary(setup().book);
+    expect(() => invoke(IPC.hostsDiscover, "shell")).toThrow("bad request");
+    expect(() => invoke(IPC.hostsAdd, { ...request, useSshAgent: "yes" })).toThrow("bad request");
+    expect(() => invoke(IPC.hostsAdd, { ...request, proxyJump: "bad;host" })).toThrow(/jump hosts/);
   });
 
   it("an unknown id changes nothing; settings never carry a secret", () => {

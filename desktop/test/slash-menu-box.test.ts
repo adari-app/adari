@@ -20,6 +20,7 @@ vi.mock("react", async (importOriginal) => {
   return { ...actual, ...fakeReact, default: { ...actual, ...fakeReact } };
 });
 
+const { ChatView } = await import("../src/renderer/chat/ChatView");
 const { Composer } = await import("../src/renderer/components/MainPane");
 const { composerDrafts, draftKey } = await import("../src/renderer/components/composer-drafts");
 const { pendingMessages } = await import("../src/renderer/chat/chat-state");
@@ -110,6 +111,204 @@ function box(agent: string | null) {
   const marked = () => rowNames()[rows().findIndex((row) => row.props["className"] === "sm-row on")];
   return { ui, value, type, typeOn, press, release, blur, menu, rows, rowNames, marked };
 }
+
+describe("file mentions alongside slash commands", () => {
+  it("filters, navigates, picks, and consumes held Return without sending", async () => {
+    const files = vi.fn(async () => ["a.ts", "src/b.ts", "c.md"]);
+    window.herdrDesktop.fileIndex = files;
+    const b = box("claude");
+    b.typeOn("a@b ");
+    expect(files).not.toHaveBeenCalled();
+    b.typeOn("@");
+    await flush();
+    expect(b.rowNames()).toEqual(["a.ts", "b.ts", "c.md"]);
+    b.press("ArrowUp");
+    expect(b.marked()).toBe("c.md");
+    b.press("ArrowDown");
+    b.press("ArrowDown");
+    expect(b.press("Enter", { nativeEvent: { isComposing: true } }).defaultPrevented).toBe(false);
+    expect(b.press("Enter").defaultPrevented).toBe(true);
+    expect(b.value()).toBe("a@b @src/b.ts ");
+    expect(b.press("Enter", { repeat: true }).defaultPrevented).toBe(true);
+    b.release("Enter");
+    b.typeOn("@a");
+    await flush();
+    expect(b.press("Tab").defaultPrevented).toBe(true);
+    expect(b.value()).toBe("a@b @src/b.ts @a.ts ");
+    b.typeOn("@");
+    await flush();
+    (b.rows()[2]!.props.onClick as () => void)();
+    expect(b.value()).toContain("@c.md ");
+    b.typeOn("@");
+    expect(b.press("Escape").defaultPrevented).toBe(true);
+    expect(b.rows()).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(sent).toEqual([]);
+    b.ui.unmount();
+  });
+
+  it("ignores paste and composition and drops late results on blur", async () => {
+    const files = vi.fn(async () => ["file"]);
+    window.herdrDesktop.fileIndex = files;
+    const b = box("claude");
+    const change = find(b.ui.tree, "textarea")!.props.onChange as (event: object) => void;
+    for (const nativeEvent of [{ isComposing: true }, { inputType: "insertFromPaste" }]) {
+      change({ target: { value: "@" }, nativeEvent });
+      b.type("");
+    }
+    expect(files).not.toHaveBeenCalled();
+    b.typeOn("@");
+    b.blur();
+    await flush();
+    expect(b.rows()).toEqual([]);
+    b.type("");
+    b.typeOn("/comp");
+    expect(b.marked()).toBe("/compact");
+    b.ui.unmount();
+  });
+
+  it("opens the File Mention menu on type-to-focus @ for empty and whitespace-terminated drafts, but not on restored or pasted drafts", async () => {
+    const files = vi.fn(async () => ["src/foo.ts", "src/bar.ts"]);
+    const keyListeners: ((event: unknown) => void)[] = [];
+    const doc = {
+      activeElement: null as unknown,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    const neutral = { tagName: "DIV", isContentEditable: false, closest: () => null };
+    const caretCalls: [number, number][] = [];
+    const fakeTextarea = {
+      tagName: "TEXTAREA",
+      disabled: false,
+      readOnly: false,
+      style: {} as Record<string, string>,
+      scrollHeight: 24,
+      focus: () => {
+        doc.activeElement = fakeTextarea;
+      },
+      setSelectionRange: (start: number, end: number) => {
+        caretCalls.push([start, end]);
+      },
+      closest: () => null,
+    };
+    const fakeArea = {
+      querySelector: (selector: string) => (selector === ".cmp textarea" ? fakeTextarea : null),
+    };
+    const fakeChatRoot = {
+      isConnected: true,
+      closest: (selector: string) => (selector === ".chat-area" ? fakeArea : null),
+    };
+
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("requestAnimationFrame", (fn: () => void) => fn());
+    vi.stubGlobal("window", {
+      innerHeight: 900,
+      addEventListener: (type: string, fn: (event: unknown) => void) => {
+        if (type === "keydown") keyListeners.push(fn);
+      },
+      removeEventListener: (type: string, fn: (event: unknown) => void) => {
+        const at = keyListeners.indexOf(fn);
+        if (type === "keydown" && at >= 0) keyListeners.splice(at, 1);
+      },
+      getSelection: () => ({ isCollapsed: true, toString: () => "" }),
+      herdrDesktop: {
+        sendToPane: (_h: string, _p: string, text: string) => {
+          sent.push(text);
+          return Promise.resolve();
+        },
+        slashEntries: () => Promise.resolve(null),
+        fileIndex: files,
+        copyText: () => undefined,
+        openChat: () => undefined,
+        closeChat: () => undefined,
+        setChatFollowing: () => undefined,
+        onChatUpdate: () => () => undefined,
+      },
+    });
+
+    const host = hostOf("claude");
+    const row = rowOf("claude");
+    const composerHost = new HookHost(Composer as (props: object) => unknown, { host, row });
+    composerHost.render();
+    (find(composerHost.tree, "textarea")!.props.ref as { current: unknown }).current = fakeTextarea;
+    composerHost.render();
+
+    const chatComponent = (typeof ChatView === "function" ? ChatView : (ChatView as unknown as { type: (props: object) => unknown }).type) as (props: object) => unknown;
+    const chatHost = new HookHost(chatComponent, { host, row, keysActive: true, covered: false, mac: true });
+    try {
+      chatHost.render();
+      const chatRootEl = elements(chatHost.tree).find((el) => el.type === "div" && typeof el.props.ref === "object" && el.props.ref !== null);
+      (chatRootEl!.props.ref as { current: unknown }).current = fakeChatRoot;
+
+      const rowsOf = () =>
+        elements(composerHost.tree)
+          .filter((e) => e.type === "div" && typeof e.props["className"] === "string" && (e.props["className"] as string).startsWith("sm-row"))
+          .map((r) => (elements(r).find((e) => e.props["className"] === "sm-n")?.props["children"] as string) ?? "");
+      const textareaEl = () => find(composerHost.tree, "textarea")!;
+      const dispatchKey = (keyChar: string) => {
+        const event = {
+          key: keyChar,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          shiftKey: false,
+          isComposing: false,
+          preventDefault: vi.fn(),
+        };
+        for (const listener of keyListeners.slice()) listener(event);
+        return event;
+      };
+
+      // 1. Empty draft: click non-editable area, type @ via type-to-focus, then f directly in textarea.
+      doc.activeElement = neutral;
+      const atEvent = dispatchKey("@");
+      expect(atEvent.preventDefault).toHaveBeenCalledOnce();
+      expect(doc.activeElement).toBe(fakeTextarea);
+      expect(textareaEl().props["value"]).toBe("@");
+      expect(caretCalls.at(-1)).toEqual([1, 1]);
+      await flush();
+      expect(files).toHaveBeenCalledTimes(1);
+      expect(rowsOf()).toEqual(["foo.ts", "bar.ts"]);
+
+      (textareaEl().props["onChange"] as (e: unknown) => void)({ target: { value: "@f", selectionStart: 2 }, nativeEvent: { inputType: "insertText", isComposing: false } });
+      await flush();
+      expect(textareaEl().props["value"]).toBe("@f");
+      expect(rowsOf()).toEqual(["foo.ts"]);
+
+      // 2. Whitespace-terminated draft: blur back to neutral area and type @ via type-to-focus.
+      (textareaEl().props["onBlur"] as () => void)();
+      await flush();
+      files.mockClear();
+      composerDrafts.edit(key, "review ");
+      doc.activeElement = neutral;
+      const wsEvent = dispatchKey("@");
+      expect(wsEvent.preventDefault).toHaveBeenCalledOnce();
+      expect(textareaEl().props["value"]).toBe("review @");
+      expect(caretCalls.at(-1)).toEqual([8, 8]);
+      await flush();
+      expect(files).toHaveBeenCalledTimes(1);
+      expect(rowsOf()).toEqual(["foo.ts", "bar.ts"]);
+
+      // 3. Restored draft and pasted text must NOT open the @ mention menu.
+      (textareaEl().props["onBlur"] as () => void)();
+      files.mockClear();
+      composerDrafts.edit(key, "@restored");
+      await flush();
+      expect(files).not.toHaveBeenCalled();
+      expect(rowsOf()).toEqual([]);
+
+      composerDrafts.edit(key, "");
+      (textareaEl().props["onChange"] as (e: unknown) => void)({ target: { value: "@", selectionStart: 1 }, nativeEvent: { inputType: "insertFromPaste", isComposing: false } });
+      await flush();
+      expect(files).not.toHaveBeenCalled();
+      expect(rowsOf()).toEqual([]);
+    } finally {
+      chatHost.unmount();
+      composerHost.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe("the menu opens and closes", () => {
   it('opens on "/" typed first into the empty box with the built-in rows at once, and asks main only then', async () => {

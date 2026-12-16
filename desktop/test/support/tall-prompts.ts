@@ -1,6 +1,6 @@
 // Claude Code's approval frames taller than the card's 40-line read, drawn
 // as Claude Code 2.1.303 draws them (the live fixtures' shape:
-// Tests/HerdrCompanionTests/Fixtures/Live/
+// Fixtures/Live/
 // claude-2.1.303-bash-dialog.txt and claude-2.1.303-write-dialog.txt, 131
 // cells wide): the transcript above, the full-width rule, the section header,
 // the Tip and the description (Bash) or the file (Edit), the body between two

@@ -4,8 +4,10 @@
 // sender is this app's own page. Nothing else crosses: no generic invoke,
 // no Node in the renderer (contextIsolation on, sandbox on, nodeIntegration off).
 
+import type { CatalogState } from "./dynamic-catalog";
 import type { AgyCommandAnswer, AgyStatusRow } from "./agy-input";
 export type { AgyCommandAnswer } from "./agy-input";
+import type { MachineBackendKind, MachineBackendPreference, MachineDoctorReport } from "./backends/types";
 import type { SessionTopology } from "../main/herdr/wire";
 import type { SendBinding } from "./send-binding";
 import type { RestartBinding } from "./agent-restart";
@@ -19,6 +21,7 @@ import type { FolderListing } from "./folder-browse";
 import type { FollowedSession } from "./pane-life";
 import type { NewAgentRequest, NewAgentResult } from "../main/herdr/new-agent";
 import type { NewAgentProgress } from "./new-agent";
+import type { FanoutBrief, FanoutMergeConflictCheck, FanoutMergeResult, FanoutPinnedMergeBranch, FanoutRepoPreflight, FanoutRun } from "./fanout";
 import type { CatalogAgent, CatalogView } from "./model-catalog";
 import type { ModelPick } from "./model-choices";
 import type { NewWorkspaceRequest, NewWorkspaceResult } from "./new-workspace";
@@ -48,15 +51,17 @@ import type { AgentUpdateAnswer, AgentUpdateRequest } from "./agent-update";
 import type { HostIntegrations, IntegrationBinding, IntegrationInstallReply, IntegrationUpdateAllReply } from "./integrations";
 import type { HostStartScreens } from "./prompt/start-screen";
 import type { NeedsYouReport, NotifyDelivery, NotifySettings } from "./needs-notify";
+import type { UsageDeckPrefs, UsageDeckSnapshot, UsageSnapshotRequest } from "./usage-quota";
 
 export const IPC = {
   appInfo: "herdr:app-info",
   hostsList: "herdr:hosts-list",
-  hostsRefresh: "herdr:hosts-refresh",
   hostsChanged: "herdr:hosts-changed",
+  hostsDiscover: "herdr:hosts-discover",
   hostsAdd: "herdr:hosts-add",
   hostsRemove: "herdr:hosts-remove",
   hostsPickKey: "herdr:hosts-pick-key",
+  hostsDoctor: "herdr:hosts-doctor",
   hostsUpdate: "herdr:hosts-update",
   hostsSettings: "herdr:hosts-settings",
   hostsRetry: "herdr:hosts-retry",
@@ -124,6 +129,11 @@ export const IPC = {
   ghosttyOpen: "herdr:ghostty-open",
   startCommands: "herdr:start-commands",
   newAgent: "herdr:new-agent",
+  fanoutPreflight: "herdr:fanout-preflight",
+  fanoutCreate: "herdr:fanout-create",
+  fanoutInspect: "herdr:fanout-inspect",
+  fanoutCheckMerge: "herdr:fanout-check-merge",
+  fanoutMergeBack: "herdr:fanout-merge-back",
   /** New agent's progress to the page that asked (shared/new-agent.ts NewAgentProgress): a step's line, and its pane once made. */
   newAgentProgress: "herdr:new-agent-progress",
   /** The page put a New agent's pane on screen (its start id): the record's shown; nothing goes to any machine. */
@@ -142,6 +152,8 @@ export const IPC = {
   agyCompactOverrideChanged: "herdr:agy-compact-override-changed",
   modelPick: "herdr:model-pick",
   newWorkspace: "herdr:new-workspace",
+  fileIndex: "herdr:file-index",
+  listeningPorts: "herdr:listening-ports",
   /** The folders in one folder on a machine (the folder field's list), and This Mac's folder window. */
   folderBrowse: "herdr:folder-browse",
   folderPick: "herdr:folder-pick",
@@ -153,6 +165,8 @@ export const IPC = {
   changesDiff: "herdr:changes-diff",
   changesOverview: "herdr:changes-overview",
   changesClose: "herdr:changes-close",
+  /** Main to renderer: debounced push notification when `.git/index` or `.git/HEAD` changed on a watched repo. */
+  changesUpdated: "herdr:changes-updated",
   awayState: "herdr:away-state",
   awayUpdate: "herdr:away-update",
   awayShown: "herdr:away-shown",
@@ -194,8 +208,17 @@ export const IPC = {
   agentUpdateRun: "herdr:agent-update-run",
   /** About's Open-source licenses (no arguments): the notices file the app ships, opened. */
   openLicenses: "herdr:open-licenses",
-  /** A link in Chat or the Terminal, opened in the default browser (http and https only, checked in main). */
+  /**
+   * A link in Chat or the Terminal, opened in the default browser (http and https only, checked in main), with the
+   * machine whose screen showed it: another machine's localhost link opens through a port forward (link-router.ts).
+   */
   openLink: "herdr:open-link",
+  /** Stop one port forward (machine id, remote port): true when there was one. */
+  portForwardStop: "herdr:port-forward-stop",
+  /** The live port forwards (no arguments). */
+  portForwardList: "herdr:port-forward-list",
+  /** Main to the page: a link opened through a port forward, or why it could not be (PortForwardNotice). */
+  portForwardNotice: "herdr:port-forward-notice",
   /**
    * About's Report a problem and Send feedback (which one only: "problem" or "feedback"; no address crosses):
    * main builds the new GitHub issue's address and opens it in the default browser.
@@ -214,6 +237,10 @@ export const IPC = {
    */
   checkForUpdates: "herdr:check-for-updates",
   /** The app's own update state (src/shared/updates.ts UpdateView), and each change of it. */
+  catalogState: "herdr:catalog-state",
+  catalogChanged: "herdr:catalog-changed",
+  setCatalogAutoRefresh: "herdr:catalog-auto-refresh",
+  refreshCatalogNow: "herdr:catalog-refresh",
   updateState: "herdr:update-state",
   updateChanged: "herdr:update-changed",
   /** The pill's and Settings' Download (no arguments): your click, never automatic. */
@@ -244,10 +271,79 @@ export const IPC = {
   notifyDelivery: "herdr:notify-delivery",
   /** Settings' Open Notification Settings (no arguments): main opens macOS's Notifications pane, its one fixed address. */
   notifyOpenSystemSettings: "herdr:notify-open-system-settings",
+  /** On-demand Multi-Host Subscription Usage & Quota Deck snapshot ({ force?: boolean; cachedOnly?: boolean }). */
+  usageSnapshot: "usage:snapshot",
+  /** Optional HTTP/HTTPS JSON v1 quota feed URL: read (no args) and save/clear (string | null). */
+  usageFeedUrl: "usage:feed-url",
+  usageFeedUrlSet: "usage:feed-url-set",
+  /** Persisted Usage Deck preferences (hideEmails, providers, nicknames, hidden accounts, extra profiles, auto-refresh). */
+  usagePrefs: "usage:prefs",
+  usagePrefsSet: "usage:prefs-set",
+  /** Main to renderer: background 15-minute Usage Deck refresh snapshot. */
+  usageUpdated: "usage:updated",
+  /** Renderer to main: dynamic window title reflecting active workspace/pane. */
+  windowTitle: "herdr:window-title",
+  /** Renderer to main: reload window command from Command Palette. */
+  windowReload: "herdr:window-reload",
+  /** Main to renderer: Hold Cmd+Q quit guard overlay state when agents are working. */
+  quitGuardState: "herdr:quit-guard-state",
+  /** Main to renderer: quiet banner after automatic renderer crash/unresponsive recovery. */
+  recoveryNotice: "herdr:recovery-notice",
+  /** Read-only check for mosh-server and Homebrew availability on This Mac. */
+  moshStatus: "mosh:status",
+  /** Explicit user-initiated Homebrew install of mosh on This Mac. */
+  moshInstall: "mosh:install",
 } as const;
+
+export type LoopbackFamily = "ipv4" | "ipv6";
+
+export interface ListeningPort {
+  readonly port: number;
+  readonly host: string;
+  readonly family?: LoopbackFamily;
+  readonly process: string | null;
+  readonly pid: number | null;
+}
 
 /** "local": This Mac, built in and reached with no SSH. */
 export type HostKind = "demo" | "ssh" | "local";
+
+/** Where a clicked link was shown: a chat reply, a terminal's text, or a program's own terminal hyperlink (OSC 8). */
+export type LinkSource = "chat" | "terminal" | "osc8";
+
+/**
+ * The machine whose screen showed a link, so another machine's localhost link opens that machine's port (through a
+ * forward), never this Mac's. No machine: a localhost link is not opened.
+ */
+export interface LinkContext {
+  readonly hostId?: string;
+  readonly source?: LinkSource;
+}
+
+/** One live port forward: a machine's loopback port reached at localhost:localPort on this Mac. */
+export interface PortForwardView {
+  readonly hostId: string;
+  readonly hostLabel: string;
+  readonly remotePort: number;
+  readonly localPort: number;
+  /** Whether it listens on the same port as the remote one (else the port was busy here). */
+  readonly samePort: boolean;
+  /** Live connections. */
+  readonly sockets: number;
+}
+
+/** What became of a localhost link opened through a forward: the toast's words and actions. */
+export type PortForwardNotice =
+  | {
+      readonly kind: "forwarded";
+      readonly hostId: string;
+      readonly hostLabel: string;
+      readonly remotePort: number;
+      readonly localPort: number;
+      /** The address opened on this Mac (Copy). */
+      readonly forwardedUrl: string;
+    }
+  | { readonly kind: "failed"; readonly message: string };
 
 /**
  * "Open in Ghostty" for one pane (src/main/ghostty.ts): hidden when Ghostty is
@@ -368,7 +464,19 @@ export interface AgyCompactOverrideChange {
   readonly view: AgyCompactOverrideView;
 }
 
+export interface MoshStatus {
+  readonly installed: boolean;
+  readonly path: string | null;
+  readonly version: string | null;
+  readonly brewAvailable: boolean;
+  readonly installInProgress: boolean;
+  readonly lastError: string | null;
+  /** Verified phone-reachable local addresses/hostnames for This Mac, when available. */
+  readonly localAddresses?: readonly string[];
+}
+
 export interface HostView {
+  readonly metrics?: import("./host-pressure").HostMetrics;
   readonly id: string;
   readonly name: string;
   readonly kind: HostKind;
@@ -449,6 +557,12 @@ export interface HostView {
    * reachable (a demo machine).
    */
   readonly sharedSidebar?: SharedSidebarRead;
+  /** Resolved active backend kind for this machine ("herdr", "tmux", or "ssh"). */
+  readonly activeBackend?: MachineBackendKind;
+  /** User backend preference ("auto", "herdr", "tmux", or "ssh"). */
+  readonly backendPreference?: MachineBackendPreference;
+  /** Latest read-only Machine Doctor report collected for this machine, if any. */
+  readonly doctor?: MachineDoctorReport;
 }
 
 /** One read of a machine's shared sidebar file (HostView.sharedSidebar). */
@@ -486,12 +600,31 @@ export interface AppInfo {
   readonly updates: { readonly enabled: boolean; readonly feedUrl: string };
   /** Whether a password can be saved here (safeStorage can encrypt); a key file works either way. */
   readonly passwordStorage: boolean;
+  readonly sshAgentAvailable?: boolean;
   /** The commit the app was built from (git's short hash, set by scripts/build.mjs); null: not known. */
   readonly commit?: string | null;
+  /** Verified phone-reachable local addresses/hostnames for This Mac (macOS, non-demo only). */
+  readonly thisMacAddresses?: readonly string[];
 }
 
 /** How a machine signs in: a password (the default, as the iPhone app), or a private key file. */
 export type SshAuthMethod = "password" | "key";
+
+export type DiscoverySource = "ssh" | "tailscale";
+export interface DiscoveredMachine {
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  backendPreference: "auto";
+  proxyJump?: string;
+  keyPath?: string;
+  isSelf?: boolean;
+  alreadyAdded: boolean;
+  online?: boolean;
+  os?: string;
+}
+export type DiscoveryResult = { available: true; machines: DiscoveredMachine[] } | { available: false; reason: string };
 
 export interface AddHostRequest {
   readonly name: string;
@@ -499,9 +632,13 @@ export interface AddHostRequest {
   readonly port: number;
   readonly username: string;
   readonly auth: SshAuthMethod;
+  readonly proxyJump?: string;
+  readonly useSshAgent?: boolean;
   /** The key file's path (key file only; ignored for a password). */
   readonly keyPath: string;
   readonly herdrSession: string;
+  /** Optional backend preference ("auto", "herdr", "tmux", or "ssh"); defaults to "auto". */
+  readonly backendPreference?: MachineBackendPreference;
   /**
    * The password, or the key file's passphrase ("" for none). Crosses once,
    * to be saved encrypted in the main process; never sent back. null keeps
@@ -523,8 +660,12 @@ export interface HostSettings {
   readonly port: number;
   readonly username: string;
   readonly auth: SshAuthMethod;
+  readonly proxyJump?: string;
+  readonly useSshAgent?: boolean;
   readonly keyPath: string;
   readonly herdrSession: string;
+  /** Saved backend preference ("auto", "herdr", "tmux", or "ssh"). */
+  readonly backendPreference?: MachineBackendPreference;
   /** A password (or the key's passphrase) is saved for this machine. */
   readonly secretSaved: boolean;
 }
@@ -820,6 +961,12 @@ export interface ClipboardFiles {
 }
 
 /** One agent's Changes as the main process read them (the page makes the rows: shared/changes/content.ts). */
+export interface ChangesUpdatedEvent {
+  readonly hostId: string;
+  readonly paneId: string;
+  readonly folder: string;
+}
+
 export interface ChangesAgentResult {
   readonly hostId: string;
   readonly paneId: string;
@@ -912,16 +1059,48 @@ export type AppCommand =
    * Settings in the main window: the app menu's Settings… (File menu on Windows and Linux) toggles it
    * as ⌘, does; the captures open it at a section, or close it.
    */
-  | { readonly id: string; readonly type: "settings"; readonly open: boolean | "toggle"; readonly section?: SettingsSection };
+  | { readonly id: string; readonly type: "settings"; readonly open: boolean | "toggle"; readonly section?: SettingsSection }
+  /** Usage & Quotas Deck modal opened or closed (e.g. from the macOS menu bar item). */
+  | { readonly id: string; readonly type: "usage"; readonly open: boolean };
 
 /** The id the page acknowledges once it has mounted and shown its first hosts. */
 export const RENDERER_READY = "ready";
 
+export interface FanoutRunRequest {
+  readonly hostId: string;
+  readonly runId: string;
+}
+
+export interface FanoutMergeRequest extends FanoutRunRequest {
+  readonly selectionGeneration: number;
+  readonly baseSha: string;
+  readonly targets: readonly Required<FanoutPinnedMergeBranch>[];
+}
+
+/** Run-bound guard for bulk Stop all: Esc goes only while the live pane still matches this exact bound working run. */
+export interface StopRunGuard {
+  readonly connection: number;
+  readonly run?: { readonly connection: number; readonly arrival: number };
+  readonly terminalID: string;
+  readonly kind: string;
+  readonly session: string | null;
+  readonly episode: {
+    readonly status: "working";
+    readonly seq: string | null;
+    readonly since: string | null;
+  };
+}
+
 export interface HerdrDesktopBridge {
+  fanoutPreflight(request: { readonly hostId: string; readonly repoPath: string }): Promise<FanoutRepoPreflight>;
+  fanoutCreate(brief: FanoutBrief): Promise<FanoutRun>;
+  fanoutInspect(request: FanoutRunRequest & { readonly patchLaneId?: string; readonly dismiss?: true }): Promise<FanoutRun & { readonly patch?: string }>;
+  fanoutCheckMerge(request: FanoutMergeRequest): Promise<FanoutMergeConflictCheck>;
+  fanoutMergeBack(request: FanoutMergeRequest & { readonly cleanupAfterMerge: boolean }): Promise<FanoutMergeResult>;
   appInfo(): Promise<AppInfo>;
   listHosts(): Promise<HostView[]>;
-  refreshHosts(): Promise<HostView[]>;
   onHostsChanged(listener: (hosts: HostView[]) => void): () => void;
+  discoverMachines?(source: DiscoverySource): Promise<DiscoveryResult>;
   addHost(request: AddHostRequest): Promise<HostView[]>;
   /** Saves an edited machine; it reconnects with the new settings. */
   updateHost(request: EditHostRequest): Promise<HostView[]>;
@@ -939,6 +1118,7 @@ export interface HerdrDesktopBridge {
   /** Cancel. Nothing is stored; the machine waits for Try again. Only for the question still open. */
   cancelHostKey(hostId: string, questionId: string): Promise<HostView[]>;
   pickKeyFile(): Promise<string | null>;
+  checkHostDoctor?(hostId: string): Promise<MachineDoctorReport>;
   openTerminal(request: TerminalOpenRequest): Promise<{ sessionId: string }>;
   /** Text (UTF-8 encoded in main) or raw bytes, 1 to 64 (a legacy X10 mouse report). */
   terminalInput(sessionId: string, data: string | Uint8Array): void;
@@ -986,7 +1166,7 @@ export interface HerdrDesktopBridge {
    * (src/main/herdr/stop.ts). Resolves with the note to show under the box, or
    * null when Escape went.
    */
-  stopAgent(hostId: string, paneId: string, binding: StopBinding): Promise<string | null>;
+  stopAgent(hostId: string, paneId: string, binding: StopBinding, guard?: StopRunGuard): Promise<string | null>;
   /**
    * A press while neither Herdr nor the last read showed
    * working: one fresh read of Claude Code's screen, and one Esc only when its
@@ -1127,6 +1307,8 @@ export interface HerdrDesktopBridge {
   writeSharedSidebar?(hostId: string, place: string, arrangement: SharedArrangement, intent: SharedWriteIntent): Promise<SharedSidebarWriteReply>;
   /** Update after its confirmation: a shell tab on the machine with the command typed (agent-update.ts). */
   runAgentUpdate?(hostId: string, request: AgentUpdateRequest): Promise<AgentUpdateAnswer>;
+  fileIndex?(hostId: string, paneId: string): Promise<string[]>;
+  listeningPorts?(hostId: string): Promise<ListeningPort[]>;
   /**
    * The folders directly in `directory` on the machine (as typed, ending in "/"; "~/" is its home),
    * for New workspace's and New agent's folder field; read only. Absent in older test bridges.
@@ -1184,6 +1366,8 @@ export interface HerdrDesktopBridge {
   changesOverview(hostId: string): Promise<ChangesOverviewHost | null>;
   /** Ends this window's Changes reads (the view closed). */
   closeChanges(): void;
+  /** Push notification when `.git/index` or `.git/HEAD` changed on the watched Changes repo (absent in older fakes). */
+  onChangesUpdated?(listener: (event: ChangesUpdatedEvent) => void): () => void;
   /** The pane the window shows (null: none): its tab's layout comes on onLayoutUpdate, and again whenever it changes. */
   watchLayout(hostId: string | null, paneId: string | null): void;
   onLayoutUpdate(listener: (event: LayoutUpdateEvent) => void): () => void;
@@ -1248,13 +1432,24 @@ export interface HerdrDesktopBridge {
   deleteUploadsNow(hostId: string): Promise<UploadsDeleteResult>;
   /** Settings' Check for Updates…: asks the feed now; the outcome in words (no dialog: the page shows it). */
   checkForUpdates(): Promise<string>;
+  catalogState?(): Promise<CatalogState | null>;
+  onCatalogState?(listener: (state: CatalogState) => void): () => void;
+  setCatalogAutoRefresh?(on: boolean): Promise<CatalogState>;
+  refreshCatalogNow?(): Promise<CatalogState>;
   /** About's Open-source licenses: opens the notices file the app ships (null), or says why it did not. */
   openLicenses?(): Promise<string | null>;
   /**
    * A link in Chat or the Terminal opened in the default browser, never in the app's window; main
-   * opens only http and https (isSafeExternalUrl) and ignores anything else (absent in older tests).
+   * opens only http and https (isSafeExternalUrl) and ignores anything else (absent in older tests). `context` names
+   * the machine whose screen showed it: its localhost opens through a port forward.
    */
-  openLink?(url: string): void;
+  openLink?(url: string, context?: LinkContext): void;
+  /** Stop a port forward (the toast's Stop): true when there was one (absent in older fakes). */
+  stopPortForward?(hostId: string, remotePort: number): Promise<boolean>;
+  /** The live port forwards (absent in older fakes). */
+  listPortForwards?(): Promise<PortForwardView[]>;
+  /** A localhost link opened through a forward, or why not (absent in older fakes). */
+  onPortForwardNotice?(listener: (notice: PortForwardNotice) => void): () => void;
   /**
    * About's Report a problem and Send feedback: a new issue of Adari's GitHub repository, filled in by main, in the
    * default browser (src/main/feedback.ts). Only the kind crosses (absent in older tests).
@@ -1295,6 +1490,30 @@ export interface HerdrDesktopBridge {
   notifyDelivery?(): Promise<NotifyDelivery | null>;
   /** Open Notification Settings: macOS's Notifications pane, the address fixed in main (absent in older fakes). */
   openNotificationSettings?(): void;
+  /** On-demand Multi-Host Subscription Usage & Quota Deck snapshot (absent in older fakes). */
+  usageSnapshot?(request?: UsageSnapshotRequest): Promise<UsageDeckSnapshot>;
+  /** Configured optional HTTP/HTTPS JSON v1 quota feed URL, or null (absent in older fakes). */
+  usageFeedUrl?(): Promise<string | null>;
+  /** Saves or clears the optional HTTP/HTTPS JSON v1 quota feed URL (absent in older fakes). */
+  setUsageFeedUrl?(url: string | null): Promise<string | null>;
+  /** Reads persisted Usage Deck v2 preferences (absent in older fakes). */
+  usagePrefs?(): Promise<UsageDeckPrefs>;
+  /** Updates persisted Usage Deck v2 preferences (absent in older fakes). */
+  setUsagePrefs?(patch: Partial<UsageDeckPrefs>): Promise<UsageDeckPrefs>;
+  /** Subscribes to background Usage Deck refreshes (absent in older fakes). */
+  onUsageUpdated?(listener: (snapshot: UsageDeckSnapshot) => void): () => void;
+  /** Sets the native Electron window title dynamically (absent in older fakes). */
+  setWindowTitle?(title: string): void;
+  /** Reloads the main Electron window cleanly (absent in older fakes). */
+  reloadWindow?(): void;
+  /** Subscribes to Hold Cmd+Q quit guard overlay updates (absent in older fakes). */
+  onQuitGuardState?(listener: (state: { readonly visible: boolean; readonly workingCount: number }) => void): () => void;
+  /** Subscribes to renderer crash/unresponsive auto-recovery notices (absent in older fakes). */
+  onRecoveryNotice?(listener: (notice: { readonly reason: string; readonly atMs: number }) => void): () => void;
+  /** Read-only check for mosh-server and Homebrew availability on This Mac (null when unavailable, absent in older fakes). */
+  moshStatus?(): Promise<MoshStatus | null>;
+  /** Explicit user-initiated Homebrew install of mosh on This Mac (absent in older fakes). */
+  installMosh?(): Promise<MoshStatus>;
 }
 
 declare global {

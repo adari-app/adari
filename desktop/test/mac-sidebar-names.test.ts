@@ -134,8 +134,8 @@ describe("a machine's name before its badges", () => {
     expect(box).toMatch(/min-width: 0/);
     expect(box).toMatch(/flex-flow: row-reverse wrap/);
     expect(box).toMatch(/overflow: hidden/);
-    expect(rule(".host-h .hb > *")).toMatch(/height: 32px/);
-    expect(rule(".host-h")).toMatch(/height: 32px/);
+    expect(rule(".host-h .hb > *")).toMatch(/height: 28px/);
+    expect(rule(".host-h")).toMatch(/height: 28px/);
     const status = rule(".host-h .hs");
     expect(status).toMatch(/min-width: 0/);
     expect(status).toMatch(/text-overflow: ellipsis/);

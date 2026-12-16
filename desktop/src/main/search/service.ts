@@ -11,7 +11,7 @@
 
 import type { HostView } from "../../shared/ipc-contract";
 import { awayPanes, type AwayPane } from "../../shared/away/digest";
-import { SearchRun, type SearchRemote, type SearchUpdate } from "../../shared/search/runner";
+import { SearchRun, searchPublishIntervalMs, type SearchRemote, type SearchUpdate } from "../../shared/search/runner";
 import { SearchQuery, searchBounds } from "../../shared/search/search";
 import { buildGroups, emptySearchState, type SearchMacPhase, type SearchMacStatus, type SearchViewState } from "../../shared/search/view";
 import { sidebarInputFromTopology } from "../../shared/sidebar-model";
@@ -54,6 +54,9 @@ interface Session {
   last: string;
   /** The pause before the query's search starts. */
   timer: ReturnType<typeof setTimeout> | null;
+  /** Coalesces intermediate reading updates across machines before stringifying and sending over IPC. */
+  publishTimer: ReturnType<typeof setTimeout> | null;
+  lastPublishedAt: number | null;
 }
 
 /** Agent panes with no transcript to search. */
@@ -169,7 +172,7 @@ export class SearchService {
   private session(owner: SearchOwner): Session {
     let session = this.sessions.get(owner.id);
     if (session === undefined) {
-      session = { owner, query: null, macs: [], expanded: new Set(), last: "", timer: null };
+      session = { owner, query: null, macs: [], expanded: new Set(), last: "", timer: null, publishTimer: null, lastPublishedAt: null };
       this.sessions.set(owner.id, session);
     }
     return session;
@@ -252,7 +255,8 @@ export class SearchService {
       const phase: SearchMacPhase = update.phase === "reading" ? "searching" : update.phase;
       mac.status = { ...mac.status, phase, truncated: update.truncated, skippedPanes: update.skippedPanes };
       mac.update = update;
-      this.publish(session);
+      if (update.phase === "reading") this.publishThrottled(session);
+      else this.publish(session);
     });
     run.start();
   }
@@ -266,6 +270,8 @@ export class SearchService {
   private cancelAll(session: Session): void {
     if (session.timer !== null) clearTimeout(session.timer);
     session.timer = null;
+    if (session.publishTimer !== null) clearTimeout(session.publishTimer);
+    session.publishTimer = null;
     for (const mac of session.macs) this.cancel(mac);
   }
 
@@ -285,8 +291,31 @@ export class SearchService {
     };
   }
 
-  private publish(session: Session): void {
+  private publishThrottled(session: Session): void {
     if (session.owner.isDestroyed()) return;
+    const now = Date.now();
+    const elapsed = session.lastPublishedAt === null ? searchPublishIntervalMs : now - session.lastPublishedAt;
+    if (elapsed >= searchPublishIntervalMs) {
+      this.publish(session);
+      return;
+    }
+    if (session.publishTimer !== null) return;
+    const wait = Math.max(1, searchPublishIntervalMs - elapsed);
+    session.publishTimer = setTimeout(() => {
+      session.publishTimer = null;
+      if (this.sessions.get(session.owner.id) !== session) return;
+      this.publish(session);
+    }, wait);
+    (session.publishTimer as { unref?: () => void }).unref?.();
+  }
+
+  private publish(session: Session): void {
+    if (session.publishTimer !== null) {
+      clearTimeout(session.publishTimer);
+      session.publishTimer = null;
+    }
+    if (session.owner.isDestroyed()) return;
+    session.lastPublishedAt = Date.now();
     const state = this.view(session);
     const key = JSON.stringify(state);
     if (key === session.last) return;

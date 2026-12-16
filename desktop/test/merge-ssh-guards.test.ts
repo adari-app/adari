@@ -4,50 +4,25 @@
 // past its deadline) are never sent; the link Chat shares is left up and runs
 // the next command of each kind. A fake ssh2 client; no network, no SSH.
 
-import { EventEmitter } from "node:events";
-
 import type { Client } from "ssh2";
 import { describe, expect, it } from "vitest";
 
 import { SshTranscriptReader, cappedExec, execBounded } from "../src/main/chat/ssh-reader";
 import { CancelledError, withDeadline, type RemoteCommand } from "../src/shared/remote-command";
+import { FakeHostClient, FakeSshHost } from "./support/core-host-ssh";
 
-class FakeChannel extends EventEmitter {
-  readonly stderr = new EventEmitter();
-  closed = false;
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    queueMicrotask(() => this.emit("close"));
-  }
-}
-
-/** An SSH client whose SFTP setup waits until the test lets it finish. */
-class HeldSsh extends EventEmitter {
-  readonly commands: string[] = [];
-  ended = false;
-  private ready: ((error: Error | undefined, sftp: object) => void) | null = null;
-  sftp(cb: (error: Error | undefined, sftp: object) => void): void {
-    this.ready = cb;
-  }
-  get waiting(): boolean {
-    return this.ready !== null;
-  }
-  finishSetup(): void {
-    this.ready?.(undefined, {});
-  }
-  exec(command: string, cb: (error: Error | undefined, channel: FakeChannel) => void): void {
-    this.commands.push(command);
-    const channel = new FakeChannel();
-    cb(undefined, channel);
-    queueMicrotask(() => {
-      if (!channel.closed) channel.emit("data", Buffer.from("out"));
-      channel.close();
-    });
-  }
-  end(): void {
-    this.ended = true;
-  }
+/** Both commands must share the same pending authentication, with no SFTP dependency. */
+function heldClient() {
+  const host = new FakeSshHost(null, null);
+  host.serve = (_client, _command, channel) => {
+    channel.emit("data", Buffer.from("out"));
+    channel.finish(0);
+  };
+  const ssh = new FakeHostClient(host);
+  const connect = (): Promise<Client> => new Promise((resolve) => {
+    ssh.once("ready", () => resolve(ssh as unknown as Client));
+  });
+  return { ssh, connect };
 }
 
 const config = { host: "box", port: 22, username: "me", privateKeyPath: "/k", herdrSession: "default" };
@@ -59,19 +34,19 @@ const settle = async (): Promise<void> => {
 
 describe("both exec guards on one SSH reader", () => {
   it("a Changes command and an away/search command cancelled while the link is made are never sent", async () => {
-    const ssh = new HeldSsh();
-    const reader = new SshTranscriptReader(config, {} as never, { timeoutMs: 60_000, connect: async () => ssh as unknown as Client });
+    const { ssh, connect } = heldClient();
+    const reader = new SshTranscriptReader(config, {} as never, { timeoutMs: 60_000, connect });
     const away = new AbortController();
     const changes = new AbortController();
     const awayRun = reader.run(grep, 64, away.signal).catch((error: unknown) => error);
     const changesRun = reader.runReadOnlyCommand(gitStatus, 64, changes.signal).catch((error: unknown) => error);
     await settle();
-    expect(ssh.waiting).toBe(true);
+    expect(ssh.listenerCount("ready")).toBe(1);
     away.abort();
     changes.abort();
     expect(await awayRun).toBeInstanceOf(CancelledError);
     expect(((await changesRun) as Error).message).toBe("the command was cancelled");
-    ssh.finishSetup();
+    ssh.emit("ready");
     await settle();
     expect(ssh.commands).toEqual([]);
     expect(ssh.ended).toBe(false);
@@ -83,8 +58,8 @@ describe("both exec guards on one SSH reader", () => {
   });
 
   it("neither is sent once its deadline passed while the link was made", async () => {
-    const ssh = new HeldSsh();
-    const reader = new SshTranscriptReader(config, {} as never, { timeoutMs: 5, connect: async () => ssh as unknown as Client });
+    const { ssh, connect } = heldClient();
+    const reader = new SshTranscriptReader(config, {} as never, { timeoutMs: 5, connect });
     const awayRun = withDeadline(
       5,
       (signal) => reader.run(grep, 64, signal),
@@ -92,16 +67,15 @@ describe("both exec guards on one SSH reader", () => {
     ).catch((error: unknown) => error);
     const changesRun = reader.runReadOnlyCommand(gitStatus, 64).catch((error: unknown) => error);
     expect(((await awayRun) as Error).message).toBe("deadline");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    ssh.finishSetup();
+    expect(await changesRun).toMatchObject({ message: expect.stringContaining("did not finish within") });
+    ssh.emit("ready");
     await settle();
-    expect(await changesRun).toBeInstanceOf(Error);
     expect(ssh.commands).toEqual([]);
     reader.close();
   });
 
   it("cappedExec and execBounded send nothing for a signal already aborted", async () => {
-    const ssh = new HeldSsh();
+    const { ssh } = heldClient();
     const abort = new AbortController();
     abort.abort();
     await expect(cappedExec(ssh as unknown as Client, "true", 64, abort.signal)).rejects.toBeInstanceOf(CancelledError);

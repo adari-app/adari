@@ -14,7 +14,7 @@ import { demoHostIds, demoHosts, type DemoFixtures, type DemoHost } from "../src
 import { HerdrClient } from "../src/main/herdr/client";
 import { APIError, type SessionTopology } from "../src/main/herdr/wire";
 import { buildDesktopSidebar, type SidebarHost } from "../src/shared/desktop-sidebar";
-import { screenText } from "../src/shared/ghostty-screen";
+import { screenText } from "./support/ghostty-screen";
 import { parseReplay, replayDuration, screenLines } from "../src/shared/replay";
 import { desktopRoot, fixturesRoot } from "./support/swift-fixtures";
 

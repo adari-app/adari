@@ -4,8 +4,8 @@
 // mark is not on it), every other choice in the Terminal. The card opens with no choice selected: Return does nothing
 // until a button is pressed or selected. Its footer stays out of the general footers: the folder trust question and
 // the model switch confirmation stay as they were. The screens are recorded as text from a Claude Code 2.1.333 pane
-// (`W.recorded…`) or drawn from a picture (Tests/HerdrCompanionTests/Fixtures/ClaudeBackgroundWork, `W`); the same
-// cases and expected results as Tests/HerdrCompanionTests/CompanionClaudeBackgroundWorkTests.swift.
+// (`W.recorded…`) or drawn from a picture (Fixtures/ClaudeBackgroundWork, `W`); the same
+// cases and expected results as CompanionClaudeBackgroundWorkTests.swift.
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";

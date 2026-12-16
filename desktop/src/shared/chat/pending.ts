@@ -11,9 +11,12 @@
 // The rules:
 // - Each send has a baseline. Sent while Chat holds the pane's live
 //   transcript, it is what Chat showed then (its user messages and its last
-//   item); otherwise the first live timeline delivered after the send, which is
-//   never taken as the match. Only a message placed after the baseline counts;
-//   the clock slack applies on top of that.
+//   item); otherwise, if the first live timeline delivered after the send
+//   already holds an unclaimed matching message strictly newer than the send,
+//   it settles into it at once (oldest first, no negative slack); otherwise
+//   that first live timeline becomes its baseline so prior history stays
+//   excluded. Only a message placed after the baseline counts; the clock slack
+//   applies on top of that.
 // - A send made while the pane's own Chat said its session's transcript was
 //   not found (`noTranscript`, told by the sender; Pi and Claude Code name a
 //   session before they write its file with the first message): that file did
@@ -99,9 +102,10 @@ import type { SessionTopology } from "../../main/herdr/wire";
 import type { UnprovedSend } from "../drafts";
 import { agentKind, agentSession, runsAgent } from "../send-binding";
 import { interruptedThen, unwrapPasted } from "./claude-parser";
+import { queuedAs } from "../claude-queue-record";
 import { backstopMs, sendProofBoundMs, unansweredMessage, unsettledTexts } from "../claude-screen";
 import { ChatAttachmentText } from "./tools";
-import { isCommandRow, type ChatItem, type ChatTimeline, type ChatToolCall, type ChatUserMessage } from "./model";
+import { isCommandRow, type ChatItem, type ChatQueuePop, type ChatTimeline, type ChatToolCall, type ChatUserMessage } from "./model";
 
 /**
  * While the agent works, a bubble the transcript
@@ -241,6 +245,7 @@ interface Placed {
 
 /** A timeline flattened once: its items, your messages, and (only when asked for) your command rows, in order. */
 interface Flat {
+  readonly pops: readonly ChatQueuePop[];
   readonly items: readonly ChatItem[];
   readonly users: readonly Placed[];
   readonly rows: readonly Placed[];
@@ -255,7 +260,7 @@ function flatten(timeline: ChatTimeline, rows: boolean): Flat {
     if (item.type === "user") users.push({ message: item.value, index });
     else if (rows && shellRow(item)) shellRows.push({ message: shellMessage(item.value), index });
   });
-  return { items, users, rows: shellRows };
+  return { items, users, rows: shellRows, pops: timeline.queuePopped ?? [] };
 }
 
 /** What a bubble's end tells main: its kept copy (drafts.json) and its check, when it had them. */
@@ -268,12 +273,35 @@ function withoutChecking(item: PendingMessage): PendingMessage {
   return rest;
 }
 
+/** Small clock jitter allowed when matching an unseen named popAll at an unchanged anchor (never 120 s). */
+const popClockJitterSeconds = 2;
+/** Short-lived window for a consumed-pop credit after take-back retires a bubble before the feed polls its popAll. */
+const dismissedPopCreditMs = 15_000;
+/** Per pane, popAll ids remembered as already consumed by a dismissed-pop credit. */
+const consumedPopIdsKept = 64;
+
 /** What the chat held at (or first after) the send: only messages after it may be the match. */
 interface Baseline {
+  /** Queue records already present at send, or processed since then. */
+  readonly seenPops: Set<string>;
   /** Your messages it held. */
   readonly before: ReadonlySet<string>;
   /** Its last item; null for an empty chat. */
   readonly anchor: string | null;
+}
+
+/** Live pop baseline for a restored `sent` bubble once observed in its matching session. */
+interface PopBaseline {
+  readonly seenPops: Set<string>;
+  readonly anchor: string | null;
+}
+
+/** Short-lived credit for a bubble retired directly by take-back so its delayed popAll never consumes a newer resend. */
+interface DismissedPopCredit {
+  readonly text: string;
+  readonly sentAtMs: number;
+  readonly knownPops: ReadonlySet<string>;
+  readonly dismissedAtMs: number;
 }
 
 /** What a message carries besides its text. */
@@ -329,7 +357,35 @@ export function userMessages(timeline: ChatTimeline): ChatUserMessage[] {
 /** The baseline `flat` makes: your messages, and for a shell line (`shell`) your command rows too (`flat` has them). */
 function baselineOf(flat: Flat, shell: boolean): Baseline {
   const held = shell ? [...flat.users, ...flat.rows] : flat.users;
-  return { before: new Set(held.map((placed) => placed.message.id)), anchor: flat.items.at(-1)?.value.id ?? null };
+  return {
+    before: new Set(held.map((placed) => placed.message.id)),
+    anchor: flat.items.at(-1)?.value.id ?? null,
+    seenPops: new Set(flat.pops.map((pop) => pop.id)),
+  };
+}
+
+/** Herdr took it and nothing settled it: sent, or past its Return with its check still running; never a shell line. */
+export function mayBeQueued(item: PendingMessage): boolean {
+  if (item.shell !== undefined) return false;
+  return item.state === "sent" || (item.state === "sending" && item.checking === true);
+}
+
+/** A single pop takes one copy, or one contiguous run joined by Claude. Prefer the newest copy. */
+function poppedRun<T extends { readonly text: string }>(content: string, candidates: readonly T[]): readonly T[] {
+  if (candidates.length === 0 || content.trim() === "") return [];
+  const normalized = matchText(content);
+  const attachments = sentAttachments(content);
+  const lines = content.split(/\r\n?|\n/).length;
+  for (let end = candidates.length; end > 0; end -= 1) {
+    for (let start = end - 1; start >= Math.max(0, end - lines); start -= 1) {
+      const run = candidates.slice(start, end);
+      const texts = run.map((item) => item.text);
+      if (queuedAs(content, texts)) return run;
+      const joined = texts.join("\n");
+      if (normalized !== "" && normalized === matchText(joined) && attachmentsMatch(sentAttachments(joined), attachments)) return run;
+    }
+  }
+  return [];
 }
 
 /** `placed` after the baseline's anchor in `flat` (all of them when the anchor is no longer in the timeline). */
@@ -578,6 +634,12 @@ export class PendingMessages {
   private readonly returned = new Map<string, string[]>();
   /** Per bubble, its baseline once known. */
   private readonly baselines = new Map<string, Baseline>();
+  /** Per restored bubble, its live pop baseline once observed in its matching session. */
+  private readonly restoredPopBaselines = new Map<string, PopBaseline>();
+  /** Per pane, short-lived credits for bubbles retired directly by take-back before the feed polls their popAll. */
+  private readonly dismissedPopCredits = new Map<string, DismissedPopCredit[]>();
+  /** Per pane, popAll ids already consumed by a dismissed-pop credit (so replayed snapshots skip them). */
+  private readonly consumedPops = new Map<string, string[]>();
   /**
    * Where the file the followed chat was read from ended at each Send (its `rowFile` then; absent: not known, or a
    * bubble brought back after a relaunch). A message of yours whose line starts before that end, in that same file
@@ -597,7 +659,7 @@ export class PendingMessages {
   /** The newest bubbles the transcript settled (a receipt after that releases its ids at once), oldest first. */
   private readonly settledIds: string[] = [];
   /** The newest bubbles you took back yourself (Esc's take-back, Put back), oldest first; a send's timing reads it. */
-  private readonly takenBackIds: string[] = [];
+  private readonly takenBackIds: { id: string; popped: boolean }[] = [];
   /** The pane Chat follows now, its last live timeline, and the pane's terminal and session as the snapshots had them then. */
   /**
    * The pane Chat follows and its newest live timeline. `current`: that timeline has the transcript's newest rows at
@@ -707,6 +769,7 @@ export class PendingMessages {
     const gone = asked.filter(({ item }) => delivered.has(item.id)).map(({ item }) => item);
     for (const { id } of gone) {
       this.baselines.delete(id);
+      this.restoredPopBaselines.delete(id);
       this.fileAtSend.delete(id);
       this.anchored.delete(id);
       this.settledIds.push(id);
@@ -755,11 +818,11 @@ export class PendingMessages {
 
   /** Whether you took bubble `id` back yourself (one of the newest; not a bubble the app retired). */
   wasTakenBack(id: string): boolean {
-    return this.takenBackIds.includes(id);
+    return this.takenBackIds.some((entry) => entry.id === id);
   }
 
-  private tookBack(id: string): void {
-    this.takenBackIds.push(id);
+  private tookBack(id: string, popped = false): void {
+    this.takenBackIds.push({ id, popped });
     this.takenBackIds.splice(0, Math.max(0, this.takenBackIds.length - settledIdsKept));
   }
 
@@ -791,7 +854,9 @@ export class PendingMessages {
   add(key: string, text: string, nowMs: number, scope: PaneScope | null = null, noTranscript = false, kind: string | null = null): string {
     this.serial += 1;
     const id = `pending-${this.serial}`;
-    const followed = this.following?.key === key;
+    const followed =
+      this.following?.key === key &&
+      !(scope !== null && this.following.scope !== null && followedScopeChanged(this.following.scope, scope));
     const shell = shellCommand(text, kind);
     // Sent into the session this pane's own Chat shows cleared (its send's scope that session, its agent kind known):
     // it starts the conversation that replaces it, its baseline the cleared one (no rows).
@@ -803,7 +868,9 @@ export class PendingMessages {
       this.baselines.set(id, baselineOf(flatten(this.following!.timeline, shell !== null), shell !== null));
       // Claude Code's Sends only keep the mark; every other agent's settles as before.
       const file = this.following!.timeline.rowFile;
-      if (file !== undefined && kind === "claude") this.fileAtSend.set(id, { path: file.path, inode: file.inode, end: file.end, resets: file.resets });
+      if (file !== undefined && kind?.toLowerCase() === "claude") {
+        this.fileAtSend.set(id, { path: file.path, inode: file.inode, end: file.end, resets: file.resets });
+      }
     }
     this.dropped.delete(key);
     // A new send of these words has not come back yet.
@@ -833,7 +900,7 @@ export class PendingMessages {
   /** Herdr took it: a send made with no usable session is "Sent to the terminal" now, any other waits. */
   delivered(id: string): void {
     const index = this.items.findIndex((item) => item.id === id);
-    if (index < 0) return;
+    if (index < 0 || this.items[index]!.state !== "sending") return;
     this.items = this.items.map((item) => (item.id === id ? withoutChecking({ ...item, state: item.noSession === true ? "terminalOnly" : "sent" }) : item));
     this.changed();
   }
@@ -846,9 +913,9 @@ export class PendingMessages {
     const check = follow.check ?? undefined;
     const kept = follow.kept ?? undefined;
     if (!this.items.some((item) => item.id === id && item.state === "sending")) {
-      // The transcript settled it before its receipt came: its copy and its check are retired at once, so nothing is
-      // left to come back on a reload. A bubble gone another way (Put back, Dismiss, a take-back) is left as it was.
-      if (this.settledIds.includes(id) && !this.items.some((item) => item.id === id)) {
+      // A delivery or queue pull can precede its receipt. Retire the copy and check so it stays gone on reload.
+      const popped = this.takenBackIds.some((entry) => entry.id === id && entry.popped);
+      if ((this.wasSettled(id) || popped) && !this.items.some((item) => item.id === id)) {
         this.release([{ id, ...(kept === undefined ? {} : { kept }), ...(check === undefined ? {} : { check }) }]);
       }
       return;
@@ -915,7 +982,9 @@ export class PendingMessages {
     const bubble = this.items.find((item) => item.id === id && (item.state === "unconfirmed" || item.state === "inBox"));
     if (bubble === undefined) return false;
     this.baselines.delete(id);
+    this.restoredPopBaselines.delete(id);
     this.fileAtSend.delete(id);
+    this.anchored.delete(id);
     this.items = this.items.filter((item) => item.id !== id);
     this.release([bubble]);
     this.changed();
@@ -960,7 +1029,7 @@ export class PendingMessages {
       const id = `pending-${this.serial}`;
       const key = `${entry.hostId}/${entry.paneId}`;
       if (entry.history !== undefined) {
-        this.baselines.set(id, { before: emptyIDs, anchor: entry.history.anchor });
+        this.baselines.set(id, { before: emptyIDs, anchor: entry.history.anchor, seenPops: new Set() });
         this.anchored.add(id);
       }
       this.items = [
@@ -1001,7 +1070,9 @@ export class PendingMessages {
     const next = this.items.filter((item) => item.id !== id);
     if (next.length === this.items.length) return;
     this.baselines.delete(id);
+    this.restoredPopBaselines.delete(id);
     this.fileAtSend.delete(id);
+    this.anchored.delete(id);
     this.items = next;
     this.changed();
   }
@@ -1059,11 +1130,6 @@ export class PendingMessages {
 
   /** `observe`'s settling: the bubbles of `key` this live timeline holds go (shown with `shownScope`). */
   private settleOn(key: string, timeline: ChatTimeline, shownScope: PaneScope | null): void {
-    // A kept message waits only on its own session: a timeline of another (or, for one brought back, of a session not
-    // known yet) is no baseline and no match for it. One brought back with its history is matched only by a timeline
-    // that still holds its anchor.
-    const waiting = this.items.filter((item) => item.key === key && !this.blindTo(item, shownScope, timeline));
-    if (waiting.length === 0) return;
     // Claims are the session's they were read in: another session named in the pane starts with none.
     const session = shownScope?.session ?? null;
     if (session !== null) {
@@ -1071,9 +1137,33 @@ export class PendingMessages {
       if (was !== undefined && was !== session) {
         this.claimed.delete(key);
         this.settled.delete(key);
+        this.dismissedPopCredits.delete(key);
+        this.consumedPops.delete(key);
       }
       this.claimedIn.set(key, session);
     }
+    this.consumeDismissedPops(key, timeline.queuePopped ?? []);
+    // A kept message waits only on its own session: a timeline of another (or, for one brought back, of a session not
+    // known yet) is no baseline and no match for it. One brought back with its history is matched only by a timeline
+    // that still holds its anchor.
+    const waiting = this.items.filter((item) => item.key === key && !this.blindTo(item, shownScope, timeline));
+    const newerWaiting = timeline.newerWaiting === true;
+    const restoredForPop = newerWaiting
+      ? []
+      : this.items.filter(
+          (item) =>
+            item.key === key &&
+            item.restored === true &&
+            item.noSession !== true &&
+            item.shell === undefined &&
+            shownScope !== null &&
+            item.scope !== null &&
+            item.scope.session !== null &&
+            shownScope.session === item.scope.session &&
+            !scopeChanged(item.scope, shownScope) &&
+            !waiting.includes(item),
+        );
+    if (waiting.length === 0 && restoredForPop.length === 0) return;
     let claimed = this.claimed.get(key);
     const matched = new Set<string>();
     /** Each matched bubble's message. */
@@ -1108,10 +1198,10 @@ export class PendingMessages {
       )?.id ?? null;
     /** `item` with no baseline yet: the message it settles into at once (`adoptedMatch`), else this timeline is its baseline. */
     const first = (item: PendingMessage): void => {
-      // A send made with no session, or into a transcript not written yet, and the first live transcript
-      // already holds it: it settles into that message (one bubble, no note) instead of taking it as its baseline.
-      // One brought back with no history takes no baseline either: nothing tells its message from history.
-      const adopted = this.adoptedMatch(item, flat, taken);
+      // A send with no baseline yet (not followed at send, no session, or transcript not written yet) whose first
+      // live transcript already holds its strictly newer message settles into it at once instead of locking it into
+      // the baseline. One brought back with no history takes no baseline either: nothing tells its message from history.
+      const adopted = this.adoptedMatch(item, flat, taken, timeline, shownScope);
       if (adopted !== null) {
         claim(item, adopted);
         return;
@@ -1139,7 +1229,14 @@ export class PendingMessages {
     // space) settles them, and it takes two parts, or one after an interrupt
     // line: "yes" never settles on "yes please". A shell line is never one of them.
     const open = waiting.filter(
-      (item) => !matched.has(item.id) && !fresh.has(item.id) && item.match !== "" && item.shell === undefined && this.baselines.has(item.id),
+      (item) =>
+        !matched.has(item.id) &&
+        !fresh.has(item.id) &&
+        item.match !== "" &&
+        item.shell === undefined &&
+        item.noSession !== true &&
+        item.restored !== true &&
+        this.baselines.has(item.id),
     );
     if (open.length > 0) {
       const earlier = (this.settled.get(key) ?? []).map((entry) => entry.match).filter((match) => match !== "");
@@ -1190,7 +1287,9 @@ export class PendingMessages {
       const found = after(item, baseline, flat.rows, (row) => sameCommand(item, row)) ?? after(item, baseline, flat.users, (message) => sameSend(item, message));
       if (found !== null) claim(item, found);
     }
-    if (matched.size === 0) return;
+    const popWaiting = restoredForPop.length === 0 ? waiting : [...waiting, ...restoredForPop];
+    const popped = this.queuePulls(key, popWaiting, flat, matched, fresh, newerWaiting);
+    if (matched.size === 0 && popped.size === 0) return;
     const log = [...(this.settled.get(key) ?? [])];
     for (const item of waiting) {
       const message = landed.get(item.id);
@@ -1198,17 +1297,139 @@ export class PendingMessages {
       if (message !== undefined && item.shell === undefined) log.push({ message, match: item.match, text: item.text });
     }
     this.settled.set(key, log.slice(-16));
-    this.settleStopped(waiting, matched, landed, flat.items);
-    for (const id of matched) {
+    this.settleStopped(waiting.filter((item) => !popped.has(item.id)), matched, landed, flat.items);
+    for (const id of matched) this.settledIds.push(id);
+    this.settledIds.splice(0, Math.max(0, this.settledIds.length - settledIdsKept));
+    for (const id of popped) this.tookBack(id, true);
+    this.removeBubbles(new Set([...matched, ...popped]));
+  }
+
+  /** Consumes short-lived credits recorded when take-back retired bubble(s) directly before the feed polled their popAll. */
+  private consumeDismissedPops(key: string, pops: readonly ChatQueuePop[]): void {
+    const credits = this.dismissedPopCredits.get(key);
+    if (credits === undefined || credits.length === 0) return;
+    const nowMs = Date.now();
+    const active = credits.filter((credit) => nowMs - credit.dismissedAtMs < dismissedPopCreditMs);
+    if (active.length === 0) {
+      this.dismissedPopCredits.delete(key);
+      return;
+    }
+    const consumed = [...(this.consumedPops.get(key) ?? [])];
+    const consumedSet = new Set(consumed);
+    let remaining = active;
+    let consumedChanged = false;
+    for (const pop of pops) {
+      if (remaining.length === 0) break;
+      if (consumedSet.has(pop.id)) continue;
+      const eligible = remaining.filter(
+        (credit) => !credit.knownPops.has(pop.id) && (pop.time === null || pop.time >= credit.sentAtMs / 1_000 - popClockJitterSeconds),
+      );
+      if (eligible.length === 0) continue;
+      const used = pop.content === null ? eligible : poppedRun(pop.content, eligible);
+      if (used.length === 0) continue;
+      const usedSet = new Set(used);
+      remaining = remaining.filter((credit) => !usedSet.has(credit));
+      consumed.push(pop.id);
+      consumedSet.add(pop.id);
+      consumedChanged = true;
+    }
+    if (remaining.length === 0) this.dismissedPopCredits.delete(key);
+    else this.dismissedPopCredits.set(key, remaining);
+    if (consumedChanged) this.consumedPops.set(key, consumed.slice(-consumedPopIdsKept));
+  }
+
+  /** A pop never claims a transcript message. Replaying the same snapshot cannot take a second copy. */
+  private queuePulls(
+    key: string,
+    waiting: readonly PendingMessage[],
+    flat: Flat,
+    matched: ReadonlySet<string>,
+    fresh: ReadonlySet<string>,
+    newerWaiting: boolean,
+  ): Set<string> {
+    const popped = new Set<string>();
+    const freshRestored = new Set<string>();
+    if (!newerWaiting) {
+      const tailAnchor = flat.items.at(-1)?.value.id ?? null;
+      for (const item of waiting) {
+        if (item.restored !== true || item.noSession === true || item.shell !== undefined) continue;
+        if (this.restoredPopBaselines.has(item.id)) continue;
+        this.restoredPopBaselines.set(item.id, { seenPops: new Set(flat.pops.map((pop) => pop.id)), anchor: tailAnchor });
+        freshRestored.add(item.id);
+      }
+    }
+    const consumed = new Set(this.consumedPops.get(key) ?? []);
+    const timelyPop = (pop: ChatQueuePop, sentAt: number, strictlyAfterAnchor: boolean): boolean => {
+      if (strictlyAfterAnchor) return pop.time === null || pop.time >= sentAt - clockSlackSeconds;
+      if (pop.content === null) return pop.time !== null && pop.time >= sentAt;
+      return pop.time === null || pop.time >= sentAt - popClockJitterSeconds;
+    };
+    const withinBaseline = (pop: ChatQueuePop, anchorId: string | null, sentAt: number, afterIndex: () => number): boolean => {
+      if (anchorId === null) {
+        if (pop.afterItemId === null) return timelyPop(pop, sentAt, false);
+        const at = afterIndex();
+        return at < 0 ? pop.time !== null && pop.time > sentAt : timelyPop(pop, sentAt, true);
+      }
+      const anchor = flat.items.findIndex((entry) => entry.value.id === anchorId);
+      // When the anchor has scrolled away, only a strictly newer timestamp proves order.
+      if (anchor < 0) return pop.time !== null && pop.time > sentAt;
+      const at = afterIndex();
+      if (at < anchor) return false;
+      return timelyPop(pop, sentAt, at > anchor);
+    };
+    for (const pop of flat.pops) {
+      if (consumed.has(pop.id)) {
+        for (const item of waiting) {
+          this.baselines.get(item.id)?.seenPops.add(pop.id);
+          this.restoredPopBaselines.get(item.id)?.seenPops.add(pop.id);
+        }
+        continue;
+      }
+      let after: number | undefined;
+      const afterIndex = (): number => {
+        after ??= pop.afterItemId === null ? -1 : flat.items.findIndex((entry) => entry.value.id === pop.afterItemId);
+        return after;
+      };
+      const candidates = waiting.filter((item) => {
+        if (matched.has(item.id) || popped.has(item.id) || item.shell !== undefined || item.noSession === true) return false;
+        const sentAt = item.sentAtMs / 1_000;
+        if (item.restored === true) {
+          if (newerWaiting || freshRestored.has(item.id)) return false;
+          const popBaseline = this.restoredPopBaselines.get(item.id);
+          if (popBaseline === undefined || popBaseline.seenPops.has(pop.id)) return false;
+          popBaseline.seenPops.add(pop.id);
+          if (item.state !== "sent" || item.looking === true) return false;
+          return withinBaseline(pop, popBaseline.anchor, sentAt, afterIndex);
+        }
+        if (item.state !== "sending" && item.state !== "sent") return false;
+        const baseline = this.baselines.get(item.id);
+        // Without a live read at Send, a first snapshot must prove the pull strictly newer, like adoptedMatch.
+        if (fresh.has(item.id)) {
+          if (pop.content === null && !mayBeQueued(item)) return false;
+          return pop.time !== null && pop.time > sentAt;
+        }
+        if (baseline === undefined || baseline.seenPops.has(pop.id)) return false;
+        baseline.seenPops.add(pop.id);
+        // A bare (content-less) popAll may only retire bubbles already confirmed written (sent, or past Return).
+        if (pop.content === null && !mayBeQueued(item)) return false;
+        return withinBaseline(pop, baseline.anchor, sentAt, afterIndex);
+      });
+      const pulled = pop.content === null ? candidates : poppedRun(pop.content, candidates);
+      for (const item of pulled) popped.add(item.id);
+    }
+    return popped;
+  }
+
+  private removeBubbles(ids: ReadonlySet<string>): void {
+    for (const id of ids) {
       this.baselines.delete(id);
+      this.restoredPopBaselines.delete(id);
       this.fileAtSend.delete(id);
       this.anchored.delete(id);
-      this.settledIds.push(id);
     }
-    this.settledIds.splice(0, Math.max(0, this.settledIds.length - settledIdsKept));
-    const settled = this.items.filter((item) => matched.has(item.id));
-    this.items = this.items.filter((item) => !matched.has(item.id));
-    this.release(settled);
+    const removed = this.items.filter((item) => ids.has(item.id));
+    this.items = this.items.filter((item) => !ids.has(item.id));
+    this.release(removed);
     this.changed();
   }
 
@@ -1234,7 +1455,7 @@ export class PendingMessages {
   private blindTo(item: PendingMessage, shown: PaneScope | null, timeline: ChatTimeline): boolean {
     // Sent while cleared and not yet the new conversation's: the old conversation's rows never settle it.
     if (item.opens !== undefined) return true;
-    if (item.kept === undefined && item.restored !== true) return false;
+    // Another terminal or session than the one this send went to: never baseline, settle, or stop-drop it here.
     if (item.scope !== null && shown !== null && scopeChanged(item.scope, shown)) return true;
     if (item.restored !== true) return false;
     if (shown === null || (item.scope !== null && item.scope.session !== null && shown.session !== item.scope.session)) return true;
@@ -1289,24 +1510,28 @@ export class PendingMessages {
   }
 
   /**
-   * The message a send made with no session (noSession, or made Sent to the terminal) settles into in the first live
-   * timeline after it, or null (the timeline is its baseline as usual).
+   * The message a send with no baseline yet (not followed at send, noSession/terminalOnly, or noTranscript) settles
+   * into in the first live timeline after it, or null (the timeline becomes its baseline as usual).
    *
-   * Only a message that is provably this send: timed strictly after the send (no negative slack; a message with no
-   * time never), its text and attachments, not taken by another bubble, and the
-   * pane's terminal and session the send's. The first such message in the transcript's order: `observe` asks for the
-   * sends in the order they went, so with two identical sends the first takes the first new message and the second the
-   * second (take-back then hides the right one). An identical message timed before the send (history, or the send
-   * itself on a machine whose clock is behind) cannot be told from history: the acknowledgement stays.
-   *
-   * A message timed exactly at the send's stored time is no proof either (history on the same second looks the
-   * same), so it keeps the acknowledgement too.
+   * For a normal or no-session send, only a message that is provably this send counts: timed strictly after the send
+   * (no negative slack; a message on the same second or with no time never), not older than the send's file mark, its
+   * text and attachments, not taken by another bubble, and the pane's terminal and session matching the send's. The
+   * first such message in the transcript's order: `observe` asks for the sends in the order they went, so with two
+   * identical sends the first takes the first new message and the second the second (take-back then hides the right
+   * one). An identical message timed at or before the send cannot be told from history and stays excluded.
    *
    * A send made into a transcript not written yet (noTranscript) settles the same way, in its terminal and session,
    * into a message timed no more than the clock slack before it or with no time: the file did not exist at the send,
    * so this first live transcript holds no history from before it. One older than the slack is never taken.
    */
-  private adoptedMatch(item: PendingMessage, flat: Flat, taken: (id: string) => boolean): string | null {
+  private adoptedMatch(
+    item: PendingMessage,
+    flat: Flat,
+    taken: (id: string) => boolean,
+    timeline: ChatTimeline,
+    shownScope: PaneScope | null,
+  ): string | null {
+    if (item.opens !== undefined) return null;
     // Brought back with no history but proved by Claude Code's record (a line of its session after its Return): it
     // settles into its session's newest message of its text not taken by another bubble (the session is checked by
     // blindTo). Not proved: nothing tells it from history, so nothing settles it.
@@ -1318,15 +1543,14 @@ export class PendingMessages {
       return row ?? newest(flat.users, (message) => sameSend(item, message));
     }
     const unwritten = item.noTranscript === true;
-    if (item.noSession !== true && item.state !== "terminalOnly" && !unwritten) return null;
-    const now = this.following?.key === item.key ? this.following.scope : null;
+    const now = shownScope;
     if (item.scope !== null && now !== null && scopeChanged(item.scope, now)) return null;
     const sentAt = item.sentAtMs / 1_000;
     // Sent into a transcript not written yet: its first live transcript has no history from before the send, so
     // the clock slack applies (the other machine's clock may be behind), and a message with no time counts.
     const timely = (time: number | null): boolean => (unwritten ? time === null || time >= sentAt - clockSlackSeconds : time !== null && time > sentAt);
     const firstOf = (placed: readonly Placed[], same: (message: ChatUserMessage) => boolean): string | null =>
-      placed.find(({ message }) => !taken(message.id) && timely(message.time) && same(message))?.message.id ?? null;
+      placed.find(({ message }) => !taken(message.id) && !this.olderThanSend(item, message.id, timeline) && timely(message.time) && same(message))?.message.id ?? null;
     // A shell line: the first command row of its command the same way; only when none, a message of its own `!` line.
     const row = item.shell === undefined ? null : firstOf(flat.rows, (message) => sameCommand(item, message));
     return row ?? firstOf(flat.users, (message) => sameSend(item, message));
@@ -1348,29 +1572,58 @@ export class PendingMessages {
     return this.items.some((item) => item.key === key && item.state === "sent" && item.shell === undefined && this.awaitingTranscript(item, nowMs));
   }
 
+  /** A queue reply can retire only the bubble that was asked about, never a settled row or a later copy. */
+  dismissQueued(key: string, id: string, returned: boolean): void {
+    const item = this.item(id);
+    if (item === undefined || item.key !== key || !mayBeQueued(item)) return;
+    this.recordDismissedPop(key, item);
+    if (returned) this.recordReturned(key, item.match);
+    this.tookBack(id);
+    this.removeBubbles(new Set([id]));
+  }
+
+  private recordDismissedPop(key: string, item: PendingMessage): void {
+    const nowMs = Date.now();
+    const knownPops = new Set<string>();
+    const baseline = this.baselines.get(item.id);
+    if (baseline !== undefined) for (const popId of baseline.seenPops) knownPops.add(popId);
+    const restored = this.restoredPopBaselines.get(item.id);
+    if (restored !== undefined) for (const popId of restored.seenPops) knownPops.add(popId);
+    if (this.following?.key === key) {
+      for (const pop of this.following.timeline.queuePopped ?? []) knownPops.add(pop.id);
+    }
+    const existing = (this.dismissedPopCredits.get(key) ?? []).filter((credit) => nowMs - credit.dismissedAtMs < dismissedPopCreditMs);
+    existing.push({ text: item.text, sentAtMs: item.sentAtMs, knownPops, dismissedAtMs: nowMs });
+    existing.sort((a, b) => a.sentAtMs - b.sentAtMs);
+    this.dismissedPopCredits.set(key, existing.slice(-takeBackKept));
+  }
+
+  private recordReturned(key: string, match: string): void {
+    this.markBack(key, match);
+    if (match !== "") this.returned.set(key, [...(this.returned.get(key) ?? []).filter((back) => back !== match), match].slice(-takeBackKept));
+  }
+
   /**
    * Claude Code put `text` (your last send) back in its box:
-   * the newest bubble with that text goes, or, already settled, the message it
+   * the newest bubble with that text goes, or, already settled and still unanswered, the message it
    * settled into is no longer shown. False when neither is found.
    */
   takeBack(key: string, text: string): boolean {
     const match = matchText(text);
-    this.markBack(key, match);
-    if (match !== "") this.returned.set(key, [...(this.returned.get(key) ?? []).filter((back) => back !== match), match].slice(-takeBackKept));
+    this.recordReturned(key, match);
     // Never a shell line: Claude Code ran it, it puts nothing back.
     const bubble = this.items.findLast((item) => item.key === key && item.match === match && item.shell === undefined);
     if (bubble !== undefined) {
-      this.baselines.delete(bubble.id);
-      this.fileAtSend.delete(bubble.id);
       this.tookBack(bubble.id);
-      this.items = this.items.filter((item) => item.id !== bubble.id);
-      this.release([bubble]);
-      this.changed();
+      this.removeBubbles(new Set([bubble.id]));
       return true;
     }
     const log = this.settled.get(key) ?? [];
     const found = log.findLast((entry) => entry.match === match);
     if (found === undefined) return false;
+    // Never hide a settled user row that already has an assistant reply, other non-interrupt items, or a later turn.
+    const timeline = this.following?.key === key ? this.following.timeline : null;
+    if (timeline === null || !unansweredMessage(withoutTakenBack(timeline, this.takenBackFor(key)), found.message)) return false;
     this.settled.set(key, log.filter((entry) => entry !== found));
     this.takenBack.set(key, new Set([...(this.takenBack.get(key) ?? []), found.message]));
     this.changed();
@@ -1470,7 +1723,9 @@ export class PendingMessages {
     if (bubble === undefined) return null;
     this.markBack(bubble.key, bubble.match);
     this.baselines.delete(id);
+    this.restoredPopBaselines.delete(id);
     this.fileAtSend.delete(id);
+    this.anchored.delete(id);
     this.tookBack(id);
     this.items = this.items.filter((item) => item.id !== id);
     this.release([bubble]);
@@ -1492,13 +1747,19 @@ export class PendingMessages {
     if (last <= 0) return;
     const message = landed.get(waiting[last]!.id);
     const end = items.findIndex((item) => item.value.id === message);
+    if (end < 0) return;
     for (const item of waiting.slice(0, last)) {
-      if (matched.has(item.id) || item.shell !== undefined) continue;
+      if (matched.has(item.id) || item.shell !== undefined || item.noSession === true || item.restored === true) continue;
       const baseline = this.baselines.get(item.id);
       if (baseline === undefined) continue;
       const start = baseline.anchor === null ? -1 : items.findIndex((candidate) => candidate.value.id === baseline.anchor);
-      const between = items.slice(start + 1, end < 0 ? items.length : end);
-      if (between.some((candidate) => candidate.type === "notice" && candidate.value.kind === "interrupted")) matched.add(item.id);
+      const between = items.slice(start + 1, end);
+      const sentAt = item.sentAtMs / 1_000;
+      const afterSend = (time: number | null): boolean =>
+        start < 0 ? time !== null && time > sentAt : time === null || time >= sentAt - clockSlackSeconds;
+      if (between.some((candidate) => candidate.type === "notice" && candidate.value.kind === "interrupted" && afterSend(candidate.value.time))) {
+        matched.add(item.id);
+      }
     }
   }
 
@@ -1522,7 +1783,9 @@ export class PendingMessages {
       if (now === undefined) {
         changed = true;
         this.baselines.delete(item.id);
+        this.restoredPopBaselines.delete(item.id);
         this.fileAtSend.delete(item.id);
+        this.anchored.delete(item.id);
         continue;
       }
       // Sent while its session was shown cleared: the next session named in its terminal, for its kind, is the one it
@@ -1549,23 +1812,33 @@ export class PendingMessages {
         }
         changed = true;
         this.baselines.delete(item.id);
+        this.restoredPopBaselines.delete(item.id);
         this.fileAtSend.delete(item.id);
+        this.anchored.delete(item.id);
         // One the record proved went to the old session: its kept copy goes with the bubble.
         if (item.kept !== undefined) this.release([item]);
         this.dropped.set(item.key, (this.dropped.get(item.key) ?? 0) + 1);
         continue;
       }
-      if (item.scope !== null && item.scope.session === null && now.session !== null) {
+      if (item.scope !== null && ((item.scope.session === null && now.session !== null) || (item.scope.terminalID === "" && now.terminalID !== ""))) {
         changed = true;
-        next.push({ ...item, scope: { terminalID: item.scope.terminalID, session: now.session } });
+        next.push({
+          ...item,
+          scope: {
+            terminalID: item.scope.terminalID || now.terminalID,
+            session: item.scope.session ?? now.session,
+          },
+        });
         continue;
       }
       next.push(item);
     }
-    for (const key of [...this.claimed.keys(), ...this.dropped.keys()]) {
+    for (const key of [...this.claimed.keys(), ...this.dropped.keys(), ...this.dismissedPopCredits.keys(), ...this.consumedPops.keys()]) {
       if (covers(key) && !scopes.has(key)) {
         this.claimed.delete(key);
         this.claimedIn.delete(key);
+        this.dismissedPopCredits.delete(key);
+        this.consumedPops.delete(key);
         if (this.dropped.delete(key)) changed = true;
       }
     }
@@ -1575,7 +1848,13 @@ export class PendingMessages {
       // Another terminal or session in the followed pane: its timeline is no baseline, with or without bubbles.
       const now = scopes.get(this.following.key);
       if (now === undefined || (this.following.scope !== null && followedScopeChanged(this.following.scope, now))) this.following = null;
-      else this.following = { ...this.following, scope: now };
+      else {
+        const merged =
+          this.following.scope === null
+            ? now
+            : { terminalID: now.terminalID || this.following.scope.terminalID, session: now.session ?? this.following.scope.session };
+        this.following = { ...this.following, scope: merged };
+      }
     }
     if (!changed) return;
     this.items = next;
@@ -1601,6 +1880,9 @@ export class PendingMessages {
     this.back.clear();
     this.returned.clear();
     this.baselines.clear();
+    this.restoredPopBaselines.clear();
+    this.dismissedPopCredits.clear();
+    this.consumedPops.clear();
     this.fileAtSend.clear();
     this.dropped.clear();
     this.scopes.clear();

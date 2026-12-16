@@ -351,7 +351,7 @@ describe("a pane started after the install is not told to restart", () => {
     const event = { senderFrame: { url: APP_ORIGIN }, sender: { id: 1 } };
     const start = (body: unknown) => registered.handles.get(IPC.newAgent)!(event, "mini", body) as Promise<unknown>;
     await start({ workspaceId: "w1", folder: null, kind: "codex" });
-    expect(calls).toEqual(["token codex", "agent.list", "tab.create", "agent.start codex"]);
+    expect(calls).toEqual(["token codex", "tab.create", "agent.start codex"]);
     expect(marks).toEqual(["w1:pn1 codex"]);
     await start({ workspaceId: "w1", folder: null, kind: "shell" });
     refuse = true;

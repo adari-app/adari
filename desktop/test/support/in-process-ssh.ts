@@ -71,7 +71,7 @@ function socketPair(): [Duplex, Duplex] {
 
 /** The Herdr request line inside an exec (officialRequestCommand's base64 payload), or null. */
 export function requestOf(command: string): string | null {
-  const encoded = /printf '%s' '([^']+)'/.exec(command)?.[1];
+  const encoded = /printf %s ([A-Za-z0-9+/=]+) \|/.exec(command)?.[1];
   return encoded === undefined ? null : Buffer.from(encoded, "base64").toString("utf8").trim();
 }
 

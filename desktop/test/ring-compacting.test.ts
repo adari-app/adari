@@ -61,6 +61,7 @@ function drawn(host: HostView) {
 
 interface Rule {
   readonly sheet: string;
+  readonly reducedMotion: boolean;
   readonly selector: string;
   readonly body: string;
 }
@@ -83,7 +84,7 @@ function splitTop(text: string, by: string): string[] {
 }
 
 /** A sheet's style rules, one per selector, those inside @media, @container and @supports too (not @keyframes or @font-face). */
-function rulesOf(sheet: string, text: string): Rule[] {
+function rulesOf(sheet: string, text: string, reducedMotion = false): Rule[] {
   const rules: Rule[] = [];
   let at = 0;
   for (let open = text.indexOf("{", at); open >= 0; open = text.indexOf("{", at)) {
@@ -95,8 +96,9 @@ function rulesOf(sheet: string, text: string): Rule[] {
       else if (text[close] === "}" && --depth === 0) break;
     }
     const body = text.slice(open + 1, close);
-    if (/^@(media|container|supports|layer)\b/u.test(prelude)) rules.push(...rulesOf(sheet, body));
-    else if (!prelude.startsWith("@")) for (const selector of splitTop(prelude, ",")) rules.push({ sheet, selector: selector.trim(), body });
+    if (/^@(media|container|supports|layer)\b/u.test(prelude)) {
+      rules.push(...rulesOf(sheet, body, reducedMotion || /^@media\s*\(prefers-reduced-motion:\s*reduce\)$/u.test(prelude)));
+    } else if (!prelude.startsWith("@")) for (const selector of splitTop(prelude, ",")) rules.push({ sheet, selector: selector.trim(), body, reducedMotion });
     at = close + 1;
   }
   return rules;
@@ -170,7 +172,7 @@ describe("the context ring while its pane compacts", () => {
     expect(strangers.map((rule) => `${rule.sheet}: ${rule.selector}`)).toEqual([]);
   });
 
-  it("only its svg turns, about its own centre: one 16 pt box, the track and the fill on its centre, nothing moving the origin", () => {
+  it("only its svg turns, about its own centre: one 16-unit view box, the track and the fill on its centre, nothing moving the origin", () => {
     const host = claudeHost();
     const resting = drawn(host);
     const context = pickContext(host, "w1:p1")!;
@@ -179,12 +181,16 @@ describe("the context ring while its pane compacts", () => {
     const state = compacting.classes.find((name) => !resting.classes.includes(name))!;
     const rules = styleRules();
     // The one turning rule is the ring's own, on its svg, a pure turn.
-    const turning = rules.filter((rule) => /(^|;)\s*animation(-name)?\s*:/u.test(rule.body) && rule.selector.includes("ctx-ring"));
+    const animations = rules.filter((rule) => /(^|;)\s*animation(-name)?\s*:/u.test(rule.body) && rule.selector.includes("ctx-ring"));
+    const turning = animations.filter((rule) => !rule.reducedMotion);
+    const reduced = animations.filter((rule) => rule.reducedMotion);
+    expect(reduced.map((rule) => rule.selector)).toEqual([`.app .cmp-ib.ctx-ring.${state} svg`]);
+    expect(reduced[0]!.body.trim()).toMatch(/^animation:\s*none;?$/u);
     expect(turning.map((rule) => rule.selector)).toEqual([`.cmp-ib.ctx-ring.${state} svg`]);
     const name = /animation(?:-name)?\s*:\s*([\w-]+)/u.exec(turning[0]!.body)![1]!;
     const sheets = readdirSync(new URL("../src/renderer/styles/", import.meta.url)).map((sheet) => readFileSync(new URL(`../src/renderer/styles/${sheet}`, import.meta.url), "utf8")).join("\n");
-    expect(new RegExp(`@keyframes ${name} \\{ to \\{ transform: rotate\\(360deg\\); \\} \\}`, "u").test(sheets)).toBe(true);
-    // Its box and centre: 16 by 16 on a 16 by 16 view box, both circles at (8, 8), the fill started at the top about that centre.
+    expect(sheets).toContain(`@keyframes ${name} { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`);
+    // Its box and centre: a 16 by 16 view box, both circles at (8, 8), the fill started at the top about that centre.
     expect([compacting.svg.props["width"], compacting.svg.props["height"], compacting.svg.props["viewBox"]]).toEqual(["16", "16", "0 0 16 16"]);
     expect(compacting.circles.map((circle) => [circle.props["className"], circle.props["cx"], circle.props["cy"]])).toEqual([
       ["trk", "8", "8"],

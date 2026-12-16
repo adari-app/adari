@@ -73,7 +73,8 @@ describe("the workspace New agent starts in", () => {
   it("a workspace the machine has: started", async () => {
     const m = main();
     await expect(m.start("mini", request)).resolves.toMatchObject({ kind: "claude", start: { type: "herdr" } });
-    expect(m.calls).toEqual(["read agents.json", "agent.list", "tab.create w1", "agent.start claude"]);
+    // Snapshot agents are passed as knownAgents, skipping the redundant initial agent.list.
+    expect(m.calls).toEqual(["read agents.json", "tab.create w1", "agent.start claude"]);
   });
 
   it("a workspace the machine does not have: refused before agents.json is read or anything made", async () => {

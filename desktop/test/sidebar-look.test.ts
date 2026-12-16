@@ -1,4 +1,4 @@
-// The sidebar at T3 Code's density and hierarchy. The
+// The sidebar's density and hierarchy. The
 // project (a workspace) heads its agents, which sit a step in under it; the
 // selected row is a card; the time stays on the right; the agent's kind is a
 // small glyph (named in its tooltip) in place of the word; the counts stay.
@@ -138,7 +138,7 @@ describe("the agent's kind", () => {
 describe("the time", () => {
   it("is the row's last item, pushed to the right edge, in tabular digits", () => {
     const timed = treeRows(markup()).filter((r) => r.inner.includes('class="tm"'));
-    expect(timed.length).toBe(2);
+    expect(timed.map(row => row.key)).toEqual(["linux-box/w1:p2"]);
     for (const row of timed) expect(row.inner).toMatch(/<span class="tm">[^<]+<\/span>$/);
     expect(body(".row .tm")).toMatch(/margin-left:\s*auto/);
     expect(body(".row .tm")).toMatch(/font-variant-numeric:\s*tabular-nums/);
@@ -146,14 +146,14 @@ describe("the time", () => {
 });
 
 describe("the selected row", () => {
-  it("is a card: a raised fill, a hairline, a soft shadow, radius 8", () => {
+  it("uses a flat selected fill and an inset hairline", () => {
     const html = markup("linux-box/w1:p2");
     expect(treeRows(html).find((r) => r.key === "linux-box/w1:p2")!.className.split(" ")).toContain("sel");
     const card = body(".row.sel");
-    expect(card).toMatch(/background:\s*var\(--sel-card\)/);
-    expect(card).toMatch(/border-radius:\s*8px/);
+    expect(card).toMatch(/background-color:\s*var\(--s3\)/);
+    expect(card).toMatch(/border-radius:\s*7px/);
     expect(card).toMatch(/box-shadow:[^;]*inset[^;]*/);
-    expect(body(":root")).toMatch(/--sel-card:\s*rgba\(255,\s*255,\s*255,\s*0\.0[6-9]\)/);
+    expect(card).toContain("inset 0 0 0 1px var(--l1)");
   });
 });
 
@@ -167,14 +167,88 @@ describe("project then agents", () => {
   it("heads its agents: the project in medium weight at 90% ink, its rows a step in, 8 px between projects", () => {
     expect(body(".ws-h")).toMatch(/font-weight:\s*500/);
     expect(body(".ws-h")).toMatch(/color:\s*var\(--ink-head\)/);
-    expect(body(":root")).toMatch(/--ink-head:\s*rgba\(237,\s*237,\s*235,\s*0\.9\)/);
+    expect(body(":root")).toMatch(/--ink-head:\s*rgba\(244,\s*245,\s*247,\s*0\.9\)/);
     expect(body(".ws .row")).toMatch(/padding-left:\s*18px/);
     expect(body(".ws + .ws")).toMatch(/margin-top:\s*8px/);
     expect(body(".ws-h .c")).toMatch(/font-variant-numeric:\s*tabular-nums/);
   });
 
-  it("lets rows that do not need you recede: normal weight, and medium only for one that needs you", () => {
-    expect(body(".row .nm")).toMatch(/font-weight:\s*400/);
+  it("names rows in medium weight at full ink; an idle row recedes by weight, not by a dimmer gray", () => {
+    expect(body(".row .nm")).toMatch(/font-weight:\s*500/);
+    expect(body(".row .nm")).toMatch(/color:\s*var\(--ink\)/);
     expect(body(".row.ny .nm")).toMatch(/font-weight:\s*500/);
+    expect(body(".row.idle .nm")).toMatch(/font-weight:\s*400/);
+    expect(body(".row.idle .nm")).toMatch(/color:\s*var\(--ink\)/);
+    expect(body(".row.idle .act")).toMatch(/color:\s*var\(--ink-3\)/);
+  });
+});
+
+// WCAG 2 relative luminance and contrast ratio of two #rrggbb colours.
+function luminance(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+function contrast(a: string, b: string): number {
+  const [x, y] = [luminance(a), luminance(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+function token(name: string): string {
+  const match = new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})\\b`).exec(body(":root"));
+  if (match === null) throw new Error(`no ${name}`);
+  return match[1]!.toLowerCase();
+}
+
+describe("the true-black sidebar", () => {
+  it("is black like the main area, parted from it by one 8% hairline", () => {
+    expect(token("--bg-side")).toBe("#000000");
+    expect(token("--bg-main")).toBe("#000000");
+    expect(body(".sb")).toMatch(/background:\s*var\(--bg-side\)/);
+    expect(body(".sb")).toMatch(/border-right:\s*1px solid var\(--line-edge\)/);
+    expect(body(":root")).toMatch(/--line-edge:\s*rgba\(255,\s*255,\s*255,\s*0\.08\)/);
+  });
+
+  it("draws its four inks neutral and crisp on black (WCAG over 18, 13, 8.5 and 6.4)", () => {
+    const floors: Array<[string, number]> = [["--ink", 18], ["--ink-2", 13], ["--ink-3", 8.5], ["--ink-4", 6.4]];
+    for (const [name, floor] of floors) {
+      const hex = token(name);
+      expect(contrast(hex, "#000000")).toBeGreaterThan(floor);
+      // Neutral: no warm cast (blue at least red).
+      expect(parseInt(hex.slice(5, 7), 16)).toBeGreaterThanOrEqual(parseInt(hex.slice(1, 3), 16));
+    }
+  });
+});
+
+describe("Adari's row signature", () => {
+  it("marks a row that needs you and one at work with a 2 px status rail", () => {
+    const tree = treeRows(markup());
+    expect(tree.find((r) => r.key === "linux-box/w1:p1")!.className.split(" ")).toContain("ny");
+    expect(tree.find((r) => r.key === "linux-box/w1:p2")!.className.split(" ")).toContain("work");
+    expect(tree.find((r) => r.key === "linux-box/w1:p3")!.className.split(" ")).not.toContain("work");
+    const rail = body(".row.ny::before");
+    expect(rail).toMatch(/width:\s*2px/);
+    expect(rail).toMatch(/position:\s*absolute/);
+    expect(body(".row.ny::before")).toMatch(/background:\s*var\(--approval\)/);
+    expect(body(".row.work::before")).toMatch(/background:\s*var\(--working\)/);
+  });
+
+  it("gives a row that needs you the Halo glow", () => {
+    expect(body(".row.ny")).toMatch(/linear-gradient\([^)]*var\(--ny-glow\)/);
+    expect(body(":root")).toMatch(/--ny-glow:\s*rgba\(245,\s*203,\s*69,\s*0\.0\d\)/);
+  });
+
+  it("sets times and counts in Plex Mono with tabular digits", () => {
+    for (const selector of [".row .tm", ".ws-h .c", ".grp-h .c"]) {
+      expect(body(selector)).toMatch(/font-family:\s*var\(--mono\)/);
+      expect(body(selector)).toMatch(/font-variant-numeric:\s*tabular-nums/);
+    }
+  });
+
+  it("carries no borrowed design credits in its style sheets", () => {
+    for (const file of ["tokens.css", "app.css"]) {
+      expect(readFileSync(new URL(`../src/renderer/styles/${file}`, import.meta.url), "utf8")).not.toMatch(/T3/);
+    }
   });
 });

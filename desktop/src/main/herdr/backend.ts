@@ -9,6 +9,7 @@
 // event stream, terminals, Chat's reads, uploads, the sweep and Changes' git
 // run unchanged on either.
 
+import type { MachineBackendKind, MachineBackendPreference, MachineDoctorReport } from "../../shared/backends";
 import type { TranscriptFileReader, TranscriptWatch, TranscriptWatchSink } from "../../shared/chat/feed";
 import type { TranscriptSessionRef } from "../../shared/chat/locator";
 import type { PaneLayout } from "../../shared/pane-layout";
@@ -18,6 +19,7 @@ import type { RemoteCommandRunner } from "../../shared/remote-command";
 import type { Client } from "ssh2";
 
 import { SshTranscriptReader } from "../chat/ssh-reader";
+import type { StartCommandsSource } from "../start-commands";
 import { sftpStartCommandsFiles } from "../start-commands-sftp";
 import { saveStartCommand, type StartCommandsFileAccess } from "../start-commands-write";
 import { browseFolder, folderBrowseTimeoutMs, sftpFolderReader } from "../folder-browse";
@@ -50,7 +52,7 @@ export interface TerminalHandle {
   parsed?(bytes: number): void;
 }
 
-export type BackendKind = "herdr-tui" | "herdr-core" | "demo";
+export type BackendKind = "herdr-tui" | "herdr-core" | "tmux" | "ssh" | "demo";
 
 /** The app's uploads to one machine (src/main/uploads): an attachment, and the 30-day sweep's file access. */
 export interface HostUploads {
@@ -179,8 +181,12 @@ export interface HerdrHostBackend {
    * sidebar polls instead; never a connection of its own. Absent where there is none.
    */
   subscribeSidebar?(kinds: readonly string[], panes: readonly PaneSubscription[], sink: EventSink): EventSubscription;
-  /** A window on screen or not (`visible`, `hidden`), or focus or wake (`wake`: the 2 s ping). */
-  liveness?(event: "visible" | "hidden" | "wake"): void;
+  /** Watches a git repo's `.git/index` and `.git/HEAD` over the relay; null when unavailable. */
+  watchGit?(folder: string, sink: { changed(): void; ended(reason: string): void }): Promise<{ close(): void } | null>;
+  /** Opens a channel-bound remote keep-awake hold on an existing SSH connection (remote macOS only). */
+  openKeepAwake?(command: string, onExit: () => void): Promise<{ close(): void } | null>;
+  /** A window on screen or not (`visible`, `hidden`), or focus or wake (`wake`). */
+  liveness?(event: "visible" | "hidden" | "wake"): Promise<void> | void;
   /** Attaches one pane; bytes go to `sink` until the handle is closed or the attach ends. */
   /**
    * `signal`: aborted when the page that asked goes before the terminal opened; a
@@ -199,12 +205,24 @@ export interface HerdrHostBackend {
    * backend cannot tell (the demo). Read only by a connect's timing (speed-record.ts), never to decide anything.
    */
   connectedAt?(): number | null;
+  /** Smoothed ping/pong RTT in milliseconds from the host's active relay, or null when unmeasured. */
+  observedRttMs?(): number | null;
   /**
    * A snapshot the app delivered (HostRegistry, as it applies it, in delivery
    * order, before anything awaits): a host with herdr-core numbers it and its finder looks up the sessions of
    * core Claude and Codex panes whose argv names none. Absent where there is no core.
    */
   observeSnapshot?(topology: SessionTopology): void;
+  /** Active resolved backend kind ("herdr", "tmux", or "ssh"); absent on legacy/demo backends. */
+  activeBackendKind?(): MachineBackendKind;
+  /** User-configured backend preference ("auto", "herdr", "tmux", or "ssh"); absent on legacy/demo backends. */
+  backendPreference?(): MachineBackendPreference;
+  /** Last read-only Machine Doctor report collected for this host, or null if not probed yet. */
+  doctorReport?(): MachineDoctorReport | null;
+  /** Runs the read-only Machine Doctor probe on this host on demand. */
+  checkDoctor?(): Promise<MachineDoctorReport>;
+  /** Resets adaptive auto-detection on explicit retry/reconnect so Herdr is re-checked. */
+  resetBackendDetection?(): void;
   /** Drops held connections. */
   close(): void;
 }
@@ -231,6 +249,8 @@ export interface HerdrTuiRoute {
   readonly transport?: (ssh: SshHerdrTransport) => HerdrTransport;
   /** The relay Chat's reads use while the command connection has none (a herdr-core host's reads relay). */
   readonly readsRelay?: () => Promise<RelayClient | null>;
+  /** Canonical per-machine start-commands cache key (shared with AdaptiveMachineBackend / HerdrMachineBackend). */
+  readonly startCommandsSource?: StartCommandsSource;
 }
 
 /** The Herdr TUI server over SSH, protocol 22 (CitadelTransport's route), or over This Mac's local session. */
@@ -280,6 +300,11 @@ export class HerdrTuiBackend implements HerdrHostBackend {
   /** When the command connection's SSH session came up (a connect's timing only). */
   connectedAt(): number | null {
     return this.transport.connectedAt();
+  }
+
+  /** Smoothed ping/pong RTT in milliseconds from the active relay, or null when unmeasured. */
+  observedRttMs(): number | null {
+    return this.transport.observedRttMs();
   }
 
   sendInput(paneID: string, text: string, keys: readonly string[]): Promise<void> {
@@ -336,10 +361,27 @@ export class HerdrTuiBackend implements HerdrHostBackend {
     return this.held((tracked) => openRelayEventStream(() => (this.relayOn ? this.transport.openRelay() : Promise.resolve(null)), line, tracked), sink);
   }
 
+  /** Watches a git repository's `.git/index` and `.git/HEAD` on the active relay; null when relay is off or lacks `git_watch`. */
+  async watchGit(folder: string, sink: { changed(): void; ended(reason: string): void }): Promise<{ close(): void } | null> {
+    if (!this.relayOn) return null;
+    try {
+      const relay = await this.transport.openRelay();
+      if (relay === null || !relay.up || !relay.supportsGitWatch) return null;
+      return relay.watchGit(folder, sink);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Opens a channel-bound remote keep-awake hold on the command SSH connection (remote SSH hosts only). */
+  openKeepAwake(command: string, onExit: () => void): Promise<{ close(): void } | null> {
+    return this.transport.openExecHold(command, onExit);
+  }
+
   /** The command connection's liveness (the relay's pings). */
-  liveness(event: "visible" | "hidden" | "wake"): void {
-    if (event === "wake") void this.transport.wake();
-    else this.transport.setActive(event === "visible");
+  liveness(event: "visible" | "hidden" | "wake"): Promise<void> | void {
+    if (event === "wake") return this.transport.wake().then(() => undefined);
+    this.transport.setActive(event === "visible");
   }
 
   /** A stream kept in `streams` until it ends or is closed (the backend's close ends it); its end always comes after an await. */
@@ -402,6 +444,7 @@ export class HerdrTuiBackend implements HerdrHostBackend {
         : async () => (await this.transport.readyRelay()) ?? (await fallback())
       : fallback;
     this.reader ??= new SshTranscriptReader(this.config, this.policy, {
+      startCommandsSource: this.route.startCommandsSource ?? this,
       connect: this.connect,
       ...(relay === undefined ? {} : { relay }),
     });
@@ -434,7 +477,7 @@ export class HerdrTuiBackend implements HerdrHostBackend {
     return this.transcripts();
   }
 
-  async openTerminal(pane: TopologyPaneInfo, size: TerminalDimensions, sink: TerminalSink): Promise<TerminalHandle> {
+  async openTerminal(pane: TopologyPaneInfo, size: TerminalDimensions, sink: TerminalSink, signal?: AbortSignal): Promise<TerminalHandle> {
     const target = attachTargetFor(pane);
     if (target === null) throw new Error("This pane has no terminal to attach.");
     const session = new SshTerminalSession(
@@ -452,12 +495,18 @@ export class HerdrTuiBackend implements HerdrHostBackend {
       this.connect,
     );
     this.terminals.add(session);
+    const abort = () => session.close();
+    signal?.addEventListener("abort", abort, { once: true });
     try {
+      signal?.throwIfAborted();
       await session.start();
+      signal?.throwIfAborted();
     } catch (error) {
       this.terminals.delete(session);
       session.close();
       throw error;
+    } finally {
+      signal?.removeEventListener("abort", abort);
     }
     return {
       input: (data) => session.send(data),

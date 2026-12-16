@@ -257,7 +257,10 @@ export class GrokSessionParser {
     this.runShown.add(id);
     if (this.runShown.size > 64) this.runShown = new Set([id]);
     this.prompt = null;
-    return LineResult.events([{ type: "agentTextChunk", text: { id, markdown: text, time }, progress: thinking }]);
+    if (thinking) {
+      return LineResult.events([{ type: "agentThinkingChunk", thinking: { id, text, time, streaming: true } }]);
+    }
+    return LineResult.events([{ type: "agentTextChunk", text: { id, markdown: text, time }, progress: false }]);
   }
 
   private userChunk(update: JSONObject, time: number | null): TranscriptLineResult {

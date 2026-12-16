@@ -14,8 +14,8 @@
 // claude-box.ts's rules); the working line is the live row's
 // (chat/live-screen.ts). The twin of Sources/HerdrKit/ClaudeScreenFacts.swift.
 
-import { readClaudeModeScreen } from "./approval-modes";
-import { claudeBoxRules } from "./claude-box";
+import { queuedHint, readClaudeModeScreen } from "./approval-modes";
+import { claudeBoxRules, claudeInputScreen, styledRows } from "./claude-box";
 import { isClaudeWorkingLine } from "./chat/live-screen";
 import type { ChatTimeline } from "./chat/model";
 
@@ -24,7 +24,7 @@ import type { ChatTimeline } from "./chat/model";
  * the box itself (`❯ Press up to edit queued messages`): a box whose only line is exactly this hint
  * is empty, as approval-modes.ts reads Claude's dimmed `Try "…"` suggestion.
  */
-export const queuedHint = "Press up to edit queued messages";
+export { queuedHint };
 
 /**
  * Claude Code 2.1.322 draws this line under a message waiting in its queue, below the running
@@ -65,7 +65,8 @@ export function claudeBoxRows(screen: string): number {
   return Math.max(1, rules.bottom - rules.top - 1);
 }
 
-export function readClaudeScreenFacts(screen: string): ClaudeScreenFacts {
+export function readClaudeScreenFacts(raw: string): ClaudeScreenFacts {
+  const screen = claudeInputScreen(raw);
   const lines = screen.split("\n").map((line) => line.replace(/\s+$/u, ""));
   const box = readClaudeModeScreen(screen);
   const rules = claudeBoxRules(lines.map((line) => line.trim()));
@@ -77,9 +78,7 @@ export function readClaudeScreenFacts(screen: string): ClaudeScreenFacts {
       break;
     }
   }
-  // The hint alone in the box is no typed text (approval-modes.ts is left as other features read it).
-  const draft = box === null ? null : box.draft === queuedHint ? "" : box.draft;
-  return { draft, working, queued: screen.includes(queuedHint) || screen.includes(queuedSendNow) };
+  return { draft: box?.draft ?? null, working, queued: raw.includes(queuedHint) || raw.includes(queuedSendNow) };
 }
 
 // MARK: - Text in Claude Code's box, by how it is drawn
@@ -87,89 +86,6 @@ export function readClaudeScreenFacts(screen: string): ClaudeScreenFacts {
 // A plain read cannot tell what a person typed into Claude Code's box from the CLI's own dim suggested prompt
 // (2.1.319 draws `❯`, a no-break space, then ESC[2m and the suggestion, then ESC[0m). A read with the styles kept
 // (`pane.read` with strip_ansi false) can: the suggestion is dim, typed text is not.
-
-/** One drawn character of a styled row: the character, and whether it was dim or shown inverted (the caret). */
-interface StyledCell {
-  readonly char: string;
-  readonly dim: boolean;
-  readonly inverse: boolean;
-}
-
-/**
- * A styled read's rows, each character with the style it was drawn in; every escape sequence itself left out.
- * Dim carries across a row's end, as on the terminal: it ends only at SGR 22 or 0 or a full reset (ESC c), so a
- * dim suggestion wrapped onto the next row reads dim there too. Inverted (the caret) is read row by row.
- */
-function styledRows(styled: string): StyledCell[][] {
-  const rows: StyledCell[][] = [];
-  let cells: StyledCell[] = [];
-  let dim = false;
-  let inverse = false;
-  for (let index = 0; index < styled.length; ) {
-    const char = styled[index]!;
-    if (char === "\n") {
-      // A CR right before the row's end is no character of it.
-      if (cells.at(-1)?.char === "\r") cells.pop();
-      rows.push(cells);
-      cells = [];
-      inverse = false;
-      index += 1;
-      continue;
-    }
-    if (char !== "\u001b") {
-      const point = styled.codePointAt(index)!;
-      const whole = String.fromCodePoint(point);
-      cells.push({ char: whole, dim, inverse });
-      index += whole.length;
-      continue;
-    }
-    const kind = styled[index + 1];
-    if (kind === "[") {
-      // A CSI sequence: parameters, then one final byte in @ to ~.
-      let end = index + 2;
-      while (end < styled.length && !/[@-~]/u.test(styled[end]!)) end += 1;
-      if (styled[end] === "m") {
-        // Parameters part at `;`. One with `:` is a single code with its sub-parameters (38:2::r:g:b, 4:3):
-        // its numbers after the first are never codes of their own.
-        const params = styled.slice(index + 2, end).split(";");
-        for (let at = 0; at < params.length; at += 1) {
-          const param = params[at]!;
-          const head = param.split(":")[0]!;
-          const code = head === "" ? 0 : Number(head);
-          if (code === 38 || code === 48 || code === 58) {
-            // A colour: its own numbers (38;5;n, 38;2;r;g;b, and the same for 48 and 58) are not codes either.
-            if (!param.includes(":")) {
-              if (params[at + 1] === "5") at += 2;
-              else if (params[at + 1] === "2") at += 4;
-            }
-          } else if (code === 0) {
-            dim = false;
-            inverse = false;
-          } else if (code === 2) dim = true;
-          else if (code === 22) dim = false;
-          else if (code === 7) inverse = true;
-          else if (code === 27) inverse = false;
-        }
-      }
-      index = end + 1;
-    } else if (kind === "]") {
-      // An OSC sequence, to BEL or ESC backslash.
-      let end = index + 2;
-      while (end < styled.length && styled[end] !== "\u0007" && !(styled[end] === "\u001b" && styled[end + 1] === "\\")) end += 1;
-      index = styled[end] === "\u0007" ? end + 1 : end + 2;
-    } else {
-      // ESC c, a full reset: every style ends.
-      if (kind === "c") {
-        dim = false;
-        inverse = false;
-      }
-      index += 2;
-    }
-  }
-  if (cells.at(-1)?.char === "\r") cells.pop();
-  rows.push(cells);
-  return rows;
-}
 
 /**
  * A styled read of a Claude Code screen says its box holds text drawn as typed: some character in the box, past
@@ -556,7 +472,7 @@ const fullWrap = "\u0002";
  * newline only. Width not known: every break is a newline (a wrapped message then reads as not ours, and is left).
  */
 function shownRows(draft: string, width: number | null): string {
-  const rows = draft.split("\n");
+  const rows = draft.split("\n").map((row) => row.trim());
   const limit = width === null ? null : width - boxIndent - wrapSlack;
   let shown = rows[0] ?? "";
   for (let index = 1; index < rows.length; index += 1) {
@@ -807,6 +723,26 @@ export function showsExactly(draft: string, texts: readonly string[], width: num
     if (index > 0) steps.add(breakStep);
     messageSteps(steps, text);
   });
+  const box = codePoints(shownRows(draft, width));
+  return lastEnd(steps.done().walk(box, 0)) === box.length;
+}
+
+/**
+ * Claude's box shows literally `texts` (oldest first, joined by newlines), with word boundaries and visible screen
+ * wraps only: no `[Pasted text #N +M lines]` placeholder substitution and no `[Image #N]` chip substitution.
+ * Used when Claude's queue record wrote no text (`opaquePopAll`) so an unrelated paste or image chip in Terminal
+ * can never authorize clearing the box.
+ */
+export function showsLiteral(draft: string, texts: readonly string[], width: number | null): boolean {
+  if (draft.trim() === "" || texts.length === 0) return false;
+  const steps = new Steps();
+  const noPaths: ReadonlySet<string> = new Set();
+  for (let index = 0; index < texts.length; index += 1) {
+    const lines = messageLines(texts[index]!);
+    if (lines.length === 0) return false;
+    if (index > 0) steps.add(breakStep);
+    lineSteps(steps, lines, noPaths);
+  }
   const box = codePoints(shownRows(draft, width));
   return lastEnd(steps.done().walk(box, 0)) === box.length;
 }
@@ -1282,7 +1218,7 @@ export type QueuedTakeBack =
   /** Claude's input row held exactly `texts` (yours, oldest first) after Up and was proved empty after: they are Chat's again. */
   | { readonly type: "taken"; readonly texts: readonly string[]; readonly note: string }
   /** Nothing came back (`pressed`: Up, or Up and Ctrl+U, went first); the note says why and what to do. */
-  | { readonly type: "left"; readonly note: string; readonly pressed: boolean };
+  | { readonly type: "left"; readonly note: string; readonly pressed: boolean; readonly pulledTexts?: readonly string[] };
 
 /** The notes of a take-back, on the line under the box. No em dashes. */
 export const takeBackTexts = {

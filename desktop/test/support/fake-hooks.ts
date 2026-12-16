@@ -4,7 +4,7 @@
 // subscribed store changes. The test mocks "react" with `fakeReact`, renders,
 // then calls the returned elements' handlers (onChange, onKeyDown, onClick)
 // directly. Enough for components built from useState, useEffect,
-// useSyncExternalStore, useMemo, useCallback and useRef.
+// useSyncExternalStore, useMemo, useCallback, useRef and useContext.
 
 type Deps = readonly unknown[] | undefined;
 
@@ -134,6 +134,8 @@ export const fakeReact = {
   useMemo: <T>(make: () => T, deps: Deps) => host().useMemo(make, deps),
   useCallback: <T>(callback: T, deps: Deps) => host().useMemo(() => callback, deps),
   useRef: <T>(initial: T) => host().useRef(initial),
+  useContext: <T>(context: { readonly _currentValue: T }): T => context._currentValue,
+  memo: <T extends (...args: never[]) => unknown>(component: T): T => component,
 };
 
 interface Element {

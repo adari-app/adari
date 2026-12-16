@@ -3,8 +3,9 @@
 // fixtures/layout were captured from live Herdr) becomes the tile tree (nested
 // splits with direction and ratio, panes as leaves, in Herdr's own
 // arrangement), each tile's place as fractions of the main area (cells to
-// fractions), and what the main area shows: the tiles, the zoomed pane alone,
-// or, past 4 panes, the selected pane alone with a quiet line.
+// fractions), and what the main area shows: the tiles (Herdr's zoom shown as
+// the selected tile filling the area), or past 4 panes, 4 tiles and the rest in
+// the overflow strip.
 
 import { readFileSync } from "node:fs";
 
@@ -18,7 +19,6 @@ import {
   splitShape,
   tileFrames,
   tileTree,
-  tooManyNote,
   type PaneLayout,
   type TileNode,
 } from "../src/shared/pane-layout";
@@ -153,21 +153,30 @@ describe("what the main area shows for the selected pane", () => {
   });
 
   it("one pane alone: a one-pane tab, no layout yet, or a pane the layout does not list", () => {
-    expect(decideTiles(single, "w7:p1")).toMatchObject({ kind: "single", paneId: "w7:p1", reason: "onePane", note: null });
+    expect(decideTiles(single, "w7:p1")).toEqual({ kind: "single", paneId: "w7:p1", reason: "onePane", paneCount: 1 });
     expect(decideTiles(null, "w7:p1")).toMatchObject({ kind: "single", reason: "noLayout" });
     expect(decideTiles(four, "w7:p1")).toMatchObject({ kind: "single", reason: "notInLayout" });
   });
 
-  it("Herdr's zoom is what shows: a zoomed tab shows its zoomed pane (focused_pane_id), zoomed, whichever of its panes was selected", () => {
+  it("Herdr's zoom fills the area with the selected pane, never moves the selection, and names Herdr's zoomed pane for the chip", () => {
     const zoomed: PaneLayout = { ...four, zoomed: true, focusedPaneId: "w7:p4T" };
-    expect(decideTiles(zoomed, "w7:p4T")).toMatchObject({ kind: "single", paneId: "w7:p4T", reason: "zoomed", zoomed: true, paneCount: 4 });
-    // Another pane of the zoomed tab selected: the zoomed one shows, with Zoomed and Unzoom (was: the selected pane, not zoomed).
-    expect(decideTiles(zoomed, "w7:p4S")).toMatchObject({ kind: "single", paneId: "w7:p4T", reason: "zoomed", zoomed: true });
-    // A zoomed layout naming no pane it lists: the selected pane, still zoomed (Unzoom stays offered).
-    expect(decideTiles({ ...zoomed, focusedPaneId: "w7:gone" }, "w7:p4S")).toMatchObject({ kind: "single", paneId: "w7:p4S", reason: "zoomed", zoomed: true });
+    const on = decideTiles(zoomed, "w7:p4T");
+    expect(on).toMatchObject({ kind: "tiles", focusedPaneId: "w7:p4T", maximizedPaneId: "w7:p4T", herdrZoomed: true, herdrZoomedPaneId: "w7:p4T", paneCount: 4 });
+    // Another pane of the zoomed tab selected: that one fills the area (the selection wins; nothing snaps back).
+    const other = decideTiles(zoomed, "w7:p4S");
+    expect(other).toMatchObject({ kind: "tiles", focusedPaneId: "w7:p4S", maximizedPaneId: "w7:p4S", herdrZoomedPaneId: "w7:p4T" });
+    if (other.kind !== "tiles") throw new Error("expected tiles");
+    // Every tile is still there; all but the selected one covered, at their own places.
+    expect(other.tiles.map((tile) => [tile.paneId, tile.covered])).toEqual(four.panes.map((pane) => [pane.paneId, pane.paneId !== "w7:p4S"]));
+    expect(other.tiles.find((tile) => tile.paneId === "w7:p4S")!.frame).toEqual({ left: 0, top: 0, width: 1, height: 1 });
+    expect(other.dividers).toEqual([]);
+    // A zoomed layout naming no pane it lists: still zoomed, no pane named for the chip.
+    expect(decideTiles({ ...zoomed, focusedPaneId: "w7:gone" }, "w7:p4S")).toMatchObject({ kind: "tiles", herdrZoomed: true, herdrZoomedPaneId: null });
+    // The split asked for over Herdr's zoom (Restore Split here): every tile shows, the chip stays.
+    expect(decideTiles(zoomed, "w7:p4S", { maximized: null })).toMatchObject({ kind: "tiles", maximizedPaneId: null, herdrZoomed: true });
   });
 
-  it("more than 4 panes: the selected pane alone, with the quiet line", () => {
+  it("more than 4 panes: 4 tiles in Herdr's arrangement (the selected one among them), the rest in the overflow strip, no dividers", () => {
     expect(maxTiles).toBe(4);
     const five: PaneLayout = {
       ...four,
@@ -175,15 +184,22 @@ describe("what the main area shows for the selected pane", () => {
       splits: [...four.splits, { id: "split_3_1", direction: "right", ratio: 0.5, rect: { x: 67, y: 23, width: 67, height: 22 } }],
     };
     expect(tileTree(five)).not.toBeNull();
-    expect(decideTiles(five, "w7:p4X")).toEqual({
-      kind: "single",
-      paneId: "w7:p4X",
-      reason: "tooMany",
-      zoomed: false,
-      paneCount: 5,
-      note: "This tab has 5 panes; Adari shows up to 4. Zoom or close one in Herdr.",
-    });
-    expect(tooManyNote(7)).toBe("This tab has 7 panes; Adari shows up to 4. Zoom or close one in Herdr.");
+    const first = decideTiles(five, "w7:p4S");
+    if (first.kind !== "tiles") throw new Error("expected tiles");
+    expect(first.tiles.map((tile) => tile.paneId)).toEqual(["w7:p4S", "w7:p4V", "w7:p4T", "w7:p4W"]);
+    expect(first.overflow).toEqual(["w7:p4X"]);
+    expect(first.dividers).toEqual([]);
+    expect(first.paneCount).toBe(5);
+    // The last one's tile fills the place its pruned split left (p4W alone at the bottom right).
+    expect(first.tiles[3]!.frame).toMatchObject({ left: expect.closeTo(0.5, 2), width: expect.closeTo(0.5, 2) });
+    // The overflow pane selected: it takes the place of the pane focused before.
+    const brought = decideTiles(five, "w7:p4X", { slots: first.tiles.map((tile) => tile.paneId), replacing: "w7:p4T" });
+    if (brought.kind !== "tiles") throw new Error("expected tiles");
+    expect(brought.tiles.map((tile) => tile.paneId)).toEqual(["w7:p4S", "w7:p4V", "w7:p4W", "w7:p4X"]);
+    expect(brought.overflow).toEqual(["w7:p4T"]);
+    // With p4T gone from the tree shown, p4W and p4X share the right column's whole height.
+    expect(brought.tiles[2]!.frame).toMatchObject({ top: 0, height: 1 });
+    expect(brought.focusedPaneId).toBe("w7:p4X");
   });
 });
 

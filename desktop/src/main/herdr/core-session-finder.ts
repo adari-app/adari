@@ -33,6 +33,7 @@ import {
   parseCoreGenerationOutput,
   transcriptSessionID,
   type CoreEarlierSession,
+  type CoreFolderFormat,
   type CoreFolderRef,
   type CoreFolderResult,
 } from "../../shared/chat/core-folder-lookup";
@@ -129,7 +130,10 @@ export interface CoreTranscriptLocating {
 }
 
 /** The lookup on a host's existing read-only exec (SshTranscriptReader.runReadOnlyCommand: its deadline; the output caps here). */
-export function coreTranscriptLocator(runner: () => ReadOnlyCommandRunner | null): CoreTranscriptLocating {
+export function coreTranscriptLocator(
+  runner: () => ReadOnlyCommandRunner | null,
+  rootsForFormat?: (format: CoreFolderFormat) => readonly string[] | Promise<readonly string[]>,
+): CoreTranscriptLocating {
   const run = (command: string, limit: number): Promise<string> => {
     const commands = runner();
     if (commands === null) return Promise.reject(new Error("no read-only command connection"));
@@ -137,8 +141,9 @@ export function coreTranscriptLocator(runner: () => ReadOnlyCommandRunner | null
   };
   return {
     async locateCore(ref, earlier) {
-      const command = coreFolderCommand(ref, earlier);
-      return command === null ? null : parseCoreFolderOutput(await run(command, coreFolderOutputLimit), ref);
+      const roots = rootsForFormat === undefined ? [] : await rootsForFormat(ref.format);
+      const command = coreFolderCommand(ref, earlier, roots);
+      return command === null ? null : parseCoreFolderOutput(await run(command, coreFolderOutputLimit), ref, roots);
     },
     async coreProcessGeneration(pid) {
       const command = coreGenerationCommand(pid);

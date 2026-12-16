@@ -224,11 +224,15 @@ describe("a step pass ends with its follow", () => {
     const pass = steps.read(reader, claudePath, [agent("toolu_bga", backgroundAgentID, true), agent("toolu_fga", null, false)], () => alive);
     expect(await eventually(() => reader.heldNow, 2_000)).toBe(true);
     alive = false;
+    // Bounded parallel discovery may have already recorded the non-held sibling before alive flipped to false;
+    // once alive is false, releasing the held read must write nothing more and issue no further reads.
+    const knownAtStop = steps.known;
+    expect(knownAtStop).toBeLessThanOrEqual(1);
     const before = reader.stepCalls.length;
     reader.release();
     const result = await pass;
     expect(reader.stepCalls.slice(before)).toEqual([]);
-    expect(steps.known).toBe(0);
+    expect(steps.known).toBe(knownAtStop);
     expect([...result.values()].every((step) => step === null)).toBe(true);
   });
 

@@ -303,9 +303,9 @@ describe("Away and Changes bind a Grok pane as Chat does", () => {
   });
 });
 
-/** The reply rows (agentText) and the thinking rows (progress) of a timeline, in order. */
+/** The reply and thinking rows of a timeline, in order. */
 const rows = (timeline: ChatTimeline): string[] =>
-  timeline.turns.flatMap((turn) => turn.items.flatMap((item) => (item.type === "agentText" ? [item.value.markdown] : item.type === "progress" ? [`(${item.value.markdown})`] : [])));
+  timeline.turns.flatMap((turn) => turn.items.flatMap((item) => (item.type === "agentText" ? [item.value.markdown] : item.type === "thinking" ? [`(${item.value.text})`] : [])));
 
 /** One parse of the whole text, line by line with offsets. */
 function wholeParse(text: string): ChatTimeline {

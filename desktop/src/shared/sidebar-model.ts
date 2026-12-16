@@ -330,7 +330,7 @@ export function sidebarInputFromTopology(
       status = "blocked";
     }
     const anchor =
-      agent === undefined ? undefined : statusAnchorUnixMs(agent.statusSinceUnixMs, agent.lastCompletedTurn?.completedUnixMs);
+      agent === undefined ? undefined : statusAnchorUnixMs(agent.statusSinceUnixMs, status === "working" ? undefined : agent.lastCompletedTurn?.completedUnixMs);
     const cwd =
       pane.foregroundCWD !== undefined && pane.foregroundCWD !== ""
         ? pane.foregroundCWD

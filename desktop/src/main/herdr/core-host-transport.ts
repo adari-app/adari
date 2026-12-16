@@ -14,7 +14,7 @@ import { isCoreRefusal, type CoreFollower } from "./core-follower";
 import { CoreIDs } from "./core-model";
 import type { CoreProjection } from "./core-projection";
 import { ClosedBeforeResponseError, HerdrNotInstalledError, RemoteSocketFailedError } from "./errors";
-import type { HerdrTransport, RoundTripOptions } from "./transport";
+import { socketMissingDetail, type HerdrTransport, type RoundTripOptions } from "./transport";
 
 /** Where a host's Herdr comes from, as found on connect. */
 export type HerdrSourcePresence = { readonly kind: "unknown" } | { readonly kind: "present" } | { readonly kind: "absent"; readonly why: string };
@@ -29,11 +29,16 @@ export interface CoreHostOptions {
   readonly coreGraceSeconds?: number;
   /** How often a host whose TUI server was not there asks again. */
   readonly tuiRecheckSeconds?: number;
-  /** How often a refresh may look for a herdr-core that was not there. */
+  /** Base interval for rechecking an absent herdr-core; backs off exponentially (`1x -> 5x -> 30x`, i.e. `60 s -> 5 min -> 30 min`). */
   readonly coreRecheckSeconds?: number;
+  /** Lightweight non-login probe on the existing command SSH client; when present, avoids opening a new SSH connection until `herdr-core` is detected. */
+  readonly coreProbe?: () => Promise<boolean | null>;
   /** The clock (ms; tests). */
   readonly now?: () => number;
 }
+
+/** Exponential backoff multipliers for absent `herdr-core` rechecks (`60 s -> 5 min -> 30 min`). */
+export const coreRecheckMultipliers: readonly number[] = [1, 5, 30];
 
 export type CoreLook =
   /** `live` false: the line is down and every terminal shows unreachable. */
@@ -79,9 +84,13 @@ export function refersToCore(params: CoreJSON): boolean {
   });
 }
 
-/** Whether a TUI error means "no TUI server here" (no socket, no herdr), not a host that failed. */
+/** Whether a TUI error means "no TUI server here" (no socket, no herdr), not a host or permission failure. */
 export function meansNoTUI(error: unknown): boolean {
-  return error instanceof HerdrNotInstalledError || error instanceof RemoteSocketFailedError;
+  if (error instanceof HerdrNotInstalledError) return true;
+  if (error instanceof RemoteSocketFailedError) {
+    return error.socketMissing || error.detail === socketMissingDetail;
+  }
+  return false;
 }
 
 /** The core's view: live, the last one marked unreachable, or why there is none. `mayWait`: with no view yet, wait for the first snapshot (bounded by the follower); else pending. */
@@ -150,6 +159,9 @@ class HostState {
   private tuiCheckedAt: number | null = null;
   private looked = false;
   private coreLookedAt: number | null = null;
+  private coreRecheckStep = 0;
+  private coreProbeInFlight = false;
+  private lastTuiEpoch: number | null = null;
 
   /** True once: the first snapshot on connect. */
   takeFirstLook(): boolean {
@@ -164,15 +176,65 @@ class HostState {
     this.tuiCheckedAt = at;
   }
 
-  /** A herdr-core that was not there is looked for again on a refresh at most once per `recheck` seconds (the first refusal starts the clock). */
+  /** Resets the absent-core backoff when the TUI SSH connection reconnects. */
+  observeTuiEpoch(epoch: number | null): void {
+    if (epoch === null) return;
+    if (this.lastTuiEpoch !== null && this.lastTuiEpoch !== epoch) {
+      this.coreRecheckStep = 0;
+      this.coreLookedAt = null;
+    }
+    this.lastTuiEpoch = epoch;
+  }
+
+  /**
+   * A herdr-core that was not there is looked for again on a refresh with
+   * exponential backoff (`1x -> 5x -> 30x` of `recheckSeconds`, i.e.
+   * `60 s -> 5 min -> 30 min`; the first refusal starts the clock).
+   */
   shouldLookForCore(now: number, recheckSeconds: number): boolean {
+    if (this.coreProbeInFlight) return false;
     if (this.coreLookedAt === null) {
       this.coreLookedAt = now;
       return false;
     }
-    if (now - this.coreLookedAt < recheckSeconds * 1000) return false;
+    const multiplier = coreRecheckMultipliers[Math.min(this.coreRecheckStep, coreRecheckMultipliers.length - 1)]!;
+    if (now - this.coreLookedAt < recheckSeconds * multiplier * 1000) return false;
     this.coreLookedAt = now;
     return true;
+  }
+
+  atMaxCoreBackoff(): boolean {
+    return this.coreRecheckStep >= coreRecheckMultipliers.length - 1;
+  }
+
+  advanceCoreBackoff(): void {
+    this.coreRecheckStep = Math.min(this.coreRecheckStep + 1, coreRecheckMultipliers.length - 1);
+  }
+
+  resetCoreBackoff(): void {
+    this.coreRecheckStep = 0;
+    this.coreLookedAt = null;
+  }
+
+  beginCoreProbe(): boolean {
+    if (this.coreProbeInFlight) return false;
+    this.coreProbeInFlight = true;
+    return true;
+  }
+
+  endCoreProbe(): void {
+    this.coreProbeInFlight = false;
+  }
+
+  /** Clears cached TUI/core absence timers so an explicit retry re-checks immediately. */
+  invalidateAvailabilityCache(): void {
+    if (this.tui.kind === "absent") {
+      this.tui = { kind: "unknown" };
+      this.tuiCheckedAt = null;
+      this.tuiError = null;
+    }
+    this.coreRecheckStep = 0;
+    this.coreLookedAt = null;
   }
 
   /** The TUI server is asked every time while it is there (or unknown); when it was not there, again after `recheck` seconds. */
@@ -182,11 +244,16 @@ class HostState {
   }
 }
 
+interface CorePresenceProbingTransport {
+  probeHerdrCorePresence?(): Promise<boolean | null>;
+}
+
 export class CoreHostTransport implements HerdrTransport {
   private readonly state = new HostState();
   private readonly coreGrace: number;
   private readonly tuiRecheck: number;
   private readonly coreRecheck: number;
+  private readonly coreProbe: (() => Promise<boolean | null>) | null;
   private readonly now: () => number;
   private epochKey: string | null = null;
   private epochCount = 0;
@@ -199,6 +266,10 @@ export class CoreHostTransport implements HerdrTransport {
     this.coreGrace = options.coreGraceSeconds ?? 3;
     this.tuiRecheck = options.tuiRecheckSeconds ?? 30;
     this.coreRecheck = options.coreRecheckSeconds ?? 60;
+    const probingTui = tui as HerdrTransport & CorePresenceProbingTransport;
+    this.coreProbe =
+      options.coreProbe ??
+      (typeof probingTui.probeHerdrCorePresence === "function" ? () => probingTui.probeHerdrCorePresence!() : null);
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -214,6 +285,14 @@ export class CoreHostTransport implements HerdrTransport {
   /** A host with herdr-core and no TUI server: everything goes to the core. */
   routesToCoreOnly(): boolean {
     return this.state.tui.kind === "absent" && this.state.core.kind === "present";
+  }
+
+  /** Clears cached TUI/core absence timers so an explicit retry re-checks immediately. */
+  invalidateAvailabilityCache(): void {
+    this.state.invalidateAvailabilityCache();
+    if (this.state.core.kind === "absent") {
+      this.core.follower.rediscover();
+    }
   }
 
   /** The TUI's connection close (the follower is closed by its backend). */
@@ -262,6 +341,7 @@ export class CoreHostTransport implements HerdrTransport {
   /** `session.snapshot` or `agent.list`: the TUI server's answer, then the core's. */
   private async merged(request: BridgeRequest, line: string, options: RoundTripOptions | undefined): Promise<string> {
     const now = this.now();
+    this.state.observeTuiEpoch(this.tui.connectionEpoch?.() ?? null);
     const tuiCheck = this.state.shouldAskTUI(now, this.tuiRecheck);
     const tuiTask = tuiCheck ? settle(this.askTUI(line, options)) : null;
     const follower = this.follower;
@@ -300,12 +380,39 @@ export class CoreHostTransport implements HerdrTransport {
     switch (look.kind) {
       case "shown":
         this.state.core = present;
+        this.state.resetCoreBackoff();
         return combine(request, tuiLine, look.projection);
       case "absent":
         this.state.core = { kind: "absent", why: look.why };
-        // herdr-core may have been installed since: look again, at most once per `coreRecheck`; what it finds
-        // comes as a change.
-        if (this.state.shouldLookForCore(this.now(), this.coreRecheck)) follower.rediscover();
+        // herdr-core may have been installed since: recheck with exponential
+        // backoff (60 s -> 5 min -> 30 min, reset on reconnect). When a
+        // lightweight non-login probe is available on the existing SSH client,
+        // run that instead of opening a new SSH connection; only call
+        // `rediscover()` when `herdr-core` is actually detected.
+        if (this.state.shouldLookForCore(this.now(), this.coreRecheck)) {
+          if (this.coreProbe !== null && tuiLine !== null && !this.state.atMaxCoreBackoff()) {
+            if (this.state.beginCoreProbe()) {
+              void this.coreProbe().then(
+                (found) => {
+                  this.state.endCoreProbe();
+                  if (found === true) {
+                    this.state.resetCoreBackoff();
+                    follower.rediscover();
+                  } else {
+                    this.state.advanceCoreBackoff();
+                  }
+                },
+                () => {
+                  this.state.endCoreProbe();
+                  this.state.advanceCoreBackoff();
+                },
+              );
+            }
+          } else {
+            this.state.advanceCoreBackoff();
+            follower.rediscover();
+          }
+        }
         break;
       default:
         break;

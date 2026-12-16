@@ -38,6 +38,15 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { NewAgentResult, NewAgentWhere } from "../../main/herdr/new-agent";
+import { LauncherProfile, QuotaChip } from "./AgentChips";
+import {
+  formatCardWindowLabel,
+  formatUsagePercent,
+  launcherAlternative,
+  launcherQuotas,
+  type UsageDeckPrefs,
+  type UsageDeckSnapshot,
+} from "../../shared/usage-quota";
 import { splitRefusal } from "../../shared/pane-layout";
 import {
   defaultPlace,
@@ -69,6 +78,7 @@ import { favouriteModels, lastStartChoice, rememberStartChoice, toggleFavourite 
 import { effortLabel } from "../../shared/agent-settings";
 
 export interface NewAgentDialogProps {
+  onFanout?(place: NewAgentPlace, folder: string, kind: string): void;
   readonly places: readonly NewAgentPlace[];
   /** The workspace it opens for (⌘N: the selected pane's; a header's +: that one). */
   readonly wanted: { readonly hostId: string; readonly workspaceId: string } | null;
@@ -114,7 +124,43 @@ const whereChoices: readonly { readonly value: NewAgentWhereChoice; readonly tit
   { value: "down", title: "Split down" },
 ];
 
+/** Never start a probe or delay Start. A live update wins over an outstanding cache read. */
+export function useLauncherUsage(enabled = true) {
+  const [usage, setUsage] = useState<{ snapshot: UsageDeckSnapshot; prefs: UsageDeckPrefs } | null>(null);
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    const bridge = window.herdrDesktop;
+    if (!enabled || !bridge?.usageSnapshot || !bridge.usagePrefs) return;
+    let active = true;
+    let revision = 0;
+    const accept = async (snapshot: UsageDeckSnapshot) => {
+      const current = ++revision;
+      try {
+        const prefs = await bridge.usagePrefs!();
+        if (active && revision === current) {
+          setNowMs(Date.now());
+          setUsage({ snapshot, prefs });
+        }
+      } catch {
+        // Usage is optional, including on an older bridge.
+      }
+    };
+    const stop = bridge.onUsageUpdated?.(accept);
+    void bridge.usageSnapshot({ cachedOnly: true }).then(snapshot => {
+      if (active && !revision) void accept(snapshot);
+    }, () => undefined);
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => {
+      active = false;
+      stop?.();
+      clearInterval(timer);
+    };
+  }, [enabled]);
+  return { usage, nowMs };
+}
+
 export function NewAgentDialog({
+  onFanout,
   places,
   wanted,
   storage,
@@ -157,23 +203,50 @@ export function NewAgentDialog({
   const [modelChoices, setModelChoices] = useState<Readonly<Record<string, StartChoice>>>({});
   const [modelOpen, setModelOpen] = useState(false);
   const [modelFavourites, setModelFavourites] = useState<ReadonlySet<string>>(() => new Set());
-  useSyncExternalStore(modelCatalogStore.subscribe, modelCatalogStore.version);
+  useSyncExternalStore(modelCatalogStore.subscribe, modelCatalogStore.version, modelCatalogStore.version);
 
   const connection = place === null ? 0 : handoffStore.life.connection(place.hostId);
-  const commands = useSyncExternalStore(startCommandsStore.subscribe, () =>
-    place === null ? null : startCommandsStore.get(place.hostId, connection),
-  );
+  const readStartCommands = () => (place === null ? null : startCommandsStore.get(place.hostId, connection));
+  const commands = useSyncExternalStore(startCommandsStore.subscribe, readStartCommands, readStartCommands);
   useEffect(() => {
     if (place !== null) startCommandsStore.load(window.herdrDesktop, place.hostId, connection);
   }, [place?.hostId, connection]);
 
   const kinds = useMemo(() => newAgentKinds(commands, place?.workspaceId ?? null), [commands, place?.workspaceId]);
   const choice = kinds.find((candidate) => candidate.kind === kind) ?? kinds[0]!;
+  const { usage, nowMs } = useLauncherUsage();
+  const [profilePicks, setProfilePicks] = useState<Record<string, string>>({});
+  const [showAll, setShowAll] = useState(false);
+  const [kept, setKept] = useState(false);
+  const [switchedFrom, setSwitchedFrom] = useState<string | null>(null);
+  const quotas = useMemo(() => usage && place
+    ? launcherQuotas(usage.snapshot, usage.prefs, place.local ? "this-mac" : place.hostId, kinds.map(item => item.kind), profilePicks, nowMs)
+    : [], [usage, place, kinds, profilePicks, nowMs]);
+  const quota = quotas.find(item => item.kind === choice.kind);
+  const compact = quotas.some(item => item.window || item.state);
+  const primary = (kind: string) => kind === "opencode" || quotas.some(item => item.kind === kind && (item.window || item.state));
+  const visibleKinds = compact && !showAll ? kinds.filter(item => primary(item.kind) || item.kind === choice.kind) : kinds;
+  const alternative = kept ? undefined : launcherAlternative(quota, quotas);
+  const focusDialog = () => dialogRef.current?.focus({ preventScroll: true });
+  const chooseKind = (next: string) => {
+    setKind(next);
+    setKept(false);
+    setSwitchedFrom(null);
+  };
+  const switchAgent = (next: string) => {
+    const agent = catalogAgentOf(next);
+    if (place && agent) {
+      setModelChoices(prev => ({ ...prev, [`${place.hostId}|${agent}`]: { model: null, effort: null } }));
+    }
+    setSwitchedFrom(choice.kind);
+    setKind(next);
+    focusDialog();
+  };
   // The list scrolls; the kind picked (↑ ↓, or the one kept) stays in view.
   const kindList = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     kindList.current?.querySelector(".na-kind.on")?.scrollIntoView({ block: "nearest" });
-  }, [choice.kind]);
+  }, [choice.kind, compact, showAll]);
   // A split only beside the focused pane, in its own workspace, while its tab shows fewer than 4.
   const target = splitTarget !== null && place !== null && place.hostId === splitTarget.hostId && place.workspaceId === splitTarget.workspaceId ? splitTarget : null;
   const refusal = target === null ? null : splitRefusal(target.tabPanes);
@@ -224,7 +297,7 @@ export function NewAgentDialog({
   };
   const pickModel = (id: string | null): void => {
     if (catalogAgent === null) return;
-    // T3 Code's rule: the chosen level stays when the new model takes it, else that model's default.
+    // The chosen level stays when the new model takes it, else that model's default.
     // Antigravity CLI's from the picked model's own levels (none before a model is picked).
     const effort = !startTakesEffort(catalogAgent) || (catalogAgent === "agy" && id === null) ? null : fallbackEffort(effortChoices(catalogAgent, catalogModels, id), chosen.effort);
     setChoice({ model: id, effort });
@@ -313,11 +386,17 @@ export function NewAgentDialog({
   };
 
   const move = (delta: number): void => {
-    const index = kinds.findIndex((candidate) => candidate.kind === choice.kind);
-    const next = kinds[Math.max(0, Math.min(kinds.length - 1, index + delta))]!;
-    setKind(next.kind);
+    const index = visibleKinds.findIndex((candidate) => candidate.kind === choice.kind);
+    const next = visibleKinds[Math.max(0, Math.min(visibleKinds.length - 1, index + delta))]!;
+    chooseKind(next.kind);
   };
 
+  const fanoutReason = !place?.local ? "Worktree fan-out requires This Mac."
+    : choice.kind === "shell" ? "Choose an agent to fan out."
+    : !folder.trim() ? "Choose a repository folder." : null;
+  const fanout = () => {
+    if (place && !fanoutReason && phase.type !== "working") onFanout?.(place, folder.trim(), choice.kind);
+  };
   const onKeyDown = (event: React.KeyboardEvent): void => {
     // The model picker's own keys while it is open (Esc closes it, not the dialog).
     if (modelOpen) return;
@@ -329,6 +408,13 @@ export function NewAgentDialog({
       return;
     }
     if (event.nativeEvent.isComposing) return;
+    if (event.key === "Enter" && event.shiftKey && (event.metaKey || event.ctrlKey) && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      if (onFanout && phase.type !== "working" && event.metaKey && !event.ctrlKey) fanout();
+      return;
+    }
+    if (phase.type === "working") return;
     if (event.key === "Enter" && !event.shiftKey) {
       // A focused button (Cancel, a suggestion) does its own thing.
       const target = event.target as { tagName?: string } | null;
@@ -365,7 +451,7 @@ export function NewAgentDialog({
   return (
     <>
       <div className="scrim" onClick={close} />
-      <div className="dlg na" role="dialog" aria-label={title} tabIndex={-1} ref={dialogRef} onKeyDown={onKeyDown}>
+      <div className="dlg na na-v3" role="dialog" aria-label={title} tabIndex={-1} ref={dialogRef} onKeyDown={onKeyDown}>
         <div className="dt">
           {title}
           <span className="sp" />
@@ -382,6 +468,9 @@ export function NewAgentDialog({
             aria-label="Workspace"
             onChange={(event) => {
               const next = places.find((candidate) => placeKey(candidate) === event.target.value) ?? null;
+              setShowAll(false);
+              setProfilePicks({});
+              chooseKind(choice.kind);
               setKey(next === null ? null : placeKey(next));
               setFolder(next?.folder ?? "");
               setChanging((next?.folder ?? "") === "");
@@ -398,28 +487,81 @@ export function NewAgentDialog({
         <div className="fld">
           <div className="lb">Agent</div>
           <div className="na-kinds" role="radiogroup" aria-label="Agent" ref={kindList}>
-            {kinds.map((candidate) => (
-              <button
-                key={candidate.kind}
-                className={candidate.kind === choice.kind ? "na-kind on" : "na-kind"}
-                role="radio"
-                aria-checked={candidate.kind === choice.kind}
-                data-kind={candidate.kind}
-                disabled={working}
-                onClick={() => setKind(candidate.kind)}
-              >
-                {/* The icon titled with the agent's name. */}
-                <span className="ic" title={candidate.kind === "shell" ? "Shell" : agentName(candidate.kind)}>
-                  {candidate.kind === "shell" ? <TerminalIcon size={14} /> : <AgentGlyph kind={candidate.kind} size={16} />}
-                </span>
-                <span className="t">
-                  {candidate.title}
-                  {candidate.kind === "shell" ? null : <ChatEarlyBadge kind={candidate.kind} />}
-                </span>
-                <span className="d">{candidate.detail}</span>
-              </button>
-            ))}
+            {visibleKinds.map((candidate) => {
+              const chip = quotas.find(item => item.kind === candidate.kind);
+              const state = chip?.state;
+              return (
+                <button
+                  key={candidate.kind}
+                  className={candidate.kind === choice.kind ? "na-kind on" : "na-kind"}
+                  role="radio"
+                  aria-checked={candidate.kind === choice.kind}
+                  data-kind={candidate.kind}
+                  disabled={working}
+                  title={candidate.detail}
+                  data-signed-out={state === "sign in" || undefined}
+                  onClick={() => chooseKind(candidate.kind)}
+                >
+                  {/* The icon titled with the agent's name. */}
+                  <span className="ic" title={candidate.kind === "shell" ? "Shell" : agentName(candidate.kind)}>
+                    {candidate.kind === "shell" ? <TerminalIcon size={14} /> : <AgentGlyph kind={candidate.kind} size={16} />}
+                  </span>
+                  <span className="t">
+                    {chip?.name ?? candidate.title}
+                    {chip || state || candidate.kind === "shell" ? null : <ChatEarlyBadge kind={candidate.kind} />}
+                  </span>
+                  {chip?.window ? <QuotaChip remaining={chip.window.remainingPercent} hint={chip.resetHint} />
+                    : state ? <span className="na-quota-state">{state}</span> : <span className="d">{candidate.detail}</span>}
+                </button>
+              );
+            })}
+            {compact && !showAll && visibleKinds.length < kinds.length && (
+              <button className="na-more" disabled={working} onClick={() => setShowAll(true)}>More agents</button>
+            )}
           </div>
+          {switchedFrom ? (
+            <div className="na-nudge done" aria-live="polite">
+              <span>Switched to {quota?.name ?? choice.title}. Model and effort follow its defaults.</span>
+              <button
+                type="button"
+                disabled={working}
+                onClick={() => {
+                  chooseKind(switchedFrom);
+                  focusDialog();
+                }}
+              >
+                Undo
+              </button>
+            </div>
+          ) : quota?.window && alternative?.window ? (
+            <div className="na-nudge" aria-live="polite">
+              <span>
+                {quota.name} {quota.windowLabel ?? formatCardWindowLabel(quota.window, usage?.prefs.hideEmails ?? true)} window at{" "}
+                <b>{formatUsagePercent(quota.window.remainingPercent)} left</b>
+                {quota.resetHint ? `, resets in ${quota.resetHint}` : ""}.
+              </span>
+              <button type="button" className="btn pri" disabled={working} onClick={() => switchAgent(alternative.kind)}>
+                Switch to {alternative.name} <span>{formatUsagePercent(alternative.window.remainingPercent)} left</span>
+              </button>
+              <button
+                type="button"
+                disabled={working}
+                onClick={() => {
+                  setKept(true);
+                  focusDialog();
+                }}
+              >
+                Keep {quota.name}
+              </button>
+            </div>
+          ) : null}
+          {quota && quota.profiles.length >= 2 && (
+            <LauncherProfile key={quota.kind} quota={quota} nowMs={nowMs} disabled={working} onPick={id => {
+              setProfilePicks(prev => ({ ...prev, [quota.kind]: id }));
+              setKept(false);
+              setSwitchedFrom(null);
+            }} />
+          )}
         </div>
         <div className="fld">
           <div className="lb">Where</div>
@@ -583,6 +725,12 @@ export function NewAgentDialog({
           <button className="btn" onClick={close}>
             Cancel
           </button>
+          {onFanout && (
+            <button className="btn" onClick={fanout} disabled={working || fanoutReason !== null}
+              title={fanoutReason ?? "Fan out (⌘⇧↵)"} aria-label="Fan out" aria-keyshortcuts="Meta+Shift+Enter">
+              Fan out <kbd>⌘⇧↵</kbd>
+            </button>
+          )}
           <button className="btn pri" onClick={go} disabled={working || place === null}>
             Start <kbd>↩</kbd>
           </button>

@@ -175,6 +175,7 @@ describe("one delivered text represented twice in the record is one delivery", (
       reachesNewest: true,
       delivered: [0],
       other: false,
+      opaquePopAll: false,
     });
   });
 });

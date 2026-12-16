@@ -160,7 +160,7 @@ async function window_() {
   cleanup = () => app.unmount();
   const sidebar = () => byName(app.tree, "Sidebar")!;
   const screen = (): string => {
-    for (const name of ["ChangesOverview", "AwayScreen", "SearchScreen", "MainPane", "EmptyState"]) if (byName(app.tree, name) !== undefined) return name;
+    for (const name of ["ChangesOverview", "AwayScreen", "SearchScreen", "SplitView", "EmptyState"]) if (byName(app.tree, name) !== undefined) return name;
     return "none";
   };
   return { app, sidebar, screen, sent, keys, view: (c: ViewCommand) => view(c), command: (c: AppCommand) => command(c), away: (s: AwayViewState) => away(s) };
@@ -280,7 +280,7 @@ describe("the two screens from the menu", () => {
     for (const c of ["open-away", "open-changes"] as const) {
       w.view(c);
       (w.sidebar().props["onSelect"] as (h: string, p: string) => void)("host", "w1:p2");
-      expect(w.screen()).toBe("MainPane");
+      expect(w.screen()).toBe("SplitView");
     }
   });
 });

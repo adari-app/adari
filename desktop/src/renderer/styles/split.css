@@ -1,6 +1,7 @@
-/* A tab's split panes as tiles: the focused tile has the
-   accent ring; each tile a slim header over Chat (with a compact box) or the
-   terminal; dividers sit on the lines between them. */
+/* The pane area: a tab's panes as tiles, one tree for one tile or several.
+   The focused tile has the accent ring; each tile a slim header over Chat
+   (with a compact box) or the terminal; dividers sit on the lines between
+   them. A tab's only tile has no frame: the pane's full view fills the area. */
 
 .split-h .wsn { font-variant-numeric: tabular-nums; }
 .tiles { flex: 1; min-height: 0; position: relative; margin: 0 5px 5px; }
@@ -17,7 +18,9 @@
 .tile-h .sp { flex: 1; }
 .seg.xs { margin: 0; width: 58px; height: 22px; flex: none; padding: 1px; border-radius: 6px; }
 .seg.xs > button { border-radius: 5px; gap: 0; }
-.tile .chat-col { width: calc(100% - 28px); padding: 14px 0 10px; }
+.tile:not(.lone) .chat-col { width: calc(100% - 28px); padding: 14px 0 10px; }
+/* A tile's Chat has no fade under its slim header. */
+.tile:not(.lone) .chat-area::before { display: none; }
 .tile .term-area { min-height: 0; }
 .tile-wait { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--ink-3); font-size: 12.5px; }
 
@@ -31,16 +34,44 @@
 .divider { position: absolute; z-index: 3; }
 .divider.right { width: 8px; margin-left: -4px; cursor: col-resize; }
 .divider.down { height: 8px; margin-top: -4px; cursor: row-resize; }
-.divider:hover, body.resizing .divider { background: linear-gradient(var(--accent-line), var(--accent-line)) center / 2px 100% no-repeat; }
-.divider.down:hover, body.resizing .divider.down { background-size: 100% 2px; }
+.divider:hover, .divider:focus-visible, body.resizing .divider { background: linear-gradient(var(--accent-line), var(--accent-line)) center / 2px 100% no-repeat; }
+.divider.down:hover, .divider.down:focus-visible, body.resizing .divider.down { background-size: 100% 2px; }
+.divider:focus { outline: none; }
 /* While a divider moves, the terminals under the pointer do not take it. */
 body.resizing .tile { pointer-events: none; }
 body.resizing-right { cursor: col-resize; }
 body.resizing-down { cursor: row-resize; }
 .tile-h .ib.xs { width: 22px; height: 22px; border-radius: 5px; flex: none; }
 
-/* One pane shown for a tab past four panes, and a zoomed pane. */
+/* A quiet line under a pane's header (a restart's note). */
 .split-note { flex: none; margin: 0 16px 8px; font-size: 12px; color: var(--ink-3); }
+
+/* A tab's only tile: no frame, no margin; the pane's own view (.main.pane) fills it. */
+.tiles.lone { margin: 0; }
+.tiles.lone > .tile { padding: 0; }
+
+/* Focus tile: the tile fills the area over the others, which stay mounted where
+   they were (their terminals keep their size), hidden and inert. */
+.tile.max { z-index: 2; }
+.tile.covered { visibility: hidden; pointer-events: none; z-index: 0; }
+/* Pause compositor animations inside covered tiles so zoomed-away splits do not keep waking the GPU. */
+.tile.covered .g.work,
+.tile.covered .spin,
+.tile.covered .stop-spin,
+.tile.covered .live-dot,
+.tile.covered .think-dot,
+.tile.covered .think-row.streaming .think-label,
+.tile.covered .cmp-ib.ctx-ring.compacting svg { animation-play-state: paused; }
+
+/* Past four panes: the others, each a button that brings it into the focused tile's place. */
+.tile-overflow { flex: none; display: flex; align-items: center; gap: 6px; margin: 0 10px 6px; overflow-x: auto; font-size: 12px; }
+.tile-overflow-l { color: var(--ink-3); flex: none; }
+.tile-overflow-b { flex: none; height: 24px; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg-sunk); color: var(--ink-2); }
+.tile-overflow-b:hover, .tile-overflow-b:focus-visible { background: var(--sel); color: var(--ink); }
+.tile-overflow-b .nm { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A spot F6 focuses that is not a control (the conversation, a region) shows no ring for a click. */
+.tiles [tabindex="-1"]:focus:not(:focus-visible), aside.sb[tabindex="-1"]:focus:not(:focus-visible) { outline: none; }
 .mh .zoomed-chip { font-size: 11px; color: var(--ink-2); border: 1px solid var(--line-2); border-radius: 5px; padding: 1px 6px; align-self: center; }
 .mh button.zoomed-chip:hover { background: var(--sel); color: var(--ink); }
 

@@ -62,4 +62,8 @@
 .nc-title { color: var(--ink); font-size: var(--fs-chat); font-weight: 600; line-height: var(--lh-chat); }
 .nc-body { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .nc-body .nc-lines { width: 100%; box-sizing: border-box; }
+.nc-cap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.nc-cap > pre { width: 100%; box-sizing: border-box; }
+.nc-cmd.capped, .nc-params.capped, .nc-lines.capped { max-height: 160px; overflow-y: auto; }
+.nc-cmd.expanded, .nc-params.expanded, .nc-lines.expanded { max-height: none; }
 .nc-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

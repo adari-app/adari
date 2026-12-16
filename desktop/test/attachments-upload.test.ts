@@ -5,14 +5,14 @@
 // `joined` writes it; the 30-day sweep removes only the uploader's own old
 // files (UploadSweep.swift); a Finder copy's files are read for a paste.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { isOwnedUploadPath, joinedMessage, maxUploadBytes, safeUploadExtension, uploadKind } from "../src/shared/attachments";
 import { sentAttachments } from "../src/shared/chat/pending";
 import { ChatAttachmentText } from "../src/shared/chat/tools";
 import { clipboardPaths, osFormat, readClipboardFiles } from "../src/main/uploads/clipboard-files";
 import { MemoryUploadSftp } from "../src/main/uploads/memory";
-import { UploadService } from "../src/main/uploads/service";
+import { sweepDeferMs, UploadService } from "../src/main/uploads/service";
 import { isSweepDue, maximumAgeMs, runSweepIfDue, sweepUploads, type UploadSweepLog } from "../src/main/uploads/sweep";
 import { uploadAttachment, UploadNotFoundError } from "../src/main/uploads/upload";
 
@@ -177,7 +177,8 @@ describe("the 30-day sweep", () => {
     expect(isSweepDue(now, now - 2 * day)).toBe(true);
   });
 
-  it("starts when a machine connects, keeps what this run uploaded, and says when a machine takes no uploads", async () => {
+  it("starts after a short defer when a machine connects, keeps what this run uploaded, and says when a machine takes no uploads", async () => {
+    vi.useFakeTimers();
     const sftp = machine();
     const notes = new Map<string, number>();
     const log: UploadSweepLog = { lastSweep: (m) => notes.get(m) ?? null, noteSweep: (m, at) => notes.set(m, at) };
@@ -193,14 +194,21 @@ describe("the 30-day sweep", () => {
       }),
     };
     const service = new UploadService({ backend: (id) => (id === "mac" ? (backend as never) : ({} as never)) }, log, () => now);
-    const sent = await service.upload("mac", png, "png");
-    expect(service.names(sent.path)).toBe(true);
-    service.hostsChanged([{ id: "mac", state: "connecting" } as never]);
-    expect(sweeps).toBe(0);
-    service.hostsChanged([{ id: "mac", state: "connected" } as never]);
-    service.hostsChanged([{ id: "mac", state: "connected" } as never]);
-    expect(sweeps).toBe(1);
-    await expect(service.upload("demo-less", png, "png")).rejects.toThrow("Uploads are not available for this machine.");
+    try {
+      const sent = await service.upload("mac", png, "png");
+      expect(service.names(sent.path)).toBe(true);
+      service.hostsChanged([{ id: "mac", state: "connecting" } as never]);
+      expect(sweeps).toBe(0);
+      service.hostsChanged([{ id: "mac", state: "connected" } as never]);
+      service.hostsChanged([{ id: "mac", state: "connected" } as never]);
+      expect(sweeps).toBe(0);
+      await vi.advanceTimersByTimeAsync(sweepDeferMs);
+      expect(sweeps).toBe(1);
+      await expect(service.upload("demo-less", png, "png")).rejects.toThrow("Uploads are not available for this machine.");
+    } finally {
+      service.close();
+      vi.useRealTimers();
+    }
   });
 });
 

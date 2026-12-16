@@ -7,7 +7,7 @@
 // the scratch folder, never an agent's CLI); the demo machine answering from
 // its fixtures; This Mac's direct run; the disk cache holding only models.
 
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
@@ -363,5 +363,75 @@ describe("the disk cache", () => {
     expect(parsed).toEqual([{ host: "h", agent: "codex", readAt: 1, models: [{ id: "m", label: "M", group: null, efforts: [], defaultEffort: null, isDefault: false }] }]);
     const many = Array.from({ length: 70 }, (_, index): StoredCatalog => ({ host: `h${index}`, agent: "grok", readAt: index, models: [{ id: "grok-1", label: "G", group: null, efforts: [], defaultEffort: null, isDefault: false }] }));
     expect(parseCatalogCache(catalogCacheText(many))).toHaveLength(64);
+  });
+});
+
+describe("paired model cache", () => {
+  it("mirrors only fresh local lists, without account fields, free text or remote lists", async () => {
+    const mirrorDir = path.join(scratch, "paired");
+    const file = path.join(mirrorDir, "model-cache.json");
+    const runner = new FakeRunner();
+    const catalogs = new ModelCatalogs({
+      store: null, mirrorDir, thisMac: () => "local", now: () => 12345, changed: () => undefined,
+      machine: () => ({ runner, startCommand: async () => null }),
+    });
+    await catalogs.settled("local", "claude");
+    runner.next.push(async () => ({ kind: "ran", code: 0, output: "grok-4.7-low - Example Org user@example.org" }));
+    await catalogs.settled("local", "cursor");
+    const text = readFileSync(file, "utf8");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(mirrorDir).mode & 0o777).toBe(0o700);
+    expect(text).not.toMatch(/@|account|Example Org|organization|token|example.invalid|note|host/i);
+    const payload = JSON.parse(text);
+    expect(payload).toMatchObject({ schemaVersion: 1, updatedAt: 12345, agents: { claude: { readAt: 12345 } } });
+    expect(payload.agents.claude.models[0].id).toBe("default");
+    expect(payload.agents.cursor.models[0].label).toBe("grok-4.7-low");
+    await catalogs.settled("remote", "codex");
+    expect(readFileSync(file, "utf8")).toBe(text);
+    runner.next.push(async () => ({ kind: "missing" }));
+    await catalogs.refresh("local", "claude");
+    expect(readFileSync(file, "utf8")).toBe(text);
+  });
+
+  it("declines symlinked mirror directories and tightens pre-existing 0755 directories to 0700", async () => {
+    const targetDir = path.join(scratch, "model-target");
+    mkdirSync(targetDir, { recursive: true, mode: 0o755 });
+    const linkedDir = path.join(scratch, "model-link");
+    symlinkSync(targetDir, linkedDir);
+    const runner = new FakeRunner();
+    const linkedCatalogs = new ModelCatalogs({
+      store: null, mirrorDir: linkedDir, thisMac: () => "local", now: () => 12345, changed: () => undefined,
+      machine: () => ({ runner, startCommand: async () => null }),
+    });
+    await linkedCatalogs.settled("local", "claude");
+    expect(existsSync(path.join(targetDir, "model-cache.json"))).toBe(false);
+
+    const ownedDir = path.join(scratch, "model-owned");
+    mkdirSync(ownedDir, { recursive: true, mode: 0o755 });
+    chmodSync(ownedDir, 0o755);
+    expect(statSync(ownedDir).mode & 0o777).toBe(0o755);
+    const ownedCatalogs = new ModelCatalogs({
+      store: null, mirrorDir: ownedDir, thisMac: () => "local", now: () => 12345, changed: () => undefined,
+      machine: () => ({ runner, startCommand: async () => null }),
+    });
+    await ownedCatalogs.settled("local", "claude");
+    expect(statSync(ownedDir).mode & 0o777).toBe(0o700);
+    expect(statSync(path.join(ownedDir, "model-cache.json")).mode & 0o777).toBe(0o600);
+  });
+
+  it("updates held fallbacks live, retains a real read and never persists a fallback", async () => {
+    const store = new MemoryStore();
+    const s = service({ store });
+    s.runner.next.push(async () => ({ kind: "missing" }));
+    const held = await s.catalogs.settled("mini", "agy");
+    expect(held.models).toEqual(agyBuiltIn);
+    const models = [agyBuiltIn[3]!];
+    s.catalogs.setCatalog({ schemaVersion: 1, updatedAt: "2026", agents: { agy: models } });
+    expect((await s.catalogs.view("mini", "agy")).models).toEqual(models);
+    expect(store.saved).toEqual([]);
+    const live = await s.catalogs.settled("mini", "codex");
+    s.catalogs.setCatalog({ schemaVersion: 1, updatedAt: "2026", agents: { codex: [] } });
+    expect((await s.catalogs.view("mini", "codex")).models).toEqual(live.models);
+    expect((await s.catalogs.view("mini", "agy")).models).toEqual(agyBuiltIn);
   });
 });

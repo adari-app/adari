@@ -115,7 +115,7 @@ final class OfficialCompanionTests: XCTestCase {
             for: request, remoteSocketPath: ".config/herdr/sessions/work/herdr.sock")
 
         XCTAssertTrue(command.contains("/usr/bin/nc -U"))
-        XCTAssertTrue(command.contains("/usr/bin/base64 -D"))
+        XCTAssertTrue(command.contains(CitadelTransport.portableBase64Decode))
         XCTAssertFalse(command.contains("api-bridge"))
         XCTAssertFalse(command.contains("touch /tmp/nope"), "raw JSON leaked into the shell command")
         XCTAssertEqual(CitadelTransport.shellQuote("a'b"), #"'a'"'"'b'"#)
@@ -129,8 +129,11 @@ final class OfficialCompanionTests: XCTestCase {
     func testPersistentSubscriptionUsesHeldOfficialSocket() {
         let command = CitadelTransport.heldSocketCommand(session: "work'; unsafe")
 
-        XCTAssertTrue(command.hasSuffix(#"exec /usr/bin/nc -U "$SOCKET""#))
-        XCTAssertTrue(command.contains(CitadelTransport.shellQuote("work'; unsafe")))
+        XCTAssertEqual(command, CitadelTransport.posixCommand(
+            CitadelTransport.resolvedSocketSetup(session: "work'; unsafe") + CitadelTransport.portableUnixSocketExec))
+        XCTAssertTrue(command.hasSuffix(CitadelTransport.portableUnixSocketExec + "'"))
+        XCTAssertTrue(CitadelTransport.resolvedSocketSetup(session: "work'; unsafe")
+            .contains(CitadelTransport.shellWord("work'; unsafe")))
         XCTAssertTrue(command.contains("XDG_CONFIG_HOME"))
         XCTAssertTrue(command.contains(CitadelTransport.socketMissingSentinel))
         XCTAssertFalse(command.contains("remote-api-bridge"))
@@ -147,7 +150,7 @@ final class OfficialCompanionTests: XCTestCase {
         }
         XCTAssertTrue(standard.contains(#"SOCKET="$CONFIG_ROOT/herdr/herdr.sock""#))
         XCTAssertTrue(named.contains(#"SOCKET="$CONFIG_ROOT/herdr/sessions/""#))
-        XCTAssertTrue(named.contains(CitadelTransport.shellQuote("work-2")))
+        XCTAssertTrue(named.contains(#"SOCKET="$CONFIG_ROOT/herdr/sessions/"work-2"/herdr.sock"; "#))
         XCTAssertTrue(named.contains(#"/herdr.sock"#))
     }
 
@@ -175,22 +178,25 @@ final class OfficialCompanionTests: XCTestCase {
         let target = "pane'; echo unsafe"
         let command = OfficialAgentTerminalSession.attachCommand(
             target: target, session: "default")
+        let script = OfficialAgentTerminalSession.attachScript(
+            target: .agent(paneID: target), session: "default")
 
-        XCTAssertTrue(command.contains("/opt/homebrew/bin/herdr"))
-        XCTAssertTrue(command.hasPrefix("unset HERDR_SOCKET_PATH;"))
-        XCTAssertTrue(command.hasSuffix(
-            "--session 'default' agent attach " + CitadelTransport.shellQuote(target)))
+        XCTAssertEqual(command, "exec " + CitadelTransport.posixCommand(script))
+        XCTAssertTrue(script.contains("/opt/homebrew/bin/herdr"))
+        XCTAssertTrue(script.hasPrefix("unset HERDR_SOCKET_PATH;"))
+        XCTAssertTrue(script.hasSuffix(
+            "--session default agent attach " + CitadelTransport.shellWord(target)))
         XCTAssertFalse(command.contains("--takeover"))
     }
 
     func testPlainTerminalUsesDirectAttachWithReturnedIDAndNamedSession() {
         let terminalID = "term'; echo unsafe"
-        let command = OfficialAgentTerminalSession.attachCommand(
+        let command = OfficialAgentTerminalSession.attachScript(
             target: .terminal(terminalID: terminalID), session: "mobile-test")
 
         XCTAssertTrue(command.hasSuffix(
-            "--session 'mobile-test' terminal attach "
-                + CitadelTransport.shellQuote(terminalID)))
+            "--session mobile-test terminal attach "
+                + CitadelTransport.shellWord(terminalID)))
         XCTAssertFalse(command.contains(" agent attach "))
         XCTAssertFalse(command.contains("--takeover"))
     }

@@ -28,6 +28,12 @@ export type RemoteCommandIntent =
       readonly kind: "agy-compact-override";
       /** This read's marker token (the demo frames its answer with it). */
       readonly token: string;
+    }
+  /** Read-only subscription usage and CLI versions probe (src/main/usage-service.ts). */
+  | {
+      readonly kind: "usage-probe";
+      /** This read's marker token (the demo frames its answer with it). */
+      readonly token: string;
     };
 
 /** One transcript a search command looks in. */

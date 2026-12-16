@@ -712,9 +712,11 @@ describe("the mark on the sidebar row and in the header", () => {
     main.render();
     // Right after the crumb (whose last part is the agent's name), in the header.
     const header = elements(main.tree).find((e) => e.props["className"] === "mh")!;
-    const parts = (header.props.children as unknown[]).filter((child) => child !== null && child !== false);
+    const title = elements(header).find((e) => e.props["className"] === "pane-title")!;
+    const parts = (title.props.children as unknown[]).filter((child) => child !== null && child !== false);
     const at = parts.findIndex((child) => (child as { props?: Record<string, unknown> }).props?.["className"] === "crumb");
-    expect((parts[at + 1] as { type: unknown; props: Record<string, unknown> }).type).toBe(UpdateMark);
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect((parts[at + 1] as { type: unknown }).type).toBe(UpdateMark);
     expect((parts[at + 1] as { props: Record<string, unknown> }).props["card"]).toBe(true);
     const crumb = parts[at] as { props: { children: { props: Record<string, unknown> }[] } };
     expect(crumb.props.children.at(-1)!.props["className"]).toBe("nm");

@@ -141,7 +141,7 @@ describe("codex timeline", () => {
     const footer = turnFooter(turn);
     expect(footer === null ? null : workedForText(footer)).toBe("Worked for 2m 41s");
     expect(turnFoldSummary(turn)).toBe("Read 1 file, edited 1 file, ran 1 command");
-    expect(turnRows(turn).map(rowID)).toEqual(["m5", "turn-2/folded", "call_test1", "m6", "m7"]);
+    expect(turnRows(turn).map(rowID)).toEqual(["m5", "turn-2/folded", "call_test1", "m6", "turn-2/folded/call_test2", "m7"]);
   });
 
   it("shows attachments, an image, a multi-call script and a running turn", () => {

@@ -84,7 +84,7 @@ describe("text size follows the View menu both ways", () => {
     const run = mountSettings("appearance", { bridge, events, extra: { fontSize: 15 } });
     expect(run.find((element) => element.props["data-font-size"] !== undefined)!.props["data-font-size"]).toBe(15);
     for (const label of ["Bigger Text", "Smaller Text"]) (run.find((element) => element.props["aria-label"] === label)!.props["onClick"] as () => void)();
-    const reset = run.find((element) => element.props["children"] === "Actual Size")!;
+    const reset = run.find((element) => element.props["children"] === "Reset")!;
     (reset.props["onClick"] as () => void)();
     expect(events).toEqual([
       ["onFontCommand", "font-bigger"],
@@ -205,9 +205,9 @@ describe("Updates and About", () => {
       status: "Not checked yet.",
       last: "Not checked yet. The first check is about 15 seconds after Adari opens.",
       foot: "About 15 seconds after Adari opens, then every 30 minutes. Nothing downloads or installs until you click.",
-      actions: [{ label: "Check for Updates…", disabled: false }],
+      actions: [{ label: "Check now", disabled: false }],
     });
-    const check = run.find((element) => element.props["children"] === "Check for Updates…")!;
+    const check = run.find((element) => element.props["children"] === "Check now")!;
     (check.props["onClick"] as () => void)();
     await flush();
     expect(fake.calls).toContainEqual(["checkForUpdates"]);
@@ -226,7 +226,7 @@ describe("Updates and About", () => {
     expect(updateLines(run).status).toBe("Adari 0.1.1 is available.");
     expect(updateLines(run).actions).toEqual([
       { label: "Download", disabled: false },
-      { label: "Check for Updates…", disabled: false },
+      { label: "Check now", disabled: false },
     ]);
     expect(events).toEqual([]);
     (run.find((element) => element.props["children"] === "Download")!.props["onClick"] as () => void)();
@@ -234,7 +234,7 @@ describe("Updates and About", () => {
     run.rerender({ update: onDownloadProgress(onDownloadStart(available), 42) });
     expect(updateLines(run).actions).toEqual([
       { label: "Downloading… 42%", disabled: true },
-      { label: "Check for Updates…", disabled: true },
+      { label: "Check now", disabled: true },
     ]);
     run.rerender({ update: onDownloaded(onDownloadStart(available), "0.1.1") });
     expect(updateLines(run).status).toBe("Adari 0.1.1 is downloaded. Restart Adari to install it.");
@@ -264,7 +264,7 @@ describe("Updates and About", () => {
     expect(fake.calls).toContainEqual(["setAutomaticUpdates", false]);
     run.rerender({ update: { ...fresh, automatic: false } });
     expect(updateLines(run).foot).toBe("Adari checks only when you ask (Check for Updates…).");
-    expect(updateLines(run).actions).toEqual([{ label: "Check for Updates…", disabled: false }]);
+    expect(updateLines(run).actions).toEqual([{ label: "Check now", disabled: false }]);
     run.view.unmount();
   });
 
@@ -283,7 +283,7 @@ describe("Updates and About", () => {
       status: "Updates come with the signed download.",
       last: null,
       foot: "This build is not signed with a Developer ID, so it does not check for updates or install them. The signed download from GitHub Releases updates itself.",
-      actions: [{ label: "Check for Updates…", disabled: true }],
+      actions: [{ label: "Check now", disabled: true }],
     });
     expect(run.part("Switch", (props) => props["label"] === "Check for updates automatically")).toBeUndefined();
     run.rerender({ update: initialUpdateView("0.1.0", "development", true) });
@@ -298,7 +298,7 @@ describe("Updates and About", () => {
     const { bridge } = settingsBridge();
     const run = mountSettings("updates", { bridge, extra: { info: { ...appInfo, updates: { enabled: false, feedUrl: "" } } } });
     expect(updateLines(run).status).toBe("Updates come with the signed download.");
-    expect(updateLines(run).actions).toEqual([{ label: "Check for Updates…", disabled: true }]);
+    expect(updateLines(run).actions).toEqual([{ label: "Check now", disabled: true }]);
     run.view.unmount();
   });
 
@@ -330,11 +330,11 @@ describe("Updates and About", () => {
     const privacy = (run: ReturnType<typeof mountSettings>) => run.find((element) => element.props["className"] === "set-privacy")!.props["children"];
     const { bridge } = settingsBridge();
     const run = mountSettings("about", { bridge, extra: { update: fresh } });
-    expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry. It checks GitHub for updates, which you can turn off.");
+    expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry. It checks GitHub for app updates, which you can turn off.");
     run.rerender({ update: onAvailable(fresh, "0.1.1", at) });
-    expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry. It checks GitHub for updates, which you can turn off.");
+    expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry. It checks GitHub for app updates, which you can turn off.");
     run.rerender({ update: { ...fresh, automatic: false } });
-    expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry. It checks GitHub for updates only when you ask.");
+    expect(privacy(run)).toBe("Adari talks to This Mac directly and to your other machines over SSH. No relay, no account, no telemetry. It checks GitHub for app updates only when you ask.");
     run.view.unmount();
   });
 

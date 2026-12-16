@@ -114,7 +114,7 @@ final class CodexRolloutParserTests: XCTestCase {
         XCTAssertTrue(turn.isFinished)
         XCTAssertEqual(turn.footer?.workedForText, "Worked for 2m 41s")
         XCTAssertEqual(turn.foldSummary, "Read 1 file, edited 1 file, ran 1 command")
-        XCTAssertEqual(turn.rows.map(\.id), ["m5", "turn-2/folded", "call_test1", "m6", "m7"])
+        XCTAssertEqual(turn.rows.map(\.id), ["m5", "turn-2/folded", "call_test1", "m6", "turn-2/folded/call_test2", "m7"])
     }
 
     func testAttachmentsImageMultiCallScriptAndARunningTurn() throws {

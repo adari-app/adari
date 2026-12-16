@@ -758,15 +758,30 @@ export class SlashFolderEntries {
       const state = new FolderRead();
       const ask = limited(reader, this.slotsOf(machine), behind ? "background" : "own", state);
       const run = (): Promise<SlashFound[]> => readSlashFolders(ask, folders, cwd, home, slashFoldersShareRows(read));
-      const reading: Promise<readonly SlashFound[]> = (behind ? this.inBackground(run) : this.inTurn(run)).then((rows) => {
-        // Only a read that ended whole takes the place of rows kept (a first read's rows are kept as they are).
-        if (entry.reading === reading && (state.whole || entry.rows === null)) {
-          entry.rows = rows;
-          entry.at = at;
-        }
-        if (entry.reading === reading) entry.reading = null;
-        return entry.rows ?? rows;
-      });
+      const reading: Promise<readonly SlashFound[]> = (
+        behind
+          ? this.inBackground(run, () => {
+              state.broken = true;
+            })
+          : this.inTurn(run)
+      )
+        .then(
+          (rows) => {
+            // Only a read that ended whole takes the place of rows kept (a first read's rows are kept as they are).
+            if (entry.reading === reading && (state.whole || entry.rows === null)) {
+              entry.rows = rows;
+              entry.at = at;
+            }
+            return entry.rows ?? rows;
+          },
+          () => {
+            state.broken = true;
+            return entry.rows ?? [];
+          },
+        )
+        .finally(() => {
+          if (entry.reading === reading) entry.reading = null;
+        });
       entry.reading = reading;
     }
     const running = kept.reading;
@@ -866,10 +881,13 @@ export class SlashFolderEntries {
   }
 
   /** One own read in the background at a time, apart from those the person waits for (a failed one: none whole). */
-  private inBackground(read: () => Promise<SlashFound[]>): Promise<readonly SlashFound[]> {
+  private inBackground(read: () => Promise<SlashFound[]>, onFailure?: () => void): Promise<readonly SlashFound[]> {
     const turn = this.backgroundTail.then(read, read);
     this.backgroundTail = turn.catch(() => undefined);
-    return turn;
+    return turn.catch(() => {
+      onFailure?.();
+      return [];
+    });
   }
 }
 

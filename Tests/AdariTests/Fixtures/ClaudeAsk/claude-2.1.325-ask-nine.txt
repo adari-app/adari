@@ -1,0 +1,40 @@
+❯ The v0.2 tag is next week. Which checks should we run before it?
+
+● I read the build logs from the last two runs. Three check suites are open, and each needs a different run setup.
+
+● Read(docs/release-check/plan.md)
+  ⎿  Read 84 lines
+
+● Read(docs/release-check/matrix.md)
+  ⎿  Read 41 lines
+
+● The matrix notes cover the CLI tool only. Nothing yet on snapshot diff runs, and nothing on package lint run times.
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Q01
+
+Q01: which check should we run before cutting the tag?
+
+❯ 1. Topic 1
+     Check suite number 1. Local run, under sixty seconds.
+  2. Topic 2
+     Check suite number 2. Local run, under sixty seconds.
+  3. Topic 3
+     Check suite number 3. Local run, under sixty seconds.
+  4. Topic 4
+     Check suite number 4. Local run, under sixty seconds.
+  5. Topic 5
+     Check suite number 5. Local run, under sixty seconds.
+  6. Topic 6
+     Check suite number 6. Local run, under sixty seconds.
+  7. Topic 7
+     Check suite number 7. Local run, under sixty seconds.
+  8. Topic 8
+     Check suite number 8. Local run, under sixty seconds.
+  9. Topic 9
+     Check suite number 9. Local run, under sixty seconds.
+  10. Type something.
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  11. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

@@ -37,6 +37,7 @@ import {
 import type { SessionTopology } from "../main/herdr/wire";
 
 export interface SidebarHost {
+  readonly metrics?: import("./host-pressure").HostMetrics;
   readonly id: string;
   readonly name: string;
   /** "local" for This Mac (the main process's descriptor kind); others are saved machines. */

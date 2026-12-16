@@ -61,6 +61,7 @@ import { agentName, cardContent, cardKeyAction, firstCardSelection, keptLines, k
 import { readingCut, readingMatch, sideBySide, type PromptMatch } from "../../shared/prompt/matcher";
 import { promptSubject, type PromptSubject } from "../../shared/prompt/subject";
 import type { PanePrompt } from "../../shared/prompt/view";
+import { TerminalIcon } from "../icons";
 import { escapeOwners } from "../components/escape-owners";
 import { keyOrigins, windowEscStops } from "../components/agent-stop";
 import { showAllText, showLessText } from "./bubble-fold";
@@ -79,6 +80,58 @@ export interface NeedsCardProps {
 }
 
 const sign: Record<CardLine["kind"], string> = { added: "+", removed: "−", context: " " };
+
+/** Lines shown before a NeedsCard preformatted block folds (8 lines / ~160 px). */
+export const cardBlockMaxLines = 8;
+/** Character count at which a long wrapping block also folds behind Show all / Show less. */
+export const cardBlockMaxChars = 640;
+
+export function splitCardLines(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const entry of lines) {
+    for (const part of entry.split("\n")) out.push(part);
+  }
+  if (out.length > 1 && out[out.length - 1] === "") out.pop();
+  return out;
+}
+
+export function cardBlockFoldable(lines: readonly string[]): boolean {
+  const flat = splitCardLines(lines);
+  if (flat.length > cardBlockMaxLines) return true;
+  let chars = 0;
+  for (const line of flat) {
+    chars += line.length;
+    if (chars > cardBlockMaxChars) return true;
+  }
+  return false;
+}
+
+function CappedPre({
+  className,
+  lines,
+  resetKey,
+}: {
+  readonly className: string;
+  readonly lines: readonly string[];
+  readonly resetKey: string;
+}) {
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const flat = splitCardLines(lines);
+  const foldable = cardBlockFoldable(flat);
+  const open = openKey === resetKey;
+  if (!foldable) {
+    return <pre className={className}>{lines.join("\n")}</pre>;
+  }
+  const shown = open ? flat : flat.slice(0, cardBlockMaxLines);
+  return (
+    <div className="nc-cap">
+      <pre className={open ? `${className} expanded` : `${className} capped`}>{shown.join("\n")}</pre>
+      <button type="button" className="bubble-more nc-show-all" aria-expanded={open} onClick={() => setOpenKey(open ? null : resetKey)}>
+        {open ? showLessText : showAllText}
+      </button>
+    </div>
+  );
+}
 
 /**
  * The card shows: Herdr says the agent waits on the user;
@@ -125,6 +178,10 @@ function SubjectLines({ subject }: { readonly subject: PromptSubject }) {
   );
 }
 
+export function shortAgentName(kind: string | undefined): string {
+  return agentName(kind).replace(/ (Code|CLI|Agent|Build)$/, "");
+}
+
 export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pending }: NeedsCardProps) {
   const bridge = window.herdrDesktop;
   useEffect(() => needsCards.attach(bridge), [bridge]);
@@ -138,9 +195,16 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
   const subject = prompt === null ? null : promptSubject(pending, readingCut(prompt.reading));
   const selection = match === null || content === null ? -1 : needsCards.selection(host.id, row.paneID, match, content.returnIndex);
   const answering = card.busy || card.sent !== null;
+  const [custom, setCustom] = useState<{ key: string; text: string } | null>(null);
   const [bodyOpenKey, setBodyOpenKey] = useState<string | null>(null);
   const bodyKey = match === null ? null : JSON.stringify([match.fingerprint.paneID, match.fingerprint.question, match.fingerprint.body, match.fingerprint.options]);
   const bodyOpen = bodyKey !== null && bodyOpenKey === bodyKey;
+  // These providers reserve free text for their own dialog. Only real choices send keys.
+  const canWrite = match?.kind === "claudeAsk" || match?.kind === "codexQuestion";
+  const answerKey = canWrite && prompt ? JSON.stringify([host.id, prompt.connection, prompt.incarnation, prompt.episode, bodyKey]) : null;
+  const customOpen = custom !== null && custom.key === answerKey;
+  const customDigit = canWrite && match.options.length < 4 && match.options.every((o, index) => o.key === String(index + 1))
+    ? String(match.options.length + 1) : null;
 
   const pick = (target: PromptMatch, index: number): void => {
     const option = target.options[index];
@@ -158,7 +222,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
 
   // The card's keys: digits, ↑ ↓ and Return, while no text field has the focus.
   // The feedback survey has no default choice and answers only on a press of one of its four buttons.
-  const keyed = shown && keysActive && match !== null && match.kind !== "agySurvey" && !answering && host.state === "connected";
+  const keyed = shown && !customOpen && keysActive && match !== null && match.kind !== "agySurvey" && !answering && host.state === "connected";
   const paneId = row.paneID;
   const hostId = host.id;
   useEffect(() => {
@@ -166,7 +230,14 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || escapeOwners.any()) return;
       const active = typeof document === "undefined" ? null : document.activeElement;
+      if (event.key === "Enter" && active?.tagName === "BUTTON") return;
       const free = windowEscStops(active, null, paneId, keyOrigins(event));
+      if (free && answerKey !== null && event.key === customDigit && !event.isComposing &&
+          !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault();
+        setCustom({ key: answerKey, text: "" });
+        return;
+      }
       const index = needsCards.selection(hostId, paneId, match, firstCardSelection(match));
       const action = cardKeyAction(
         { key: event.key, shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey, textFocused: !free, composing: event.isComposing },
@@ -181,7 +252,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [keyed, match, hostId, paneId]);
+  }, [keyed, match, hostId, paneId, answerKey, customDigit]);
 
   if (!shown) return null;
   const agent = agentName(row.kind);
@@ -233,7 +304,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
           <span className="nc-t">{`${agent} needs you`}</span>
         </div>
         {subject === null ? null : <SubjectLines subject={subject} />}
-        {lines.length === 0 ? null : <pre className="nc-lines">{lines.join("\n")}</pre>}
+        {lines.length === 0 ? null : <CappedPre className="nc-lines" lines={lines} resetKey={lines.join("\n")} />}
         <div className="nc-foot">
           <button className="btn sm nc-term" onClick={onShowTerminal}>
             Answer in Terminal
@@ -259,18 +330,24 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
         ) : null}
       </div>
     );
+  const approval = content.kind === "edit" || content.kind === "run" || content.kind === "create";
+  const disabled = card.busy || host.state !== "connected";
   // Options with their descriptions go one per row.
   const described = content.options.some((option) => option.detail !== undefined);
   return (
     <div className="ncard" data-needs-card={content.kind} tabIndex={-1}>
       <div className="nc-h">
         <span className="dot" />
-        <span className="nc-t">{content.header}</span>
+        <span className="nc-t">{approval || canWrite ? `${shortAgentName(row.kind)} needs you` : content.header}</span>
+        {approval ? <span className="nc-action">to {content.kind}</span> : null}
         {content.target === null ? null : (
           <code className="nc-target" title={content.target}>
             {content.target}
           </code>
         )}
+        <button className="ib nc-screen" title={`Answer in ${agent}`} aria-label={`Answer in ${agent}`} onClick={onShowTerminal}>
+          <TerminalIcon size={14} />
+        </button>
       </div>
       {content.title === null ? null : <div className="nc-title">{content.title}</div>}
       {content.bodyUnderQuestion ? null : bodyBlock}
@@ -292,32 +369,64 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
       <div className="nc-q">{content.question}</div>
       {content.explanation === null ? null : <div className="nc-explain">{content.explanation}</div>}
       {content.bodyUnderQuestion ? bodyBlock : null}
-      {content.command === null ? null : <pre className="nc-cmd">{content.command}</pre>}
-      {content.parameters.length === 0 ? null : <pre className="nc-params">{content.parameters.join("\n")}</pre>}
+      {content.command === null ? null : <CappedPre className="nc-cmd" lines={[content.command]} resetKey={`${bodyKey ?? ""}:cmd`} />}
+      {content.parameters.length === 0 ? null : <CappedPre className="nc-params" lines={content.parameters} resetKey={`${bodyKey ?? ""}:params`} />}
       {card.sent !== null ? (
         <div className="nc-sent" data-sent={card.sent.label}>{`Sent: ${card.sent.label}`}</div>
       ) : (
         <>
-          <div className={sideBySide(match) && !described ? "nc-opts row" : "nc-opts"} role="group" aria-label={content.question}>
-            {content.options.map((option, index) => (
-              <button
-                key={option.key}
-                className={index === selection ? "nc-opt on" : "nc-opt"}
-                data-key={option.key}
-                disabled={card.busy || host.state !== "connected"}
-                onClick={() => pick(match, index)}
-              >
-                <span className="k">{option.key}</span>
-                {/* Claude's question dialog's labels break anywhere, as descriptions do. */}
-                {/* And Antigravity CLI's (a command's prefix in its words, whole). */}
-                {/* And Codex's own question's (its labels are the model's words, any length). */}
-                <span className={match.kind === "claudeAsk" || match.kind === "agyAsk" || match.kind === "codexQuestion" ? "l wrap" : "l"}>{option.label}</span>
-                {option.detail === undefined ? null : <span className="d">{option.detail}</span>}
+          <div className={!canWrite && sideBySide(match) && !described ? "nc-opts row" : "nc-opts"} role="group" aria-label={content.question}>
+            {content.options.map((option, index) => {
+              const recommended = canWrite && /\s+\(Recommended\)$/i.test(option.label);
+              return (
+                <button
+                  key={option.key}
+                  className={!customOpen && index === selection ? "nc-opt on" : "nc-opt"}
+                  data-key={option.key}
+                  disabled={disabled}
+                  onClick={() => pick(match, index)}
+                >
+                  <span className="k">{option.key}</span>
+                  <span className={canWrite || match.kind === "agyAsk" ? "l wrap" : "l"}>
+                    {recommended ? option.label.replace(/\s+\(Recommended\)$/i, "") : option.label}
+                  </span>
+                  {recommended ? <span className="nc-recommended">Recommended</span> : null}
+                  {option.detail === undefined ? null : <span className="d">{option.detail}</span>}
+                </button>
+              );
+            })}
+            {answerKey !== null && (
+              <button className="nc-custom" disabled={disabled} aria-expanded={customOpen}
+                onClick={() => setCustom(customOpen ? null : { key: answerKey, text: "" })}>
+                {customDigit ? <span className="k">{customDigit}</span> : null}
+                Type another answer
               </button>
-            ))}
+            )}
           </div>
+          {answerKey !== null && customOpen && (
+            <form className="nc-answer" onSubmit={event => {
+              event.preventDefault();
+              if (disabled || !custom.text.trim() || needsCards.forPane(host.id, row.paneID) !== prompt) return;
+              bridge.copyText(custom.text);
+              onShowTerminal();
+            }}>
+              <input autoFocus aria-label="Type another answer" placeholder="Write an answer to paste in Terminal" value={custom.text}
+                onChange={event => setCustom({ key: answerKey, text: event.target.value })}
+                onKeyDown={event => {
+                  if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    setCustom(null);
+                  }
+                }} />
+              <button className="btn sm" disabled={disabled || !custom.text.trim()}>Copy and open Terminal</button>
+            </form>
+          )}
           {content.flow === null ? null : <div className="nc-flow">{content.flow}</div>}
-          {selection < 0 ? null : <div className="nc-hint">{keyHint(content)}</div>}
+          {selection < 0 || customOpen ? null : (
+            <div className="nc-hint">
+              {canWrite ? `1 to ${customDigit ?? content.options.length} pick · Return confirms selection` : keyHint(content)}
+            </div>
+          )}
         </>
       )}
       {card.terminal === null && content.ownAnswer === null && !content.showTerminal ? null : (

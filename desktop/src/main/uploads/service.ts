@@ -84,6 +84,8 @@ export interface UploadHosts {
 
 /** An upload finished this recently stays through Delete now (the page saves a draft 500 ms after a change). */
 export const recentUploadMs = 10_000;
+/** Delay after a machine connects before its automatic daily sweep runs, so cold open is not starved by SFTP traffic. */
+export const sweepDeferMs = 30_000;
 
 /** Whether a draft or a kept draft names `path` (one of its chips, or in its text). */
 export function draftsNameUpload(state: DraftsState, path: string): boolean {
@@ -105,6 +107,8 @@ export class UploadService {
   private readonly states = new Map<string, HostView["state"]>();
   /** Sweeps running, by host. */
   private readonly running = new Map<string, Promise<UploadSweepResult | null>>();
+  /** Deferred automatic sweeps waiting on their post-connect delay, by host. */
+  private readonly sweepTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Uploads under way that the page can stop, by its id for them. */
   private readonly stoppable = new Map<string, AbortController>();
   /** Counts running, by machine (an ask while one runs joins it). */
@@ -117,6 +121,7 @@ export class UploadService {
     private readonly log: UploadSweepLog,
     private readonly now: () => number = Date.now,
     private readonly report: (hostId: string, result: UploadSweepResult) => void = () => undefined,
+    private readonly deferSweepMs: number = sweepDeferMs,
   ) {}
 
   async upload(hostId: string, data: Uint8Array, extension: string, uploadId?: string): Promise<RemoteAttachment> {
@@ -268,6 +273,7 @@ export class UploadService {
       return at !== undefined && this.now() - at < recentUploadMs;
     };
     // A count running on the machine is stopped (what it would say is gone after this one), and a kept one dropped.
+    this.cancelScheduledSweep(hostId);
     const counting = this.counts.get(hostId);
     if (counting !== undefined) {
       counting.stop.abort();
@@ -311,15 +317,53 @@ export class UploadService {
     return this.named.has(path);
   }
 
-  /** The sidebar's machines changed: each that has just connected gets its daily sweep, when due. */
+  /** The sidebar's machines changed: each that has just connected schedules its daily sweep after a short delay. */
   hostsChanged(hosts: readonly HostView[]): void {
     const listed = new Set(hosts.map((host) => host.id));
-    for (const id of this.states.keys()) if (!listed.has(id)) this.states.delete(id);
+    for (const id of this.states.keys()) {
+      if (!listed.has(id)) {
+        this.states.delete(id);
+        this.cancelScheduledSweep(id);
+      }
+    }
     for (const host of hosts) {
       const before = this.states.get(host.id);
       this.states.set(host.id, host.state);
-      if (host.state === "connected" && before !== "connected") void this.sweep(host.id);
+      if (host.state === "connected" && before !== "connected") {
+        this.scheduleSweep(host.id);
+      } else if (host.state !== "connected") {
+        this.cancelScheduledSweep(host.id);
+      }
     }
+  }
+
+  private scheduleSweep(hostId: string): void {
+    this.cancelScheduledSweep(hostId);
+    if (this.deferSweepMs <= 0) {
+      void this.sweep(hostId);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (this.sweepTimers.get(hostId) !== timer) return;
+      this.sweepTimers.delete(hostId);
+      if (this.states.get(hostId) !== "connected") return;
+      void this.sweep(hostId);
+    }, this.deferSweepMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.sweepTimers.set(hostId, timer);
+  }
+
+  private cancelScheduledSweep(hostId: string): void {
+    const timer = this.sweepTimers.get(hostId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.sweepTimers.delete(hostId);
+  }
+
+  /** Cancels any pending deferred automatic sweeps (app shutdown). */
+  close(): void {
+    for (const timer of this.sweepTimers.values()) clearTimeout(timer);
+    this.sweepTimers.clear();
   }
 
   /** The daily sweep of one machine, when due; null when not due, not possible or already running. */

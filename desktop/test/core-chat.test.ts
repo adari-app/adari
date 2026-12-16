@@ -133,9 +133,9 @@ describe.skipIf(process.platform !== "darwin")("Chat on a herdr-core host", () =
     expect(read, "a relay read, not SFTP").not.toBeNull();
     expect(Buffer.from(read!.data).toString("utf8")).toBe(readFileSync(file, "utf8"));
     expect(await reader.size(file)).toBe(readFileSync(file).length);
-    const launches = machine.commands.filter((command) => command.includes("/usr/bin/perl -e"));
-    expect(launches.some((command) => command.endsWith('-- "$SOCKET"')), "the TUI's relay was tried").toBe(true);
-    expect(launches.some((command) => command.endsWith('-- ""')), "the reads-only relay").toBe(true);
+    const launches = machine.commands.filter((command) => command.includes('exec "$PERL" -e'));
+    expect(launches.some((command) => command.endsWith(`-- "$SOCKET"'`)), "the TUI's relay was tried").toBe(true);
+    expect(launches.some((command) => command.endsWith(`-- ""'`)), "the reads-only relay").toBe(true);
     expect(machine.clients.reduce((sum, client) => sum + client.sftpSessions, 0), "no SFTP for relay reads").toBe(0);
     // Chat's watch rides it too.
     const grew: number[] = [];
@@ -157,7 +157,7 @@ describe.skipIf(process.platform !== "darwin")("Chat on a herdr-core host", () =
     expect(await eventually(async () => ((await backend.snapshot().catch(() => null))?.panes.length ?? 0) === 4, 1_000)).toBe(true);
     expect(backend.routesToCoreOnly()).toBe(false);
     expect(await backend.tui.transcripts().size(file)).toBeGreaterThan(0);
-    expect(machine.commands.some((command) => command.endsWith('-- ""'))).toBe(false);
+    expect(machine.commands.some((command) => command.endsWith(`-- ""'`))).toBe(false);
   });
 
   it("an image upload to a core host goes over the host's reader; UploadService unchanged; × removes it", async () => {

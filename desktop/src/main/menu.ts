@@ -24,10 +24,20 @@ export interface MenuHandlers {
   readonly openSettings?: () => void;
   /** Report a Problem… and Send Feedback…: the new issue in the default browser (never Adari's window). */
   readonly openFeedback?: (kind: FeedbackKind) => void;
+  /** Intercepts Cmd+Q / Ctrl+Q to guard active working agents before quitting. */
+  readonly requestQuit?: () => void;
 }
 
 export function installApplicationMenu(handlers: MenuHandlers): void {
   const isMac = process.platform === "darwin";
+  const quitItem: MenuItemConstructorOptions =
+    handlers.requestQuit === undefined
+      ? { role: "quit" }
+      : {
+          label: isMac ? `Quit ${app.name}` : "Quit",
+          accelerator: isMac ? "Command+Q" : "Ctrl+Q",
+          click: () => handlers.requestQuit?.(),
+        };
   const checkForUpdates: MenuItemConstructorOptions = {
     label: "Check for Updates…",
     enabled: handlers.updatesEnabled,
@@ -57,7 +67,7 @@ export function installApplicationMenu(handlers: MenuHandlers): void {
               { role: "hideOthers" },
               { role: "unhide" },
               { type: "separator" },
-              { role: "quit" },
+              quitItem,
             ],
           } satisfies MenuItemConstructorOptions,
         ]
@@ -65,7 +75,7 @@ export function installApplicationMenu(handlers: MenuHandlers): void {
     {
       label: "File",
       // Close Window is ⌘W on the Mac: it puts the window away and Adari keeps running (stay-open.ts); no pane uses ⌘W.
-      submenu: [...fileMenuItems(handlers.viewCommand, isMac), { type: "separator" }, ...(isMac ? [] : settings), isMac ? { role: "close" } : { role: "quit" }],
+      submenu: [...fileMenuItems(handlers.viewCommand, isMac), { type: "separator" }, ...(isMac ? [] : settings), isMac ? { role: "close" } : quitItem],
     },
     editMenu(isMac),
     // The terminal's text size and the message box (view-menu.ts), not the page zoom.

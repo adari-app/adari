@@ -26,6 +26,7 @@ vi.mock("react", async (importOriginal) => {
 
 const { ChatView } = await import("../src/renderer/chat/ChatView");
 const { pendingMessages } = await import("../src/renderer/chat/chat-state");
+const { chatScrollMemory } = await import("../src/renderer/chat/scroll-memory");
 const { revealRequests } = await import("../src/renderer/search/reveal");
 
 /** `count` user lines, `message-<first>` first (one item, one turn each). */
@@ -176,10 +177,12 @@ beforeEach(() => {
   );
   pendingMessages.clear();
   revealRequests.clear();
+  chatScrollMemory.clear();
 });
 
 afterEach(() => {
   for (const unmount of mounted.splice(0)) unmount();
+  chatScrollMemory.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });

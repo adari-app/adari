@@ -1,11 +1,11 @@
 // The Model and Effort chips in the message box's
 // row, right after the agent (`Claude · Opus 5.5 · High · folder · machine`),
 // for a Claude or Codex pane only. Each opens a small
-// menu at the chip, T3 Code style, the current value ticked; a pick goes as
+// menu at the chip, the current value ticked; a pick goes as
 // its own command (agent-picks.ts), never into the box.
 //
 // A Cursor pane's chips show its footer (`Grok 4.7`,
-// `Medium · Fast`) and only while one reads; its Effort menu is T3 Code's
+// `Medium · Fast`) and only while one reads; its Effort menu is the
 // traits menu: Effort, then Context, then Fast, the current ones ticked; its
 // Model opens Cursor's own selector in the Terminal (as Codex's picker does).
 //
@@ -42,7 +42,7 @@
 //
 // The Permissions chip after them, for a Claude, Codex, Grok
 // Cursor or Antigravity CLI pane (shown even while Model and Effort wait for their values):
-// T3 Code's ComposerContextPermissions, the mode's icon and the agent's own
+// the mode's icon and the agent's own
 // word ("Permissions" and a plain shield while none reads); its menu lists the
 // agent's modes, each with its icon and description, the current one ticked
 // (Claude's bypass only while it is on, greyed: nothing reaches it). Opening
@@ -95,6 +95,76 @@ import { draftKey } from "./composer-drafts";
 import { useEscapeOwner } from "./escape-owners";
 import { modelCatalogStore } from "./model-catalog-store";
 import { ModelPicker } from "./ModelPicker";
+
+import {
+  formatUsagePercent,
+  launcherWindow,
+  LAUNCHER_NUDGE_LOW_PERCENT,
+  maskSensitiveText,
+  type LauncherQuota,
+  type UsageProviderSnapshot,
+} from "../../shared/usage-quota";
+
+export function QuotaChip({ remaining, hint }: { remaining: number; hint?: string }) {
+  return (
+    <span className={remaining < LAUNCHER_NUDGE_LOW_PERCENT ? "na-quota low" : "na-quota"}>
+      <span className="na-micro" aria-hidden="true"><span style={{ width: `${remaining}%` }} /></span>
+      {formatUsagePercent(remaining)} left
+      {hint && <span>· {hint}</span>}
+    </span>
+  );
+}
+
+export function LauncherProfile({ quota, nowMs, disabled, onPick }: {
+  quota: LauncherQuota;
+  nowMs: number;
+  disabled: boolean;
+  onPick(id: string): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  if (quota.profiles.length < 2) return null;
+  const label = (profile: UsageProviderSnapshot) => profile.profileKey === "default"
+    ? "Default" : maskSensitiveText(profile.label) || "Profile";
+  const pick = (id: string) => {
+    onPick(id);
+    setOpen(false);
+    trigger.current?.focus();
+  };
+  return (
+    <div className="na-profile" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    }} onKeyDown={event => {
+      if (open && event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+        trigger.current?.focus();
+      }
+      if (event.key.startsWith("Arrow")) event.stopPropagation();
+    }}>
+      <button ref={trigger} disabled={disabled} className="na-profile-pill" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {quota.name} profile
+        <b>{quota.auto ? "Auto · " : ""}{label(quota.profile)}{quota.window && `, ${formatUsagePercent(quota.window.remainingPercent)} left`}</b>
+        <ChevronDownIcon size={12} />
+      </button>
+      <span>Quota guidance only. Start uses the machine’s configured login.</span>
+      {open && (
+        <div className="na-profile-menu" role="group" aria-label="Quota profile">
+          <button disabled={disabled} aria-pressed={quota.auto} onClick={() => pick("")}>Auto (most headroom)</button>
+          {quota.profiles.map(profile => {
+            const win = launcherWindow(profile, nowMs);
+            return (
+              <button key={profile.id} disabled={disabled} aria-pressed={!quota.auto && quota.profile.id === profile.id} onClick={() => pick(profile.id)}>
+                <span>{label(profile)}</span>
+                {win ? <QuotaChip remaining={win.remainingPercent} /> : "No active windows"}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export interface ChipMenuItem {
   readonly label: string;

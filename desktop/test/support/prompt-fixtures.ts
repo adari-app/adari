@@ -2,14 +2,13 @@
 // out of the Swift sources so the two never drift (as swift-fixtures.ts does
 // for the protocol 22 replies):
 //
-// - `F`: CompanionPromptFixtures (Tests/HerdrCompanionTests/
-//   CompanionPromptModelTests.swift), the hand-written older frames;
+// - `F`: CompanionPromptFixtures.swift, the hand-written older frames;
 // - `Launch`: the design's prompts from App/CompanionLaunchFixture.swift,
 //   copied byte for byte into test/fixtures/launch-prompts.json
 //   (test/launch-prompts-sync.test.ts compares the two when the Swift file
 //   is in the tree);
 // - `L`: CompanionLiveFixtures, each file in
-//   Tests/HerdrCompanionTests/Fixtures/Live read byte for byte (pane.read,
+//   Fixtures/Live read byte for byte (pane.read,
 //   source recent, plain text, 40 lines, taken live on 2026-10-19).
 //
 // Plain (not raw) Swift string literals: the closing delimiter's indentation
@@ -19,7 +18,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import { desktopRoot, repoRoot } from "./swift-fixtures";
+import { desktopRoot, mobileTests, repoRoot } from "./swift-fixtures";
 
 /** The value of the plain Swift string literal (`"…"` or `"""…"""`) right after `anchor`. */
 export function extractSwiftString(swift: string, anchor: string): string {
@@ -96,7 +95,7 @@ function unescape(body: string, anchor: string): string {
   return out;
 }
 
-const promptTests = readFileSync(path.join(repoRoot, "Tests/HerdrCompanionTests/CompanionPromptModelTests.swift"), "utf8");
+const promptTests = readFileSync(path.join(repoRoot, mobileTests, "CompanionPromptFixtures.swift"), "utf8");
 
 function fixture(name: string): string {
   return extractSwiftString(promptTests, `static let ${name} = `);
@@ -172,7 +171,7 @@ export const Launch = {
   reviewerPrompt: launchFixture("reviewerPrompt"),
 } as const;
 
-const liveFolder = path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/Live");
+const liveFolder = path.join(repoRoot, mobileTests, "Fixtures/Live");
 
 function live(name: string): string {
   return readFileSync(path.join(liveFolder, `${name}.txt`), "utf8");
@@ -210,7 +209,7 @@ export const L = {
   grok1_0_60Typed: live("grok-1.0.60-typed"),
 } as const;
 
-const grokFolder = path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/Grok");
+const grokFolder = path.join(repoRoot, mobileTests, "Fixtures/Grok");
 
 function grok(name: string): string {
   return readFileSync(path.join(grokFolder, `grok-1.0.70-${name}.txt`), "utf8");
@@ -219,7 +218,7 @@ function grok(name: string): string {
 /**
  * CompanionGrokFixtures, Grok Build 1.0.70's approval frame as pane.read
  * returns it (40 lines), with filler commands: each file in
- * Tests/HerdrCompanionTests/Fixtures/Grok. The `live*` frames are recorded:
+ * Fixtures/Grok. The `live*` frames are recorded:
  * Grok asking for `python3 -c 'print(1)'` (3 marked), the screen 0.3 s after `4` alone (the frame gone),
  * then the turn cancelled.
  */
@@ -240,7 +239,7 @@ export const G = {
   liveCancelled: grok("live-cancelled"),
 } as const;
 
-const codexFolder = path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/Codex");
+const codexFolder = path.join(repoRoot, mobileTests, "Fixtures/Codex");
 
 function codex(name: string): string {
   return readFileSync(path.join(codexFolder, `codex-0.166.0-form-${name}.txt`), "utf8");
@@ -250,7 +249,7 @@ function codex(name: string): string {
  * CompanionCodexFormFixtures, Codex 0.166.0's MCP elicitation form
  * (codex-rs/tui/src/bottom_pane/mcp_server_elicitation.rs) as pane.read
  * returns it (40 rows), from its snapshots and the user's wrapped rows, the
- * history above invented: each file in Tests/HerdrCompanionTests/Fixtures/Codex.
+ * history above invented: each file in Fixtures/Codex.
  */
 export const C = {
   four: codex("4"),
@@ -269,7 +268,7 @@ export const C = {
   second: codex("second"),
 } as const;
 
-const claudeAskFolder = path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/ClaudeAsk");
+const claudeAskFolder = path.join(repoRoot, mobileTests, "Fixtures/ClaudeAsk");
 
 function claudeAsk(name: string): string {
   return readFileSync(path.join(claudeAskFolder, `claude-2.1.325-ask-${name}.txt`), "utf8");
@@ -280,7 +279,7 @@ function claudeAsk(name: string): string {
  * AskUserQuestion tool) as pane.read returns it: `sample` is the one recorded
  * read (the dialog's 16 rows, 201 cells), every other file is built from its
  * rows (the history above and the variants invented): each file in
- * Tests/HerdrCompanionTests/Fixtures/ClaudeAsk, which the Swift tests read too.
+ * Fixtures/ClaudeAsk, which the Swift tests read too.
  */
 export const A = {
   sample: claudeAsk("sample"),
@@ -322,7 +321,7 @@ export const A = {
   longUnbroken: claudeAsk("long-unbroken"),
 } as const;
 
-const claudeSwitchModelFolder = path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/ClaudeSwitchModel");
+const claudeSwitchModelFolder = path.join(repoRoot, mobileTests, "Fixtures/ClaudeSwitchModel");
 
 /**
  * Whether the "Switch model?" screens are in the tree (checked once). The public copy does not carry their folder:
@@ -339,7 +338,7 @@ function claudeSwitchModel(name: string): string {
  * CompanionClaudeSwitchModelFixtures, Claude Code's "Switch model?" confirmation: every screen drawn by hand from a
  * screenshot of the frame in a wide pane (its words certain; the rule over the title, the blank rows, the padding and
  * the wrap in a narrow pane are not), never recorded as text. The conversation above it is invented. Each file in
- * Tests/HerdrCompanionTests/Fixtures/ClaudeSwitchModel, which the Swift tests read too.
+ * Fixtures/ClaudeSwitchModel, which the Swift tests read too.
  */
 export const S = {
   drawn: claudeSwitchModel("drawn"),
@@ -365,7 +364,7 @@ export const S = {
   after: claudeSwitchModel("after"),
 } as const;
 
-const claudeBackgroundWorkFolder = path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/ClaudeBackgroundWork");
+const claudeBackgroundWorkFolder = path.join(repoRoot, mobileTests, "Fixtures/ClaudeBackgroundWork");
 
 /**
  * Whether the "Background work is running" screens are in the tree (checked once). Where their folder is absent (a
@@ -385,7 +384,7 @@ function claudeBackgroundWork(name: string): string {
  * the conversation over it and the task's words invented; the `recorded-` variants change one thing in it. Every other
  * screen is drawn by hand from a picture of the question in a wide pane (its title, the row under it, its three
  * choices and its footer as the picture shows them; the rule over it, the blank rows, the padding, the cut at 80 cells
- * and the narrow pane are not seen). Each file in Tests/HerdrCompanionTests/Fixtures/ClaudeBackgroundWork, which the
+ * and the narrow pane are not seen). Each file in Fixtures/ClaudeBackgroundWork, which the
  * Swift tests read too.
  */
 export const W = {
@@ -462,7 +461,7 @@ export const CO = {
   networkExec: overlay("network-exec"),
 } as const;
 
-const codexQuestionFolder = path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/CodexQuestion");
+const codexQuestionFolder = path.join(repoRoot, mobileTests, "Fixtures/CodexQuestion");
 
 function codexQuestionScreen(name: string): string {
   return readFileSync(path.join(codexQuestionFolder, `codex-0.171.0-question-${name}.txt`), "utf8");
@@ -473,7 +472,7 @@ function codexQuestionScreen(name: string): string {
  * "Implement this plan?" list: the eight recorded screens (120 columns, taken in a scratch tab; the start cell's
  * folder written as `~/work`), and screens built from their rows (`built-…`: the history around them and the variants
  * invented, Codex's words from its source where the samples show none). Each file in
- * Tests/HerdrCompanionTests/Fixtures/CodexQuestion, which the Swift tests read too.
+ * Fixtures/CodexQuestion, which the Swift tests read too.
  */
 export const CQ = {
   q1of2: codexQuestionScreen("1of2"),
@@ -499,7 +498,7 @@ export const CQ = {
   permissionsList: codexQuestionScreen("built-permissions-list"),
 } as const;
 
-/** The files' expected readings (Tests/HerdrCompanionTests/Fixtures/CodexQuestion/codex-0.171.0-question-expected.json), one table for both apps. */
+/** The files' expected readings (Fixtures/CodexQuestion/codex-0.171.0-question-expected.json), one table for both apps. */
 export const codexQuestionExpected = JSON.parse(readFileSync(path.join(codexQuestionFolder, "codex-0.171.0-question-expected.json"), "utf8")) as Record<string, unknown>;
 
 /** CompanionLiveEdit: edits to one row of a read, the rest byte for byte. */

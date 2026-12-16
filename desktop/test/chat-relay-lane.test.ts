@@ -12,7 +12,7 @@ import { ChatFeed, standardColdLoad, type TranscriptFileReader, type TranscriptI
 import type { TranscriptSessionRef } from "../src/shared/chat/locator";
 import { ChatWarmGate, WarmingReader } from "../src/shared/chat/shelf";
 import { claudeSession } from "./support/chat-lines";
-import { coldPath, coldSession, ColdLink, runClock, type LinkRead } from "./support/cold-link";
+import { coldPath, coldSession, ColdLink, rereadBytes, runClock, type LinkRead } from "./support/cold-link";
 import { longRunGrowth, longRunSession, shownMark } from "./support/long-run";
 
 const frame = 512 * 1_024;
@@ -152,18 +152,21 @@ describe("a warming chat's reads", () => {
   /** A base reader that records the options each read came with. */
   class Recording implements TranscriptFileReader<TranscriptSessionRef> {
     readonly asked: (TranscriptReadOptions | undefined)[] = [];
+    readonly maxBytes: number[] = [];
     async locate(): Promise<string | null> {
       return coldPath;
     }
     async size(): Promise<number> {
       return 0;
     }
-    async read(_path: string, _offset: number, _maxBytes: number, options?: TranscriptReadOptions): Promise<Uint8Array> {
+    async read(_path: string, _offset: number, maxBytes: number, options?: TranscriptReadOptions): Promise<Uint8Array> {
       this.asked.push(options);
+      this.maxBytes.push(maxBytes);
       return new Uint8Array(0);
     }
-    async readWithIdentity(_path: string, _offset: number, _maxBytes: number, options?: TranscriptReadOptions): Promise<TranscriptIdentityRead | null> {
+    async readWithIdentity(_path: string, _offset: number, maxBytes: number, options?: TranscriptReadOptions): Promise<TranscriptIdentityRead | null> {
       this.asked.push(options);
+      this.maxBytes.push(maxBytes);
       return { size: 0, ino: 1, data: new Uint8Array(0) };
     }
   }
@@ -178,6 +181,37 @@ describe("a warming chat's reads", () => {
     await reader.readWithIdentity!(coldPath, 0, 10, { omit: true, background: "shown" });
     await reader.read(coldPath, 0, 10);
     expect(base.asked).toEqual([{ omit: true, tail: 10, background: "warming" }, { background: "warming" }, { omit: true }, { omit: true, background: "shown" }, undefined]);
+  });
+
+  it("caps the initial omit tail to 512 KB while warming and leaves the 1.5 MiB tail unchanged once on show", async () => {
+    const base = new Recording();
+    const reader = new WarmingReader<TranscriptSessionRef>(base, "far", new ChatWarmGate(), true);
+    const largeTail = standardColdLoad.omitWindow!;
+    await reader.readWithIdentity!(coldPath, 0, largeTail, { omit: true, tail: largeTail, plainTail: frame });
+    reader.warming = false;
+    await reader.readWithIdentity!(coldPath, 0, largeTail, { omit: true, tail: largeTail, plainTail: frame });
+    expect(base.maxBytes).toEqual([frame, largeTail]);
+    expect(base.asked).toEqual([
+      { omit: true, tail: frame, plainTail: frame, background: "warming" },
+      { omit: true, tail: largeTail, plainTail: frame },
+    ]);
+  });
+
+  it("consumes the capped 512 KB warming tail directly without re-reading", async () => {
+    const link = new ColdLink(coldPath, longRun);
+    const reader = new WarmingReader<TranscriptSessionRef>(link.reader("relay"), "far", new ChatWarmGate(), true);
+    const feed = new ChatFeed<TranscriptSessionRef>(reader, { cold: standardColdLoad });
+    feed.start(claudeSession);
+    let loaded: boolean | null = null;
+    void feed.loaded().then((ok) => (loaded = ok));
+    await runClock(() => loaded !== null, 120_000);
+    expect(loaded).toBe(true);
+    expect(feed.state.status).toBe("live");
+    feed.stop();
+    const reads = link.readsOf().filter((read) => read.covered > 0);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) expect(read.covered).toBeLessThanOrEqual(frame);
+    expect(rereadBytes(reads)).toBe(0);
   });
 });
 
@@ -199,7 +233,12 @@ describe("the chat on show's reads", () => {
       },
     };
     const opened = link.file.length;
-    const feed = new ChatFeed<TranscriptSessionRef>(reader, { cold: standardColdLoad, lookBack: { wants: () => true, line: () => undefined } });
+    const window = standardColdLoad.window;
+    // Use a 512 KiB omitWindow here so longRun requires a screenful read-back and exercises background: "shown".
+    const feed = new ChatFeed<TranscriptSessionRef>(reader, {
+      cold: { ...standardColdLoad, omitWindow: window },
+      lookBack: { wants: () => true, line: () => undefined },
+    });
     let loaded = false;
     void feed.loaded().then(() => (loaded = true));
     feed.start(claudeSession);
@@ -207,9 +246,8 @@ describe("the chat on show's reads", () => {
     link.append(longRunGrowth(0));
     await runClock(() => shownMark(feed.timeline) === 0 && asked.some((read) => read.how === "read"), 60_000);
     feed.stop();
-    const window = standardColdLoad.window;
     // The first read: the tail, waited on.
-    expect(asked[0]).toEqual({ how: "identity", offset: 0, options: { omit: true, tail: window } });
+    expect(asked[0]).toEqual({ how: "identity", offset: 0, options: { omit: true, tail: window, plainTail: window } });
     const before = asked.slice(1).filter((read) => read.offset < opened - window);
     const readBack = before.filter((read) => read.how === "identity");
     const lookBack = before.filter((read) => read.how === "read");

@@ -143,6 +143,25 @@ const stops = (): unknown[][] => calls.filter((call) => call[0] === "stopAgent")
 // MARK: - A late "Taken back" for a message the transcript shows
 
 describe("a message the transcript shows is never taken back on the page", () => {
+  it("left retires only the original waiting bubbles, preserving a settled row and a later identical send", async () => {
+    pendingMessages.observe(key, { turns: [] } as never);
+    queued("settled");
+    queued("pulled");
+    queued("still waiting");
+    const { ui, press } = composer();
+    press();
+    pendingMessages.observe(key, { turns: [{ items: [{ type: "user", value: { id: "real", text: "settled", attachments: [], time: null } }] }] } as never);
+    const later = queued("pulled");
+    finish({ type: "left", note: takeBackTexts.alsoTerminal, pressed: true, pulledTexts: ["settled", "pulled"] });
+    await flush();
+    expect(pendingMessages.forPane(key).map((item) => item.text)).toEqual(["still waiting", "pulled"]);
+    expect(pendingMessages.item(later)).toBeDefined();
+    expect(pendingMessages.takenBackFor(key).size).toBe(0);
+    expect(composerDrafts.get(key).text).toBe("");
+    expect(agentStops.note(key)).toBe(takeBackTexts.alsoTerminal);
+    ui.unmount();
+  });
+
   it("the transcript settles the same words while the take-back is pending: main's proved pull still comes back, the delivered message is never hidden", async () => {
     pendingMessages.observe(key, { turns: [] } as never);
     queued("abc");

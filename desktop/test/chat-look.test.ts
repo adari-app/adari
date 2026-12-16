@@ -41,7 +41,7 @@ describe("the reading column and body type", () => {
     expect(decl(all, ":root", "--fs-chat")).toBe("14px");
     expect(decl(all, ":root", "--lh-chat")).toBe("22.75px");
     expect(decl(all, ".msg-a", "color")).toBe("var(--ink-reply)");
-    expect(decl(all, ":root", "--ink-reply")).toBe("rgba(237, 237, 235, 0.9)");
+    expect(decl(all, ":root", "--ink-reply")).toBe("rgba(244, 245, 247, 0.9)");
   });
 
   it("gives the user's bubble T3's shape: radius 16, padding 12, at most 80% of the column", () => {

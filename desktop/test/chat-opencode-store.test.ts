@@ -226,10 +226,16 @@ describe("opencode store: V1 as lines", () => {
     expect(turnUserMessage(timeline.turns[0]!)?.text).toBe("Run the tests");
     expect(turnToolCalls(timeline.turns[0]!).map((call) => [call.kind, call.state])).toEqual([["bash", "ok"]]);
     expect(timeline.turns[0]!.isFinished).toBe(true);
-    // Every query is read-only sqlite3 on the store; the store's folder gains no file.
+    // Every query uses a single-word Nushell-safe /bin/sh -c wrapper whose decoded script resolves sqlite3 portably and runs read-only.
+    const singleWordPattern = /^\/bin\/sh -c 's=\$\(printf %s ([A-Za-z0-9+/=]+) \| \(base64 -d 2>\/dev\/null \|\| base64 -D\)\) && exec \/bin\/sh -c "\$s"'$/;
     for (const command of reader.commands) {
-      expect(command).toContain("/usr/bin/sqlite3 -init /dev/null -readonly -batch");
-      expect(command).toContain("mode=ro");
+      expect(command).toMatch(/^\/bin\/sh -c '[^'\\!\n]*'$/);
+      const match = singleWordPattern.exec(command);
+      expect(match).not.toBeNull();
+      const decoded = Buffer.from(match![1]!, "base64").toString("utf8");
+      expect(decoded).toContain("command -v sqlite3");
+      expect(decoded).toContain('"$sq" -init /dev/null -readonly -batch');
+      expect(decoded).toContain("mode=ro");
     }
     expect(readdirSync(path.dirname(db)).sort()).toEqual(listed);
   });
@@ -454,15 +460,147 @@ describe("opencode store: bounds", () => {
     expect(existsSync(shm)).toBe(false);
     expect(readFileSync(db).equals(before)).toBe(true);
     expect(readFileSync(wal).equals(walBefore)).toBe(true);
-    // Neither file: immutable reads it too.
+    // Neither file (quiescent WAL DB): immutable reads it and never creates -wal or -shm.
     unlinkSync(wal);
+    expect(readdirSync(path.dirname(db)).sort()).toEqual(["opencode.db"]);
     expect(await viewText(new LocalOpenCodeReader(file).view, file)).toContain('"k":"msg","id":"msg_03"');
     expect(readdirSync(path.dirname(db)).sort()).toEqual(["opencode.db"]);
+    const folder = makeSessionRef("opencode", { kind: "folder", folder: cwd })!;
+    expect(parseLocateOutput(runHere(locateCommand(folder)!, 64 * 1_024, { HOME: path.dirname(path.dirname(path.dirname(path.dirname(db)))), PATH: "/usr/bin:/bin" }), folder)).toBe(file);
+    expect(readdirSync(path.dirname(db)).sort()).toEqual(["opencode.db"]);
+    // Active live WAL writer: keep an open sqlite3 connection with uncheckpointed commits so both
+    // -wal (non-empty) and -shm genuinely exist on disk; reads must see live commits without mutating
+    // -shm bytes or recreating sidecars during concurrent writer shutdown.
+    const liveHome = newHome("livewal");
+    const liveDb = databaseOf(liveHome);
+    writeV1(liveDb);
+    const liveDir = path.dirname(liveDb);
+    const liveSession = "ses_6a1f0c2b3d40LiveWalLiveWl";
+    const { spawn } = await import("node:child_process");
+    const writer = spawn(
+      "python3",
+      [
+        "-u",
+        "-c",
+        [
+          "import os, sqlite3, sys",
+          "db, sid, live_sid, cwd, t0 = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])",
+          "conn = sqlite3.connect(db)",
+          "conn.execute('PRAGMA journal_mode=WAL')",
+          "conn.execute('PRAGMA wal_autocheckpoint=0')",
+          "conn.execute(\"INSERT INTO session (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated) VALUES (?, 'prj_1', NULL, 'slug', ?, 'LiveWAL', '1.18.29', ?, ?)\", (live_sid, cwd, t0 + 950, t0 + 950))",
+          "conn.execute('INSERT INTO part VALUES (?, ?, ?, ?, ?, ?)', ('prt_live', 'msg_03', sid, t0 + 900, t0 + 900, '{\"type\":\"text\",\"text\":\"Live WAL commit\"}'))",
+          "conn.commit()",
+          "print('READY', flush=True)",
+          "sys.stdin.readline()",
+          "conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')",
+          "conn.close()",
+          "for suffix in ('-wal', '-shm'):",
+          "  try: os.unlink(db + suffix)",
+          "  except FileNotFoundError: pass",
+        ].join("\n"),
+        liveDb,
+        session,
+        liveSession,
+        cwd,
+        String(t0),
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] },
+    );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let out = "";
+        writer.stdout.on("data", (chunk: Buffer) => {
+          out += chunk.toString("utf8");
+          if (out.includes("READY")) resolve();
+        });
+        writer.once("exit", (code) => {
+          if (!out.includes("READY")) reject(new Error(`writer exited early: ${code}`));
+        });
+      });
+      const liveWal = `${liveDb}-wal`;
+      const liveShm = `${liveDb}-shm`;
+      expect(existsSync(liveWal)).toBe(true);
+      expect(existsSync(liveShm)).toBe(true);
+      const liveDbBefore = readFileSync(liveDb);
+      const liveWalBefore = readFileSync(liveWal);
+      const liveShmBefore = readFileSync(liveShm);
+      expect(liveWalBefore.length).toBeGreaterThan(0);
+
+      const liveFile = openCodeViewPath(liveDb, session);
+      expect(await viewText(new LocalOpenCodeReader(liveFile).view, liveFile)).toContain("Live WAL commit");
+      expect(
+        parseLocateOutput(runHere(locateCommand(folder)!, 64 * 1_024, { HOME: liveHome, PATH: "/usr/bin:/bin" }), folder),
+      ).toBe(openCodeViewPath(liveDb, liveSession));
+
+      expect(readFileSync(liveDb).equals(liveDbBefore)).toBe(true);
+      expect(readFileSync(liveWal).equals(liveWalBefore)).toBe(true);
+      expect(readFileSync(liveShm).equals(liveShmBefore)).toBe(true);
+      expect(readdirSync(liveDir).sort()).toEqual(["opencode.db", "opencode.db-shm", "opencode.db-wal"]);
+
+      // Signal writer exit and immediately run concurrent locate + store queries.
+      const exitPromise = new Promise<void>((resolve) => writer.once("exit", () => resolve()));
+      writer.stdin.write("\n");
+      writer.stdin.end();
+      const qCmd = openCodeQueryCommand(liveDb, "select count(*) from part;")!;
+      for (let i = 0; i < 6; i += 1) {
+        runHere(locateCommand(folder)!, 64 * 1_024, { HOME: liveHome, PATH: "/usr/bin:/bin" });
+        runHere(qCmd, 64 * 1_024);
+      }
+      await exitPromise;
+
+      expect(readdirSync(liveDir).sort()).toEqual(["opencode.db"]);
+      expect(await viewText(new LocalOpenCodeReader(liveFile).view, liveFile)).toContain("Live WAL commit");
+      expect(readdirSync(liveDir).sort()).toEqual(["opencode.db"]);
+    } finally {
+      if (writer.exitCode === null) writer.kill();
+    }
   });
 });
 
 describe("opencode store: finding the session (the locate command run here under a scratch home)", () => {
-  const run = (command: string, home: string): string => runHere(command, 64 * 1_024, { HOME: home, PATH: "/usr/bin:/bin" });
+  const run = (command: string, home: string, xdgDataHome?: string): string =>
+    runHere(command, 64 * 1_024, { HOME: home, PATH: "/usr/bin:/bin", ...(xdgDataHome === undefined ? {} : { XDG_DATA_HOME: xdgDataHome }) });
+
+  it.each(["opencode", "kilo"] as const)("checks seat databases for the requested %s session before falling back", format => {
+    const home = newHome("seat");
+    const other = "ses_12345678";
+    const stock = databaseOf(home, format);
+    const custom = path.join(home, "team's data", format, format + ".db");
+    mkdirSync(path.dirname(custom), { recursive: true });
+    sqlite(custom, v1Tables + v1Session(session, cwd, t0));
+    sqlite(stock, v2Tables + v2Session(other, "/other", t0));
+    const byID = makeSessionRef(format, { kind: "id", id: session })!;
+    const folder = makeSessionRef(format, { kind: "folder", folder: cwd })!;
+    const environments: Record<string, string>[] = [{ OPENCODE_DATA_HOME: "~/team's data" }, { XDG_DATA_HOME: path.join(home, "team's data") }];
+    for (const env of environments) {
+      for (const lookup of [byID, folder]) {
+        const cmd = locateCommand(lookup, { env })!;
+        expect(cmd).toMatch(/^\/bin\/sh -c '[^'\\!\n]*'$/);
+        expect(parseLocateOutput(run(cmd, home), lookup)).toBe(openCodeViewPath(custom, session));
+      }
+      for (const lookup of [makeSessionRef(format, { kind: "id", id: other })!, makeSessionRef(format, { kind: "folder", folder: "/other" })!]) {
+        expect(parseLocateOutput(run(locateCommand(lookup, { env })!, home), lookup)).toBe(openCodeViewPath(stock, other));
+      }
+    }
+    // Both the custom seat locate command and follow-up SQLite store query execute cleanly under every available local login shell.
+    const loginShells = ["sh", "bash", "zsh", "ksh", "dash", "csh", "tcsh", "fish", "nu"]
+      .map((name) => ["/bin", "/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"].map((dir) => path.join(dir, name)).find((file) => existsSync(file)))
+      .filter((file): file is string => file !== undefined);
+    const locateCmd = locateCommand(byID, { env: { OPENCODE_DATA_HOME: "~/team's data" } })!;
+    const queryCmd = openCodeQueryCommand(custom, `select id from session where id='${session}' limit 1;`)!;
+    expect(locateCmd).toMatch(/^\/bin\/sh -c '[^'\\!\n]*'$/);
+    expect(queryCmd).toMatch(/^\/bin\/sh -c '[^'\\!\n]*'$/);
+    for (const shell of loginShells) {
+      const located = spawnSync(shell, ["-c", locateCmd], { env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+      expect(located.status, shell).toBe(0);
+      expect(parseLocateOutput(located.stdout, byID), shell).toBe(openCodeViewPath(custom, session));
+      const queried = spawnSync(shell, ["-c", queryCmd], { env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+      expect(queried.status, shell).toBe(0);
+      expect(queried.stdout, shell).toContain(session);
+      expect(queried.stdout, shell).toContain("#ok");
+    }
+  });
 
   it("prints the folder's newest root session not excluded, V2's table first; by id, the store when it is there", () => {
     const home = newHome("locate");
@@ -482,6 +620,33 @@ describe("opencode store: finding the session (the locate command run here under
     expect(parseLocateOutput(run(locateCommand(folder)!, home), folder)).toBe(openCodeViewPath(db, v2Newest));
     const byID = makeSessionRef("opencode", { kind: "id", id: older })!;
     expect(parseLocateOutput(run(locateCommand(byID)!, home), byID)).toBe(openCodeViewPath(db, older));
+    // Custom XDG_DATA_HOME is respected when absolute, including multiple trailing slashes and %, #, ? characters.
+    const xdgHome = newHome("xdg");
+    const xdgDir = path.join(xdgHome, "custom-xdg");
+    const xdgDb = path.join(xdgDir, "opencode", "opencode.db");
+    mkdirSync(path.dirname(xdgDb), { recursive: true });
+    sqlite(xdgDb, v1Tables + v1Session(older, cwd, t0));
+    expect(parseLocateOutput(run(locateCommand(folder)!, home, xdgDir), folder)).toBe(openCodeViewPath(xdgDb, older));
+    expect(parseLocateOutput(run(locateCommand(folder)!, home, xdgDir + "///"), folder)).toBe(openCodeViewPath(xdgDb, older));
+    expect(parseLocateOutput(run(locateCommand(byID)!, home, xdgDir + "///"), byID)).toBe(openCodeViewPath(xdgDb, older));
+    // Paths with %, #, ? work via URI encoding in folder lookup too.
+    const specialXdg = path.join(xdgHome, "xdg-50%#1?q");
+    const specialDb = path.join(specialXdg, "opencode", "opencode.db");
+    mkdirSync(path.dirname(specialDb), { recursive: true });
+    sqlite(specialDb, v1Tables + v1Session(older, cwd, t0));
+    expect(parseLocateOutput(run(locateCommand(folder)!, home, specialXdg), folder)).toBe(openCodeViewPath(specialDb, older));
+    // Unsafe XDG_DATA_HOME values (traversal, dot segments, tabs) exit before touching sqlite3.
+    for (const badXdg of [
+      xdgDir + "/../custom-xdg",
+      xdgDir + "/./sub",
+      xdgDir + "/.",
+      xdgDir + "/..",
+      xdgDir + "//sub",
+      xdgDir + "\tbad",
+    ]) {
+      expect(run(locateCommand(folder)!, home, badXdg), badXdg).toBe("");
+      expect(run(locateCommand(byID)!, home, badXdg), badXdg).toBe("");
+    }
     // Kilo's store is its own; a home with none prints nothing.
     const kilo = makeSessionRef("kilo", { kind: "id", id: older })!;
     expect(run(locateCommand(kilo)!, home)).toBe("");

@@ -161,6 +161,15 @@ describe("when it reads", () => {
     await app.poll("box");
     expect(machine.requests.length).toBe(requests);
     expect(machine.watches.size).toBe(0);
+
+    // Returning from core-only to normal mode with identical
+    // HostView rows and epoch restores the watch and sharedSidebar read on the next poll.
+    backend.coreOnly = () => false;
+    await app.poll("box");
+    await settle();
+    expect(app.host("box").sharedSidebar).toBeDefined();
+    expect(app.folded("box")).toEqual(["w1"]);
+    expect(machine.watches.size).toBe(1);
   });
 
   it("a read that fails is tried again at the next look, and said once", async () => {

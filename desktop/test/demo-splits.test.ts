@@ -106,7 +106,8 @@ describe("the demo Mac mini's split tabs", () => {
     const { backend, client } = macMini();
     const [first, , third, fourth] = demoSplitTab.panes;
     await client.zoomPane(third, true);
-    expect(decideTiles(await client.paneLayout(third), third)).toMatchObject({ kind: "single", reason: "zoomed", zoomed: true });
+    // Herdr's zoom shows as the selected tile filling the area, every tile kept.
+    expect(decideTiles(await client.paneLayout(third), third)).toMatchObject({ kind: "tiles", herdrZoomed: true, maximizedPaneId: third });
     await client.zoomPane(third, false);
     expect(decideTiles(await client.paneLayout(third), third).kind).toBe("tiles");
     await client.setSplitRatio(demoSplitTab.tabId, [], 0.6);

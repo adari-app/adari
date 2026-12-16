@@ -3,12 +3,14 @@
 // and it exposes a fixed list of calls, never ipcRenderer itself
 // (the same shape as T3 Code's apps/desktop/src/preload.ts).
 
+import type { CatalogState } from "../shared/dynamic-catalog";
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 
 import {
   IPC,
   type AgyCompactOverrideChange,
   type AppCommand,
+  type ChangesUpdatedEvent,
   type ChatLiveEvent,
   type ChatUpdateEvent,
   type CommandAnswerEvent,
@@ -20,6 +22,7 @@ import {
   type HostView,
   type LayoutUpdateEvent,
   type ModelCatalogChange,
+  type PortForwardNotice,
   type TerminalDataEvent,
   type TerminalExitEvent,
 } from "../shared/ipc-contract";
@@ -31,6 +34,7 @@ import type { DraftsChangedEvent } from "../shared/drafts";
 import type { NewAgentProgress } from "../shared/new-agent";
 import type { UpdateView } from "../shared/updates";
 import type { NeedsYouReport, NotifySettings } from "../shared/needs-notify";
+import type { UsageDeckPrefs, UsageDeckSnapshot, UsageSnapshotRequest } from "../shared/usage-quota";
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
   const handler = (_event: IpcRendererEvent, value: T) => listener(value);
@@ -57,8 +61,8 @@ ipcRenderer.on(IPC.pasteMatchStyle, (_event: IpcRendererEvent, token: unknown) =
 const bridge: HerdrDesktopBridge = {
   appInfo: () => ipcRenderer.invoke(IPC.appInfo),
   listHosts: () => ipcRenderer.invoke(IPC.hostsList),
-  refreshHosts: () => ipcRenderer.invoke(IPC.hostsRefresh),
   onHostsChanged: (listener) => subscribe<HostView[]>(IPC.hostsChanged, listener),
+  discoverMachines: (source) => ipcRenderer.invoke(IPC.hostsDiscover, source),
   addHost: (request) => ipcRenderer.invoke(IPC.hostsAdd, request),
   updateHost: (request) => ipcRenderer.invoke(IPC.hostsUpdate, request),
   removeHost: (hostId) => ipcRenderer.invoke(IPC.hostsRemove, hostId),
@@ -67,6 +71,7 @@ const bridge: HerdrDesktopBridge = {
   trustHostKey: (hostId, questionId, fingerprint) => ipcRenderer.invoke(IPC.hostsTrustKey, hostId, questionId, fingerprint),
   cancelHostKey: (hostId, questionId) => ipcRenderer.invoke(IPC.hostsCancelKey, hostId, questionId),
   pickKeyFile: () => ipcRenderer.invoke(IPC.hostsPickKey),
+  checkHostDoctor: (hostId) => ipcRenderer.invoke(IPC.hostsDoctor, hostId),
   openTerminal: (request) => ipcRenderer.invoke(IPC.terminalOpen, request),
   terminalInput: (sessionId, data) => ipcRenderer.send(IPC.terminalInput, sessionId, data),
   terminalResize: (sessionId, cols, rows) => ipcRenderer.send(IPC.terminalResize, sessionId, cols, rows),
@@ -80,7 +85,10 @@ const bridge: HerdrDesktopBridge = {
   unprovedRelease: (id) => ipcRenderer.invoke(IPC.unprovedRelease, id),
   unprovedHistory: (id, anchor) => ipcRenderer.invoke(IPC.unprovedHistory, id, anchor),
   unprovedLook: (ids) => ipcRenderer.invoke(IPC.unprovedLook, ids),
-  stopAgent: (hostId, paneId, binding) => ipcRenderer.invoke(IPC.paneStop, hostId, paneId, binding),
+  stopAgent: (hostId, paneId, binding, guard) =>
+    guard === undefined
+      ? ipcRenderer.invoke(IPC.paneStop, hostId, paneId, binding)
+      : ipcRenderer.invoke(IPC.paneStop, hostId, paneId, binding, guard),
   stopIfWorking: (hostId, paneId, binding) => ipcRenderer.invoke(IPC.paneStopIfWorking, hostId, paneId, binding),
   afterStop: (hostId, paneId, binding, unsettled) => ipcRenderer.invoke(IPC.paneAfterStop, hostId, paneId, binding, unsettled),
   onEscScreen: (listener) => subscribe<EscScreenEvent>(IPC.paneEscScreen, listener),
@@ -130,6 +138,11 @@ const bridge: HerdrDesktopBridge = {
   saveUpdateCommand: (hostId, kind, command) => ipcRenderer.invoke(IPC.updateCommandSave, hostId, kind, command),
   writeSharedSidebar: (hostId, place, arrangement, intent) => ipcRenderer.invoke(IPC.sidebarSharedWrite, hostId, place, arrangement, intent),
   runAgentUpdate: (hostId, request) => ipcRenderer.invoke(IPC.agentUpdateRun, hostId, request),
+  fanoutPreflight: (request) => ipcRenderer.invoke(IPC.fanoutPreflight, request),
+  fanoutCreate: (brief) => ipcRenderer.invoke(IPC.fanoutCreate, brief),
+  fanoutInspect: (request) => ipcRenderer.invoke(IPC.fanoutInspect, request),
+  fanoutCheckMerge: (request) => ipcRenderer.invoke(IPC.fanoutCheckMerge, request),
+  fanoutMergeBack: (request) => ipcRenderer.invoke(IPC.fanoutMergeBack, request),
   newAgent: (hostId, request, startId) =>
     startId === undefined ? ipcRenderer.invoke(IPC.newAgent, hostId, request) : ipcRenderer.invoke(IPC.newAgent, hostId, request, startId),
   onNewAgentProgress: (listener) => subscribe<NewAgentProgress>(IPC.newAgentProgress, listener),
@@ -143,6 +156,8 @@ const bridge: HerdrDesktopBridge = {
   onAgyCompactOverride: (listener) => subscribe<AgyCompactOverrideChange>(IPC.agyCompactOverrideChanged, listener),
   modelPick: (hostId, paneId, pick, binding) => ipcRenderer.invoke(IPC.modelPick, hostId, paneId, pick, binding),
   newWorkspace: (hostId, request) => ipcRenderer.invoke(IPC.newWorkspace, hostId, request),
+  fileIndex: (hostId, paneId) => ipcRenderer.invoke(IPC.fileIndex, hostId, paneId),
+  listeningPorts: (hostId) => ipcRenderer.invoke(IPC.listeningPorts, hostId),
   browseFolder: (hostId, directory) => ipcRenderer.invoke(IPC.folderBrowse, hostId, directory),
   pickFolder: (hostId, typed) => ipcRenderer.invoke(IPC.folderPick, hostId, typed),
   openDrawerShell: (hostId, request) => ipcRenderer.invoke(IPC.drawerShellOpen, hostId, request),
@@ -150,6 +165,7 @@ const bridge: HerdrDesktopBridge = {
   changesDiff: (hostId, paneId, request) => ipcRenderer.invoke(IPC.changesDiff, hostId, paneId, request),
   changesOverview: (hostId) => ipcRenderer.invoke(IPC.changesOverview, hostId),
   closeChanges: () => ipcRenderer.send(IPC.changesClose),
+  onChangesUpdated: (listener) => subscribe<ChangesUpdatedEvent>(IPC.changesUpdated, listener),
   watchLayout: (hostId, paneId) => ipcRenderer.send(IPC.layoutWatch, hostId, paneId),
   onLayoutUpdate: (listener) => subscribe<LayoutUpdateEvent>(IPC.layoutUpdate, listener),
   paneAction: (hostId, action) => ipcRenderer.invoke(IPC.paneAction, hostId, action),
@@ -182,12 +198,20 @@ const bridge: HerdrDesktopBridge = {
   checkForUpdates: () => ipcRenderer.invoke(IPC.checkForUpdates),
   openLicenses: () => ipcRenderer.invoke(IPC.openLicenses),
   // A link in Chat or the Terminal, to the default browser (main checks it is http or https).
-  openLink: (url) => ipcRenderer.send(IPC.openLink, url),
+  // With the machine that showed it: another machine's localhost opens through a port forward (main decides).
+  openLink: (url, context) => (context === undefined ? ipcRenderer.send(IPC.openLink, url) : ipcRenderer.send(IPC.openLink, url, context)),
+  stopPortForward: (hostId, remotePort) => ipcRenderer.invoke(IPC.portForwardStop, hostId, remotePort),
+  listPortForwards: () => ipcRenderer.invoke(IPC.portForwardList),
+  onPortForwardNotice: (listener) => subscribe<PortForwardNotice>(IPC.portForwardNotice, listener),
   // About's Report a problem and Send feedback: which one only; main builds and checks the address.
   openFeedback: (kind) => ipcRenderer.send(IPC.openFeedback, kind),
   speedRecord: (record) => ipcRenderer.send(IPC.speedRecord, record),
   copySpeedTimings: () => ipcRenderer.invoke(IPC.copySpeedTimings),
   // The app's own updates.
+  catalogState: () => ipcRenderer.invoke(IPC.catalogState),
+  onCatalogState: (listener) => subscribe<CatalogState>(IPC.catalogChanged, listener),
+  setCatalogAutoRefresh: (on) => ipcRenderer.invoke(IPC.setCatalogAutoRefresh, on),
+  refreshCatalogNow: () => ipcRenderer.invoke(IPC.refreshCatalogNow),
   updateState: () => ipcRenderer.invoke(IPC.updateState),
   onUpdateState: (listener) => subscribe<UpdateView>(IPC.updateChanged, listener),
   downloadUpdate: () => ipcRenderer.invoke(IPC.updateDownload),
@@ -201,6 +225,20 @@ const bridge: HerdrDesktopBridge = {
   notifyDelivery: () => ipcRenderer.invoke(IPC.notifyDelivery),
   // Which pane only: main holds the address.
   openNotificationSettings: () => ipcRenderer.send(IPC.notifyOpenSystemSettings),
+  // Usage & quota deck, preferences, and background refresh updates.
+  usageSnapshot: (request?: UsageSnapshotRequest) =>
+    request === undefined ? ipcRenderer.invoke(IPC.usageSnapshot) : ipcRenderer.invoke(IPC.usageSnapshot, request),
+  usageFeedUrl: () => ipcRenderer.invoke(IPC.usageFeedUrl),
+  setUsageFeedUrl: (url: string | null) => ipcRenderer.invoke(IPC.usageFeedUrlSet, url),
+  usagePrefs: () => ipcRenderer.invoke(IPC.usagePrefs),
+  setUsagePrefs: (patch: Partial<UsageDeckPrefs>) => ipcRenderer.invoke(IPC.usagePrefsSet, patch),
+  onUsageUpdated: (listener) => subscribe<UsageDeckSnapshot>(IPC.usageUpdated, listener),
+  setWindowTitle: (title) => ipcRenderer.send(IPC.windowTitle, title),
+  reloadWindow: () => ipcRenderer.send(IPC.windowReload),
+  onQuitGuardState: (listener) => subscribe<{ readonly visible: boolean; readonly workingCount: number }>(IPC.quitGuardState, listener),
+  onRecoveryNotice: (listener) => subscribe<{ readonly reason: string; readonly atMs: number }>(IPC.recoveryNotice, listener),
+  moshStatus: () => ipcRenderer.invoke(IPC.moshStatus),
+  installMosh: () => ipcRenderer.invoke(IPC.moshInstall),
 };
 
 contextBridge.exposeInMainWorld("herdrDesktop", bridge);

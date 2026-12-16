@@ -21,7 +21,7 @@ import { commandRowToolName, isCommandRow, turnFooter, turnRows, turnToolCalls, 
 import { PendingMessages } from "../src/shared/chat/pending";
 import { preFoldHides } from "../src/renderer/chat/bubble-fold";
 import { CommandRows, unansweredCommands, type CommandRow } from "../src/renderer/chat/command-rows";
-import { commandRowLabel, ToolRow } from "../src/renderer/chat/ToolRows";
+import { CommandOutput, commandRowLabel, ToolRow } from "../src/renderer/chat/ToolRows";
 import { at, json, reply, session, stamp, timelineOf, tool, user } from "./support/chat-lines";
 import { readRepoFile } from "./support/swift-fixtures";
 
@@ -288,10 +288,13 @@ describe("the row on the page", () => {
   const call = calls(timelineOf(fixture).timeline)[0]!;
   const text = outputText(call);
 
-  it("draws open, titled, its whole text at fixed width in the `!` command's block, folded past 8 lines with Show all", () => {
-    const html = renderToStaticMarkup(createElement(ToolRow, { call }));
-    expect(html).toContain(`<span class="v">${commandRowLabel}</span><span class="tg2">/context</span>`);
-    expect(html).toContain('aria-expanded="true"');
+  it("starts collapsed in ToolRow and opens to fixed-width CommandOutput folded past 8 lines with Show all", () => {
+    const rowHtml = renderToStaticMarkup(createElement(ToolRow, { call }));
+    expect(rowHtml).toContain(`<span class="v">${commandRowLabel}</span><span class="tg2">/context</span>`);
+    expect(rowHtml).toContain('aria-expanded="false"');
+    expect(rowHtml).not.toContain('class="tblock cmd-out"');
+
+    const html = renderToStaticMarkup(createElement(CommandOutput, { call, text, chat: "" }));
     expect(html).toContain('class="tblock cmd-out"');
     expect(html).toContain("--cols:107");
     expect(html).toContain('class="cmd-out-t folded" style="max-height:8lh"');
@@ -308,19 +311,23 @@ describe("the row on the page", () => {
     const started = Date.now();
     // The older user-line shape: a `system` line this long is skipped by the reader's scan before any parse.
     const dense = calls(timelineOf(ranAsUser("debug", "", stdout(lines.join("\n")), "c1", 1)).timeline)[0]!;
-    expect(outputText(dense).split("\n").length).toBe(200_000);
-    const html = renderToStaticMarkup(createElement(ToolRow, { call: dense }));
+    const denseText = outputText(dense);
+    expect(denseText.split("\n").length).toBe(200_000);
+    const html = renderToStaticMarkup(createElement(CommandOutput, { call: dense, text: denseText, chat: "" }));
     expect(html).toContain("--cols:37");
     expect(html).toContain(">Show all</button>");
     expect(Date.now() - started).toBeLessThan(2_000);
     // The fixture's width is as before.
-    expect(renderToStaticMarkup(createElement(ToolRow, { call }))).toContain("--cols:107");
+    expect(renderToStaticMarkup(createElement(CommandOutput, { call, text, chat: "" }))).toContain("--cols:107");
   });
 
-  it("an error output draws red, as a failed `!` command's lines do", () => {
+  it("an error output starts collapsed with red badge and draws red CommandOutput when expanded", () => {
     const failed = calls(timelineOf(ran("model", "nope", stderr("Model 'nope' not found"), "c1", 1)).timeline)[0]!;
-    const html = renderToStaticMarkup(createElement(ToolRow, { call: failed }));
-    expect(html).toContain('class="trw bad"');
+    const rowHtml = renderToStaticMarkup(createElement(ToolRow, { call: failed }));
+    expect(rowHtml).toContain('class="trw bad"');
+    expect(rowHtml).toContain('aria-expanded="false"');
+    expect(rowHtml).toContain('<span class="m bad">failed</span>');
+    const html = renderToStaticMarkup(createElement(CommandOutput, { call: failed, text: outputText(failed), chat: "" }));
     expect(html).toContain('class="tblock cmd-out err"');
     expect(html).not.toContain("Show all");
   });

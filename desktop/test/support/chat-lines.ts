@@ -172,6 +172,8 @@ export function shown(timeline: ChatTimeline): string[] {
           return "notice:" + noticeText(item.value.kind);
         case "progress":
           return "progress:" + item.value.markdown;
+        case "thinking":
+          return "thinking:" + item.value.text;
         case "agents":
           return "agents:" + item.value.agents.map((agent) => agent.description).join(",");
         case "agentMessage":
@@ -251,6 +253,10 @@ export class FakeTranscriptReader implements TranscriptFileReader<TranscriptSess
   put(path: string, content: string, located: string | null): void {
     this.files.set(path, new TextEncoder().encode(content));
     if (located !== null) this.located = located;
+  }
+
+  remove(path: string): void {
+    this.files.delete(path);
   }
 
   append(path: string, content: string): void {

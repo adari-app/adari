@@ -2,10 +2,11 @@
 // turns 90° as the row opens), drawn by chat.css's
 // `.tr`, `.tg`, `.tblock` and `.dcard`: one line per call (what, on what, its result), opening to the
 // diff, the command and its last lines, the files found, or the plan. A
-// finished turn's calls fold into one "Ran 3 commands" line that opens. What a
-// slash command printed (`/context`) is a `!` command's row titled with the
-// command, open, its output whole at fixed width and folded as your long
-// message is (bubble-fold.ts: past 8 rows, its first 8 and Show all).
+// finished turn's calls fold into one "Ran 3 commands" line that opens. Every
+// tool call row (including failed calls and slash command rows) starts
+// collapsed by default and opens on click. What a slash command printed
+// (`/context`) opens to its fixed-width output folded past 8 rows
+// (bubble-fold.ts: its first 8 and Show all).
 
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 
@@ -23,33 +24,60 @@ import {
   ToolIcon,
 } from "../icons";
 
+/** Max lines shown in an expanded mono tool detail block before offering a full toggle. */
+export const toolDetailMaxLines = 12;
+/** Max steps shown in an expanded plan block before offering a full toggle. */
+export const toolPlanMaxSteps = 10;
+
+const maxTargetSummaryChars = 200;
+
+/**
+ * Single-line summary of a tool call target: strips multiline heredoc bodies
+ * and extra lines, collapses whitespace runs, and caps length for display and hover titles.
+ */
+export function summarizeToolTarget(target: string): string {
+  const normalized = target.replace(/\r\n?/g, "\n");
+  let first = "";
+  for (const part of normalized.split("\n")) {
+    const trimmed = part.trim();
+    if (trimmed !== "") {
+      first = trimmed;
+      break;
+    }
+  }
+  if (first === "") return "";
+  const collapsed = first.replace(/\s+/g, " ");
+  const chars = Array.from(collapsed);
+  return chars.length > maxTargetSummaryChars ? chars.slice(0, maxTargetSummaryChars).join("") + "…" : collapsed;
+}
+
 const baseName = (path: string): string => {
   const trimmed = path.replace(/\/+$/, "");
   const slash = trimmed.lastIndexOf("/");
   return slash < 0 ? trimmed : trimmed.slice(slash + 1);
 };
 
-function verb(call: ChatToolCall): { icon: ReactNode; label: string; target: string } {
+function verb(call: ChatToolCall, targetSummary: string): { icon: ReactNode; label: string; target: string } {
   const kind = call.kind;
-  if (isCommandRow(call)) return { icon: <PromptIcon size={14} />, label: commandRowLabel, target: call.target };
-  if (call.isUserShell) return { icon: <PromptIcon size={14} />, label: "Shell", target: call.target };
+  if (isCommandRow(call)) return { icon: <PromptIcon size={14} />, label: commandRowLabel, target: targetSummary };
+  if (call.isUserShell) return { icon: <PromptIcon size={14} />, label: "Shell", target: targetSummary };
   switch (kind) {
     case "read":
-      return { icon: <EyeIcon size={14} />, label: "Read", target: baseName(call.target) };
+      return { icon: <EyeIcon size={14} />, label: "Read", target: baseName(targetSummary) };
     case "edit":
-      return { icon: <PencilIcon size={14} />, label: "Edit", target: baseName(call.target) };
+      return { icon: <PencilIcon size={14} />, label: "Edit", target: baseName(targetSummary) };
     case "bash":
-      return { icon: <PromptIcon size={14} />, label: call.toolName === "Bash" || call.toolName === "" ? "Bash" : call.toolName, target: call.target };
+      return { icon: <PromptIcon size={14} />, label: call.toolName === "Bash" || call.toolName === "" ? "Bash" : call.toolName, target: targetSummary };
     case "search":
-      return { icon: <SearchIcon size={14} />, label: "Search", target: call.target };
+      return { icon: <SearchIcon size={14} />, label: "Search", target: targetSummary };
     case "web":
-      return { icon: <GlobeIcon size={14} />, label: "Web", target: call.target };
+      return { icon: <GlobeIcon size={14} />, label: "Web", target: targetSummary };
     case "agent":
-      return { icon: <AgentIcon size={14} />, label: "Agent", target: call.target };
+      return { icon: <AgentIcon size={14} />, label: "Agent", target: targetSummary };
     case "plan":
-      return { icon: <ListIcon size={14} />, label: "Plan", target: call.target };
+      return { icon: <ListIcon size={14} />, label: "Plan", target: targetSummary };
     default:
-      return { icon: <ToolIcon size={14} />, label: call.toolName === "" ? kind.other : call.toolName, target: call.target };
+      return { icon: <ToolIcon size={14} />, label: call.toolName === "" ? kind.other : call.toolName, target: targetSummary };
   }
 }
 
@@ -108,87 +136,145 @@ function hasDetail(detail: ChatToolDetail): boolean {
   }
 }
 
+function countTextLines(text: string): number {
+  if (text === "") return 0;
+  return (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n").length;
+}
+
+function detailFoldInfo(detail: ChatToolDetail): { capped: boolean; moreLabel: string } {
+  switch (detail.type) {
+    case "none":
+      return { capped: false, moreLabel: "Show full output" };
+    case "diff": {
+      const total = detail.diff.lines.length + (detail.diff.moreLines > 0 ? 1 : 0);
+      return { capped: total > toolDetailMaxLines, moreLabel: "Show full output" };
+    }
+    case "bash": {
+      const cmdLines = countTextLines(detail.bash.command);
+      const outLines = detail.bash.outputTail.length + (detail.bash.exitCode !== null && detail.bash.exitCode !== 0 ? 1 : 0);
+      return {
+        capped: cmdLines + outLines > toolDetailMaxLines,
+        moreLabel: cmdLines > outLines ? "Show full command" : "Show full output",
+      };
+    }
+    case "search": {
+      const extra = detail.search.fileCount !== null && detail.search.fileCount > detail.search.files.length ? 1 : 0;
+      return { capped: detail.search.files.length + extra > toolDetailMaxLines, moreLabel: "Show full output" };
+    }
+    case "plan":
+      return { capped: detail.steps.length > toolPlanMaxSteps, moreLabel: "Show full output" };
+    case "text":
+      return { capped: countTextLines(detail.text) > toolDetailMaxLines, moreLabel: "Show full output" };
+  }
+}
+
 function Detail({ call, chat }: { call: ChatToolCall; chat: string }) {
+  const [full, setFull] = useState(false);
   const detail = call.detail;
   if (isCommandRow(call) && detail.type === "text") return <CommandOutput call={call} text={detail.text} chat={chat} />;
+  const { capped, moreLabel } = detailFoldInfo(detail);
+  const toggle = capped ? (
+    <button type="button" className="bubble-more detail-more" aria-expanded={full} onClick={() => setFull((value) => !value)}>
+      {full ? showLessText : moreLabel}
+    </button>
+  ) : null;
   switch (detail.type) {
     case "none":
       return null;
     case "diff":
       return (
-        <div className="dcard">
-          <div className="dh">
-            <span className="p">{detail.diff.files.join(", ")}</span>
-            <span className="r">
-              <span className="add">+{detail.diff.added}</span> <span className="del">−{detail.diff.removed}</span>
-            </span>
+        <>
+          <div className="dcard">
+            <div className="dh">
+              <span className="p">{detail.diff.files.join(", ")}</span>
+              <span className="r">
+                <span className="add">+{detail.diff.added}</span> <span className="del">−{detail.diff.removed}</span>
+              </span>
+            </div>
+            <div className={full ? "db expanded" : "db"}>
+              {detail.diff.lines.map((line, index) => (
+                <div key={index} className={line.kind === "added" ? "dl a" : line.kind === "removed" ? "dl d" : line.kind === "file" ? "dl f" : "dl"}>
+                  <span className="sg">{line.kind === "added" ? "+" : line.kind === "removed" ? "-" : ""}</span>
+                  <span className="tx">{line.text}</span>
+                </div>
+              ))}
+              {detail.diff.moreLines > 0 ? <div className="dl gap">⋯ {detail.diff.moreLines} more lines</div> : null}
+            </div>
           </div>
-          <div className="db">
-            {detail.diff.lines.map((line, index) => (
-              <div key={index} className={line.kind === "added" ? "dl a" : line.kind === "removed" ? "dl d" : line.kind === "file" ? "dl f" : "dl"}>
-                <span className="sg">{line.kind === "added" ? "+" : line.kind === "removed" ? "-" : ""}</span>
-                <span className="tx">{line.text}</span>
-              </div>
-            ))}
-            {detail.diff.moreLines > 0 ? <div className="dl gap">⋯ {detail.diff.moreLines} more lines</div> : null}
-          </div>
-        </div>
+          {toggle}
+        </>
       );
     case "bash":
       return (
-        <div className="tblock">
-          {detail.bash.command === "" ? null : (
-            <div className="cmd">
-              <span className="pr">$ </span>
-              {detail.bash.command}
-            </div>
-          )}
-          {detail.bash.outputTail.map((line, index) => (
-            <div key={index} className={call.state === "failed" ? "out err" : "out"}>
-              {line}
-            </div>
-          ))}
-          {detail.bash.exitCode !== null && detail.bash.exitCode !== 0 ? <div className="out err">exit {detail.bash.exitCode}</div> : null}
-        </div>
+        <>
+          <div className={full ? "tblock expanded" : "tblock"}>
+            {detail.bash.command === "" ? null : (
+              <div className="cmd">
+                <span className="pr">$ </span>
+                {detail.bash.command}
+              </div>
+            )}
+            {detail.bash.outputTail.map((line, index) => (
+              <div key={index} className={call.state === "failed" ? "out err" : "out"}>
+                {line}
+              </div>
+            ))}
+            {detail.bash.exitCode !== null && detail.bash.exitCode !== 0 ? <div className="out err">exit {detail.bash.exitCode}</div> : null}
+          </div>
+          {toggle}
+        </>
       );
     case "search":
       return (
-        <div className="tblock">
-          {detail.search.files.map((file) => (
-            <div key={file} className="out">
-              {file}
-            </div>
-          ))}
-          {detail.search.fileCount !== null && detail.search.fileCount > detail.search.files.length ? (
-            <div className="out dim">⋯ {detail.search.fileCount - detail.search.files.length} more</div>
-          ) : null}
-        </div>
+        <>
+          <div className={full ? "tblock expanded" : "tblock"}>
+            {detail.search.files.map((file) => (
+              <div key={file} className="out">
+                {file}
+              </div>
+            ))}
+            {detail.search.fileCount !== null && detail.search.fileCount > detail.search.files.length ? (
+              <div className="out dim">⋯ {detail.search.fileCount - detail.search.files.length} more</div>
+            ) : null}
+          </div>
+          {toggle}
+        </>
       );
     case "plan":
       return (
-        <div className="plan">
-          {detail.steps.map((step, index) => (
-            <div key={index} className={`step ${step.status}`}>
-              <span className="box">{step.status === "completed" ? "✓" : step.status === "inProgress" ? "◐" : ""}</span>
-              {step.text}
-            </div>
-          ))}
-        </div>
+        <>
+          <div className={full ? "plan expanded" : "plan"}>
+            {detail.steps.map((step, index) => (
+              <div key={index} className={`step ${step.status}`}>
+                <span className="box">{step.status === "completed" ? "✓" : step.status === "inProgress" ? "◐" : ""}</span>
+                {step.text}
+              </div>
+            ))}
+          </div>
+          {toggle}
+        </>
       );
     case "text":
-      return <div className="tblock">{detail.text}</div>;
+      return (
+        <>
+          <div className={full ? "tblock expanded" : "tblock"}>{detail.text}</div>
+          {toggle}
+        </>
+      );
   }
 }
 
 /**
- * One call: a line that opens to its detail. A failed call shows its detail open, and so does a slash command's
- * output. `chat`: the Chat it shows in (bubbleFolds.chatKey), where an output's fold is kept.
+ * One call: a line that opens to its detail. Every call (including failed calls and slash commands) starts
+ * collapsed by default. `chat`: the Chat it shows in (bubbleFolds.chatKey), where an output's fold is kept.
  */
 export function ToolRow({ call, chat = "" }: { call: ChatToolCall; chat?: string }) {
   const openable = hasDetail(call.detail);
-  const [open, setOpen] = useState(call.state === "failed" || isCommandRow(call));
-  const { icon, label, target } = verb(call);
+  const [open, setOpen] = useState(false);
+  const targetSummary = summarizeToolTarget(call.target);
+  const { icon, label, target } = verb(call, targetSummary);
   const diff = call.detail.type === "diff" ? call.detail.diff : null;
+  const summaryText = call.resultSummary === null ? null : summarizeToolTarget(call.resultSummary);
   const meta =
     call.state === "running" ? (
       <span className="m run">
@@ -198,17 +284,19 @@ export function ToolRow({ call, chat = "" }: { call: ChatToolCall; chat?: string
       // Its call returned, the task runs on: said so until it ends, then its outcome.
       <span className="m run bg">
         <span className="spin" />
-        {call.resultSummary}
+        {summaryText}
       </span>
-    ) : call.resultSummary === null ? null : (
-      <span className={call.state === "failed" ? "m bad" : "m"}>{call.resultSummary}</span>
-    );
+    ) : summaryText !== null ? (
+      <span className={call.state === "failed" ? "m bad" : "m"}>{summaryText}</span>
+    ) : call.state === "failed" ? (
+      <span className="m bad">failed</span>
+    ) : null;
   return (
     <div className={call.state === "failed" ? "trw bad" : "trw"}>
       <button
         className={openable ? "tr open-able" : "tr"}
         onClick={() => openable && setOpen((value) => !value)}
-        title={call.target}
+        title={targetSummary}
         aria-expanded={openable ? open : undefined}
       >
         <span className="i">{icon}</span>

@@ -15,6 +15,7 @@ import { CoreIDs } from "../src/main/herdr/core-model";
 import { CoreBackoff } from "../src/main/herdr/core-session";
 import { MemoryPinStore, PinningHostKeyPolicy } from "../src/main/herdr/host-key-pinning";
 import type { SessionTopology } from "../src/main/herdr/wire";
+import { startCommandsStore } from "../src/renderer/components/resume";
 import { Sidebar, type SidebarProps } from "../src/renderer/components/Sidebar";
 import { coreIDPrefix, isCoreID } from "../src/shared/core-ids";
 import { buildDesktopSidebar, type SidebarHost } from "../src/shared/desktop-sidebar";
@@ -95,6 +96,19 @@ function headers(html: string): Map<string, string> {
 }
 
 describe("a herdr-core space in the Mac's sidebar", () => {
+  it("shows the configured agent seat and pressure only for measured remote hosts", async () => {
+    const topology = await topologyOf(new FakeSshHost(tuiHerdr(), null), 2);
+    const host = { id: "fixture", name: "Mini", kind: "ssh", state: "connected", platform: "macOS", error: null, topology } as const;
+    startCommandsStore.saved(host.id, 0, { status: { type: "read" }, commands: { claude: "cl" }, seats: { claude: { seatTag: "team-b" } }, refused: {} });
+    try {
+      expect(markup(host)).toContain('class="seat-tag" title="team-b"');
+      expect(markup(host)).not.toContain('class="pressure');
+      const metrics = { load1m: 3.2, cpuCount: 4, memUsedRatio: 0.82 };
+      expect(markup({ ...host, metrics })).toContain('class="pressure busy" title="Load 3.2 / 4 cores · 82% RAM"');
+      expect(markup({ ...host, metrics, kind: "local" })).not.toContain('class="pressure');
+    } finally { startCommandsStore.clear(); }
+  });
+
   it("the page's core id test is CoreIDs'", () => {
     expect(coreIDPrefix).toBe(CoreIDs.prefix);
     expect(isCoreID(CoreIDs.space("s1"))).toBe(true);
@@ -126,10 +140,12 @@ describe("a herdr-core space in the Mac's sidebar", () => {
     expect(css).toMatch(/\.ws-h \.app \.vh \{ position: absolute; width: 1px; height: 1px; overflow: hidden;/);
   });
 
-  it("main.ts makes every saved SSH machine a HerdrMachineBackend (This Mac and Demo unchanged)", () => {
+  it("main.ts makes every saved SSH machine an AdaptiveMachineBackend wrapping HerdrMachineBackend (This Mac and Demo unchanged)", () => {
     const main = readFileSync(new URL("../src/main/main.ts", import.meta.url), "utf8");
-    expect(main).toContain("return new HerdrMachineBackend(book.connectConfig(host, latch), policy);");
+    expect(main).toContain("return new AdaptiveMachineBackend(book.connectConfig(host, latch), policy, {");
     expect(main).not.toContain("new HerdrTuiBackend(");
+    const adaptive = readFileSync(new URL("../src/main/backends/adaptive-backend.ts", import.meta.url), "utf8");
+    expect(adaptive).toContain("return new HerdrMachineBackend(");
     const thisMac = readFileSync(new URL("../src/main/this-mac.ts", import.meta.url), "utf8");
     expect(thisMac).toContain("export class ThisMacBackend extends HerdrTuiBackend");
   });

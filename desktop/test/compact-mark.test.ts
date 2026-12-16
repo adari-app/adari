@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 
 import { AgentPicks, type PickContext } from "../src/renderer/components/agent-picks";
-import { readMark, type PaneSettings } from "../src/shared/agent-settings";
+import { AgentSettingsReader, readMark, type PaneSettings } from "../src/shared/agent-settings";
 import type { SendBinding } from "../src/shared/send-binding";
 
 const flush = async (): Promise<void> => {
@@ -135,5 +135,69 @@ describe("Claude's word that a compaction failed counts only after the mark too"
     picks.receive(key, read({ usedAt: 500, compactFailedAt: 900 }), "turn-2");
     expect(picks.compacting(key, binding)).toBeNull();
     expect(picks.note(key)).not.toBeNull();
+  });
+});
+
+describe("Codex and Antigravity first populated read ending at a historical checkpoint keeps Compact running", () => {
+  it("Codex: first read ending at a historical compacted record sets the baseline and blocks a second click", async () => {
+    const { picks, sent } = picksWithLog();
+    const binding = bindingOf("codex");
+    const scope = { terminalID: "t1", session: "session-1" };
+
+    picks.pick(ctx("codex", "idle"), compact);
+    await flush();
+    expect(sent).toEqual(["/compact"]);
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // Real Codex reader fed a historical compacted record at offset 3_000 (no later usage, no loading event).
+    const reader = new AgentSettingsReader("codex");
+    reader.line(JSON.stringify({ type: "compacted", payload: { message: "earlier compaction" } }), 3_000);
+    expect(reader.settings.used).toBeNull();
+    expect(reader.settings.usedAt).toBe(3_000);
+    expect(reader.settings.compactedAt).toBe(3_000);
+
+    picks.receive(key, { ...reader.settings, scope }, "turn-1");
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // Second click while running is ignored.
+    picks.pick(ctx("codex", "idle"), compact);
+    await flush();
+    expect(sent).toEqual(["/compact"]);
+
+    // A later compaction past offset 3_000 settles it.
+    reader.line(JSON.stringify({ type: "compacted", payload: { message: "new compaction" } }), 3_500);
+    picks.receive(key, { ...reader.settings, scope }, "turn-2");
+    expect(picks.compacting(key, binding)).toBeNull();
+  });
+
+  it("Antigravity: first read ending at a historical DONE system CHECKPOINT sets the baseline and blocks a second click", async () => {
+    const { picks, sent } = picksWithLog();
+    const binding = bindingOf("agy");
+    const scope = { terminalID: "t1", session: "session-1" };
+
+    picks.pick(ctx("agy", "idle"), compact);
+    await flush();
+    expect(sent).toEqual(["/compact"]);
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // Real Antigravity reader fed a historical DONE system CHECKPOINT at offset 3_000 (no later usage, no loading event).
+    const reader = new AgentSettingsReader("antigravity");
+    reader.line(JSON.stringify({ type: "CHECKPOINT", status: "DONE", source: "SYSTEM" }), 3_000);
+    expect(reader.settings.used).toBeNull();
+    expect(reader.settings.usedAt).toBe(3_000);
+    expect(reader.settings.compactedAt).toBe(3_000);
+
+    picks.receive(key, { ...reader.settings, scope }, "turn-1");
+    expect(picks.compacting(key, binding)).toBe("running");
+
+    // Second click while running is ignored.
+    picks.pick(ctx("agy", "idle"), compact);
+    await flush();
+    expect(sent).toEqual(["/compact"]);
+
+    // A later CHECKPOINT past offset 3_000 settles it.
+    reader.line(JSON.stringify({ type: "CHECKPOINT", status: "DONE", source: "SYSTEM" }), 3_500);
+    picks.receive(key, { ...reader.settings, scope }, "turn-2");
+    expect(picks.compacting(key, binding)).toBeNull();
   });
 });

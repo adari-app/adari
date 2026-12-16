@@ -90,7 +90,8 @@ function open(text: string, cache: ChatTimeline | null, feedOptions?: ChatFeedOp
     const info = agent(host, pane);
     return info === null || pane !== "w1:p2" ? info : ({ ...info, agentSession: { ...info.agentSession!, value: otherId } } as typeof info);
   };
-  const service = new ChatService(hosts, "chat", feedOptions);
+  // Keep a 512 KiB initial tail window here so the 8 MB fixture exercises multi-frame handover read-backs.
+  const service = new ChatService(hosts, "chat", { cold: { ...standardColdLoad, omitWindow: ordinary }, ...feedOptions });
   if (cache !== null) service.useLaunchCache({ chat: () => cache, catchingUp: () => !answered, noteChat: () => undefined });
   const shown: Shown[] = [];
   const page = {
@@ -200,7 +201,7 @@ describe("a warming chat that has a saved chat", () => {
     for (const warming of [true, false]) {
       const link = new ColdLink(coldPath, longRun);
       const reader = new WarmingReader<TranscriptSessionRef>(link.reader("relay"), coldHost, new ChatWarmGate(), warming);
-      const feed = new ChatFeed<TranscriptSessionRef>(reader, { cold: standardColdLoad });
+      const feed = new ChatFeed<TranscriptSessionRef>(reader, { cold: { ...standardColdLoad, omitWindow: ordinary } });
       const opened = link.file.length;
       feed.start(claudeSession, [], cachedRows(cache));
       let loaded = false;

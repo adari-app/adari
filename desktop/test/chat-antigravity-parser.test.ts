@@ -111,6 +111,8 @@ describe("antigravity transcript: each evidenced step kind (SpecStory's spec and
   it("shows the user's request (only the USER_REQUEST text, with its time), the planner's text, and each call once", () => {
     expect(shown(built).filter((item) => !item.startsWith("tool:"))).toEqual([
       "user:Tidy the project",
+      "thinking:Look first.",
+      "thinking:Done.",
       "agent:Tidied: one TODO left in a.ts.",
       "user:Look things up",
       "notice:Conversation compacted",
@@ -173,7 +175,7 @@ describe("antigravity transcript: each evidenced step kind (SpecStory's spec and
       '{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-06-21T13:32:13Z","content":"<USER_REQUEST>sanitized fixture prompt</USER_REQUEST>"}',
       '{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-06-21T13:32:14Z","content":"sanitized fixture response","thinking":"sanitized fixture reasoning"}',
     ]);
-    expect(shown(small)).toEqual(["user:sanitized fixture prompt", "agent:sanitized fixture response"]);
+    expect(shown(small)).toEqual(["user:sanitized fixture prompt", "thinking:sanitized fixture reasoning", "agent:sanitized fixture response"]);
   });
 });
 
@@ -397,7 +399,7 @@ describe("antigravity transcript: the feed and the service", () => {
     try {
       service.open(page, "mac", "g");
       expect(await eventually(() => updates.at(-1)?.state.status === "live" && shown(updates.at(-1)!.timeline).length > 0)).toBe(true);
-      expect(shown(updates.at(-1)!.timeline)).toEqual(["user:Tidy the project", `tool:${proj}`]);
+      expect(shown(updates.at(-1)!.timeline)).toEqual(["user:Tidy the project", "thinking:Look first.", `tool:${proj}`]);
     } finally {
       service.closeAll();
     }

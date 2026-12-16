@@ -395,7 +395,7 @@ export const cutReaders: readonly CutReader[] = [
   { reader: "claude-bash", agent: "claude", text: `ls /${long}/tmp/x`, draw: (w, t) => drawClaudeBash(w, { ...claudeBash, description: "List a folder", command: t, options: ["Yes", "No"] }) },
   { reader: "claude-edit", agent: "claude", text: `echo ${long}`, draw: (w, t) => drawClaudeEdit(w, { ...claudeEdit, diff: [[1, "+", t]] }) },
   // The dialog is read only where its footer (51 cells) fits under its rule.
-  { reader: "claude-ask", agent: "claude", text: `Q95: list /tmp/${long} first?`, draw: (w, t) => drawClaudeAsk(w, { ...claudeAskWords, question: t }), narrow: [51, 53] },
+  { reader: "claude-ask", agent: "claude", text: `Q01: list /tmp/${long} first?`, draw: (w, t) => drawClaudeAsk(w, { ...claudeAskWords, question: t }), narrow: [51, 53] },
   {
     reader: "codex-command",
     agent: "codex",

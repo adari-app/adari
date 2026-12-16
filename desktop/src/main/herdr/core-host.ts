@@ -10,7 +10,7 @@
 
 import type { Client } from "ssh2";
 import type { TranscriptFileReader, TranscriptWatch, TranscriptWatchSink } from "../../shared/chat/feed";
-import type { TranscriptSessionRef } from "../../shared/chat/locator";
+import { transcriptSeatDirectories, type TranscriptSessionRef } from "../../shared/chat/locator";
 import type { ReadOnlyCommandRunner } from "../../shared/changes/reader";
 import type { RemoteCommandRunner } from "../../shared/remote-command";
 import type { FolderListing } from "../../shared/folder-browse";
@@ -44,6 +44,7 @@ import { SshHerdrTransport, connectSsh, type SshHostConfig } from "./ssh";
 import type { TerminalDimensions } from "./terminal";
 import type { RoundTripOptions } from "./transport";
 import type { SessionTopology, TopologyPaneInfo } from "./wire";
+import { startCommandsOf, type StartCommandsSource } from "../start-commands";
 import type { StartCommandsFileAccess } from "../start-commands-write";
 
 export interface HerdrMachineOptions {
@@ -59,6 +60,8 @@ export interface HerdrMachineOptions {
   readonly attach?: HerdrCoreBackendOptions["attach"];
   /** The core folder lookup (default: the host's read-only exec; tests: a fake). */
   readonly coreLookup?: CoreTranscriptLocating;
+  /** Canonical per-machine start-commands cache key (shared with AdaptiveMachineBackend). */
+  readonly startCommandsSource?: StartCommandsSource;
 }
 
 /**
@@ -120,15 +123,21 @@ export class HerdrMachineBackend implements HerdrHostBackend {
       ...(script === "" ? {} : { relayScript: script, relayLaunch: relayReadsLaunchCommand }),
       ...(route.relayHelloMs === undefined ? {} : { relayHelloMs: route.relayHelloMs }),
     });
+    const startCommandsSource = options.startCommandsSource ?? route.startCommandsSource ?? this;
     // The lookup runs on the host's own read-only exec (the TUI backend's
     // transcripts connection, as Changes' git does): no new remote primitive.
     this.finder = new CoreSessionFinder(
       { terminal: (address) => this.core.follower.terminal(address), setSession: (publication, address) => this.core.follower.setSession(publication, address) },
-      options.coreLookup ?? coreTranscriptLocator(() => (this.closed ? null : this.tui.changesRunner())),
+      options.coreLookup ??
+        coreTranscriptLocator(
+          () => (this.closed ? null : this.tui.changesRunner()),
+          async (format) => transcriptSeatDirectories(format, (await startCommandsOf(startCommandsSource)).seats?.[format]),
+        ),
     );
     const hostOptions: CoreHostOptions = { coreGraceSeconds: desktopCoreGraceSeconds, ...options.host };
     this.tui = new HerdrTuiBackend(config, policy, {
       ...route,
+      startCommandsSource,
       transport: (ssh) => {
         this.hostTransport = new CoreHostTransport(ssh, this.core.bridge, hostOptions);
         return this.hostTransport;
@@ -244,6 +253,11 @@ export class HerdrMachineBackend implements HerdrHostBackend {
     return this.routesToCoreOnly();
   }
 
+  /** Smoothed ping/pong RTT in milliseconds from the active relay, or null when unmeasured. */
+  observedRttMs(): number | null {
+    return this.tui.observedRttMs() ?? this.reads.observedRttMs();
+  }
+
   /** The folder field's listing, on the TUI backend's SFTP connection. */
   browseFolder(directory: string): Promise<FolderListing> {
     return this.tui.browseFolder(directory);
@@ -311,14 +325,28 @@ export class HerdrMachineBackend implements HerdrHostBackend {
     };
   }
 
-  liveness(event: "visible" | "hidden" | "wake"): void {
+  async watchGit(folder: string, sink: { changed(): void; ended(reason: string): void }): Promise<{ close(): void } | null> {
+    const primary = await this.tui.watchGit(folder, sink);
+    if (primary !== null) return primary;
+    const reads = await this.readsRelay();
+    if (reads === null || !reads.up || !reads.supportsGitWatch) return null;
+    return reads.watchGit(folder, sink);
+  }
+
+  openKeepAwake(command: string, onExit: () => void): Promise<{ close(): void } | null> {
+    return this.tui.openKeepAwake(command, onExit);
+  }
+
+  liveness(event: "visible" | "hidden" | "wake"): Promise<void> | void {
+    if (event === "wake") {
+      return Promise.allSettled([Promise.resolve(this.tui.liveness(event)), this.reads.wake()]).then(() => undefined);
+    }
     this.tui.liveness(event);
-    if (event === "wake") void this.reads.wake();
-    else this.reads.setActive(event === "visible");
+    this.reads.setActive(event === "visible");
   }
 
   openTerminal(pane: TopologyPaneInfo, size: TerminalDimensions, sink: TerminalSink, signal?: AbortSignal): Promise<TerminalHandle> {
-    return CoreIDs.isCore(pane.paneID) ? this.core.openTerminal(pane, size, sink, signal) : this.tui.openTerminal(pane, size, sink);
+    return CoreIDs.isCore(pane.paneID) ? this.core.openTerminal(pane, size, sink, signal) : this.tui.openTerminal(pane, size, sink, signal);
   }
 
   /** The pair of connections requests go on (the TUI's command connection and the core's): a new number when either changes. */

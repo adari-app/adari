@@ -477,10 +477,8 @@ describe("Antigravity CLI ordinary messages use one agent.prompt after the scree
     }
   });
 
-  it("reports terminal-manager refusals of agent.prompt in Claude/Codex words, keeps draft text, and never retries", async () => {
+  it("reports non-stale terminal-manager refusals of agent.prompt in Claude/Codex words, keeps draft text, and never retries", async () => {
     const cases: readonly [APIError, string][] = [
-      [new APIError("agent_blocked", "blocked"), "Not sent: Herdr says the agent is waiting for an answer in its terminal. The text is kept."],
-      [new APIError("agent_input_pending", "pending"), "Not sent: Herdr says the agent is waiting for an answer in its terminal. The text is kept."],
       [new APIError("agent_not_ready", "not ready"), "Not sent: the agent is not ready for a message yet. The text is kept."],
       [new APIError("pane_not_found", "no such pane"), "Not sent: Herdr refused the message (pane_not_found). The text is kept."],
       [new APIError("agent_not_found", "no agent"), "Not sent: Herdr refused the message (agent_not_found). The text is kept."],
@@ -836,5 +834,215 @@ describe("fresh destination re-check before Antigravity CLI prompt write", () =>
       kind: "refused",
       reason: "Not sent: the text has control characters that cannot be sent safely.",
     });
+  });
+});
+
+describe("Antigravity CLI stale agent_blocked / agent_input_pending fallback", () => {
+  const blockedNote = "Not sent: Herdr says the agent is waiting for an answer in its terminal. The text is kept.";
+  const draftScreen = (body: string): string => {
+    const lines = body.split("\n");
+    const boxRows = lines.map((line, idx) => (idx === 0 ? `> ${line}` : `  ${line}`));
+    return [rule, ...boxRows, rule, rightRow("", "auto · Sample Model · medium")].join("\n");
+  };
+
+  it("falls back to bracketed paste + Enter when agy agent.prompt rejects with agent_blocked or agent_input_pending on a clean empty idle screen", async () => {
+    const body = "first line\nsecond line";
+    for (const code of ["agent_blocked", "agent_input_pending"] as const) {
+      const h = createHarness({
+        events: true,
+        screens: [idleScreen, idleScreen, draftScreen(body)],
+        promptError: new APIError(code, "stale"),
+      });
+      const drafts = new ComposerDrafts();
+      drafts.edit(draftKey, body);
+      let settled!: () => void;
+      const done = new Promise<void>((resolve) => (settled = resolve));
+      drafts.subscribe(() => {
+        if (!drafts.get(draftKey).sending) settled();
+      });
+      expect(sendDraft(drafts, (_host, _pane, text) => h.send(text).then(() => undefined), hostId, paneId)).toBe(true);
+      await done;
+      expect(drafts.get(draftKey).text, code).toBe("");
+      expect(drafts.get(draftKey).error, code).toBeNull();
+      expect(h.methods, code).toEqual(["pane.read", "agent.prompt", "pane.read", "pane.send_text", "pane.read", "agent.send_keys Enter"]);
+      expect(h.promptRequests(), code).toHaveLength(1);
+      const pasteReq = h.requests.find((req) => req.method === "pane.send_text");
+      expect(pasteReq?.params, code).toEqual({ pane_id: paneId, text: `${pasteStart}${body}${pasteEnd}` });
+      const enterReq = h.requests.find((req) => req.method === "agent.send_keys");
+      expect(enterReq?.params, code).toEqual({ target: paneId, keys: ["Enter"] });
+      expect(h.answers, code).toEqual([]);
+    }
+  });
+
+  it("refuses with zero paste or Enter keys when the re-read screen shows a non-empty draft, question, approval prompt, survey, open view, working state, or unreadable screen", async () => {
+    const blockedScreens: readonly [string, string | null][] = [
+      ["non-empty-draft", draftScreen("leftover terminal draft")],
+      ...questionNames.map((name): [string, string] => [name, questionFixture(name)]),
+      ["survey", surveyScreen],
+      ["open-view-idle", openViewIdle],
+      ["open-view-working", openViewWorking],
+      ["working", workingScreen],
+      ["unreadable", null],
+      ["unknown-text", "waiting for confirmation\n"],
+    ];
+    for (const code of ["agent_blocked", "agent_input_pending"] as const) {
+      for (const [label, secondScreen] of blockedScreens) {
+        const h = createHarness({
+          events: true,
+          screens: [idleScreen, secondScreen, secondScreen],
+          promptError: new APIError(code, "blocked"),
+        });
+        const drafts = new ComposerDrafts();
+        drafts.edit(draftKey, "keep this draft");
+        let settled!: () => void;
+        const done = new Promise<void>((resolve) => (settled = resolve));
+        drafts.subscribe(() => {
+          if (!drafts.get(draftKey).sending) settled();
+        });
+        expect(sendDraft(drafts, (_host, _pane, text) => h.send(text).then(() => undefined), hostId, paneId)).toBe(true);
+        await done;
+        expect(drafts.get(draftKey).text, `${code}/${label}`).toBe("keep this draft");
+        expect(drafts.get(draftKey).error, `${code}/${label}`).toBe(blockedNote);
+        expect(h.promptRequests(), `${code}/${label}`).toHaveLength(1);
+        const pasteOrKeys = h.requests.filter((req) => req.method === "pane.send_text" || req.method === "pane.send_input" || req.method === "agent.send_keys");
+        expect(pasteOrKeys, `${code}/${label}`).toEqual([]);
+      }
+    }
+  });
+
+  it("refuses cleanly with zero paste or Enter keys when pane, connection, run, terminal, kind, or session (including nil to named) changes before fallback", async () => {
+    const mutations: readonly [string, (state: PaneState) => void, string][] = [
+      ["pane gone", (s) => void (s.exists = false), paneChangedTexts.paneGone],
+      ["connection changed", (s) => void (s.connection += 1), runChangedText({ isAgent: true, kind: "agy" })],
+      ["run changed", (s) => void (s.arrival += 1), runChangedText({ isAgent: true, kind: "agy" })],
+      ["terminal changed", (s) => void (s.terminalID = "t2"), paneChangedTexts.otherProgram],
+      ["agent exited", (s) => void (s.kind = ""), guardTexts.exited("agy")],
+      ["kind changed", (s) => void (s.kind = "codex"), paneChangedTexts.changedAgent],
+      ["session changed", (s) => void (s.session = "s2"), paneChangedTexts.changedAgent],
+      ["session vanished", (s) => void (s.session = null), guardTexts.unchecked("agy")],
+    ];
+    for (const [label, mutate, expectedNote] of mutations) {
+      const h = createHarness({
+        events: true,
+        screens: [idleScreen, idleScreen],
+        promptError: new APIError("agent_blocked", "stale"),
+        onRequest: (req, state) => {
+          if (req.method === "agent.prompt") mutate(state);
+        },
+      });
+      await expect(h.send("do not paste"), label).rejects.toThrow(expectedNote);
+      const pasteOrKeys = h.requests.filter((req) => req.method === "pane.send_text" || req.method === "pane.send_input" || req.method === "agent.send_keys");
+      expect(pasteOrKeys, label).toEqual([]);
+    }
+
+    // Session changing from nil to named must also refuse cleanly at pre-paste and pre-Return gates.
+    const nilToNamed = createHarness({
+      events: true,
+      screens: [idleScreen, idleScreen],
+      promptError: new APIError("agent_blocked", "stale"),
+      onRequest: (req, state) => {
+        if (req.method === "agent.prompt") state.session = "s-new";
+      },
+    });
+    nilToNamed.state.session = null;
+    await expect(nilToNamed.send("do not paste", { session: null })).rejects.toThrow(paneChangedTexts.changedAgent);
+    expect(nilToNamed.requests.filter((req) => req.method === "pane.send_text" || req.method === "agent.send_keys")).toEqual([]);
+
+    const nilToNamedBeforeReturn = createHarness({
+      events: true,
+      screens: [idleScreen, idleScreen, draftScreen("do not press enter")],
+      promptError: new APIError("agent_blocked", "stale"),
+      onRequest: (req, state) => {
+        if (req.method === "pane.send_text") state.session = "s-new";
+      },
+    });
+    nilToNamedBeforeReturn.state.session = null;
+    await expect(nilToNamedBeforeReturn.send("do not press enter", { session: null })).rejects.toThrow(
+      guardTexts.noReturn("agy", "another agent is in this pane now"),
+    );
+    expect(nilToNamedBeforeReturn.requests.filter((req) => req.method === "agent.send_keys")).toEqual([]);
+  });
+
+  it("always verifies post-paste screen before Enter, even when Herdr reports done, and withholds Enter on approval, empty box, or unreadable screen", async () => {
+    // Stale blocked snapshot on post-paste check with pasted text visible still presses Enter.
+    const cleanAfterPaste = createHarness({
+      events: true,
+      screens: [idleScreen, idleScreen, draftScreen("hello stale snapshot")],
+      promptError: new APIError("agent_blocked", "stale"),
+      onRequest: (req, state) => {
+        if (req.method === "agent.prompt") {
+          state.status = "blocked";
+          state.inputPending = true;
+        }
+      },
+    });
+    await cleanAfterPaste.send("hello stale snapshot");
+    expect(cleanAfterPaste.methods).toEqual(["pane.read", "agent.prompt", "pane.read", "pane.send_text", "pane.read", "agent.send_keys Enter"]);
+
+    // Approval prompt appearing after paste while Herdr still reports done (not blocked) withholds Enter.
+    const approvalWhileDone = createHarness({
+      events: true,
+      status: "done",
+      screens: [idleScreen, idleScreen, questionFixture("create-file-ask")],
+      promptError: new APIError("agent_blocked", "stale"),
+    });
+    await expect(approvalWhileDone.send("stop on done approval")).rejects.toThrow(guardTexts.noReturn("agy", "agy is waiting for an answer now"));
+    expect(approvalWhileDone.methods).toEqual(["pane.read", "agent.prompt", "pane.read", "pane.send_text", "pane.read"]);
+
+    // Empty box after paste withholds Enter.
+    const emptyAfterPaste = createHarness({
+      events: true,
+      status: "idle",
+      screens: [idleScreen, idleScreen, idleScreen],
+      promptError: new APIError("agent_blocked", "stale"),
+    });
+    await expect(emptyAfterPaste.send("empty box after paste")).rejects.toThrow(
+      guardTexts.noReturn("agy", "agy's screen did not show the message in its box before its Return"),
+    );
+    expect(emptyAfterPaste.methods).toEqual(["pane.read", "agent.prompt", "pane.read", "pane.send_text", "pane.read"]);
+
+    // Unreadable post-paste screen withholds Enter.
+    const unreadAfterPaste = createHarness({
+      events: true,
+      status: "idle",
+      screens: [idleScreen, idleScreen, null, null],
+      promptError: new APIError("agent_blocked", "stale"),
+    });
+    await expect(unreadAfterPaste.send("unread after paste")).rejects.toThrow(
+      guardTexts.noReturn("agy", "agy's screen did not show the message in its box before its Return"),
+    );
+    expect(unreadAfterPaste.requests.filter((req) => req.method === "agent.send_keys")).toEqual([]);
+  });
+
+  it("keeps non-agy agents (Claude and Codex) refusing agent_blocked and agent_input_pending with zero fallback", async () => {
+    for (const kind of ["claude", "codex"] as const) {
+      for (const code of ["agent_blocked", "agent_input_pending"] as const) {
+        const calls: unknown[][] = [];
+        let screenReads = 0;
+        const site: SendSite = {
+          writer: {
+            prompt: async (pane, text) => {
+              calls.push(["prompt", pane, text]);
+              throw new APIError(code, "blocked");
+            },
+            sendInput: async (pane, text, keys) => void calls.push(["input", pane, text, keys]),
+            sendText: async (pane, text) => void calls.push(["text", pane, text]),
+            agentKeys: async (pane, keys) => void calls.push(["keys", pane, keys]),
+          },
+          fresh: async () => true,
+          pane: () => ({ paneID: paneId, terminalID: "t1", agent: kind, agentStatus: "idle" }) as never,
+          agent: () => ({ paneID: paneId, terminalID: "t1", agent: kind, agentStatus: "idle", agentSession: { source: `herdr:${kind}`, kind: "id", value: "s1" } }) as never,
+          run: () => ({ connection: 1, arrival: 1 }),
+          agyScreen: async () => {
+            screenReads += 1;
+            return idleScreen;
+          },
+        };
+        const binding: SendBinding = { terminalID: "t1", isAgent: true, kind, session: "s1", run: { connection: 1, arrival: 1 } };
+        await expect(sendBound(site, paneId, "hello", binding), `${kind}/${code}`).rejects.toThrow(blockedNote);
+        expect(calls, `${kind}/${code}`).toEqual([["prompt", paneId, "hello"]]);
+        expect(screenReads, `${kind}/${code}`).toBe(0);
+      }
+    }
   });
 });

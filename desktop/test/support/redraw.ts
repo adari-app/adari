@@ -350,8 +350,8 @@ export interface ClaudeAskWords {
 }
 
 export const claudeAskWords: ClaudeAskWords = {
-  header: "Q95",
-  question: "Q95: which folder should the listing cover first?",
+  header: "Q01",
+  question: "Q01: which folder should the listing cover first?",
   options: [
     ["The notes folder", "List the sample folder's notes with line numbers, newest first."],
     ["The logs folder", "List the sample folder's logs and say how many there are."],

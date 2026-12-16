@@ -119,12 +119,12 @@ describe("the shelf of kept chats", () => {
 });
 
 describe("warming", () => {
-  it("plans at most two at once, in the sidebar's order, none on show, kept or warming", () => {
-    expect(warmLimit).toBe(2);
-    const candidates = ["a", "b", "c", "d", "e"];
-    expect(warmPlan(candidates, new Set(["a"]), new Set(["b"]), new Set())).toEqual(["c", "d"]);
-    expect(warmPlan(candidates, new Set(["a"]), new Set(["b"]), new Set(["c"]))).toEqual(["d"]);
-    expect(warmPlan(candidates, new Set(), new Set(), new Set(["c", "d"]))).toEqual([]);
+  it("plans at most four at once, in priority order, none on show, kept or warming", () => {
+    expect(warmLimit).toBe(4);
+    const candidates = ["a", "b", "c", "d", "e", "f", "g"];
+    expect(warmPlan(candidates, new Set(["a"]), new Set(["b"]), new Set())).toEqual(["c", "d", "e", "f"]);
+    expect(warmPlan(candidates, new Set(["a"]), new Set(["b"]), new Set(["c"]))).toEqual(["d", "e", "f"]);
+    expect(warmPlan(candidates, new Set(), new Set(), new Set(["c", "d", "e", "f"]))).toEqual([]);
     expect(warmPlan(["a", "a"], new Set(), new Set(), new Set())).toEqual(["a"]);
   });
 

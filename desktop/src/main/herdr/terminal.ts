@@ -9,6 +9,8 @@
 // - the ending: Herdr's last diagnostic line says whether another client holds
 //   the pane or took it over.
 
+import { posixCommand } from "./commands";
+
 export const officialFramePrefix = Buffer.from("\u001b[?2026h\u001b[?25l\u001b]8;;\u001b\\", "utf8");
 
 export interface TerminalDimensions {
@@ -142,6 +144,143 @@ export function classifyAttachEnding(text: string): AttachEnding | null {
   const lines = plainLines(text);
   const last = lines[lines.length - 1];
   return last === undefined ? null : classifyAttachEndingLine(last);
+}
+
+export const minimalAttachPath = "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+
+/**
+ * The SSH `pty-req + exec` line for an attach script (`attachScript`, its
+ * target checked first by `typedAttachLine`): a minimal PATH so remote attach
+ * skips login-shell startup (.zshrc / nvm) while still finding `herdr` in
+ * standard install locations, the whole run by /bin/sh whatever the login
+ * shell is (`posixCommand`; fish cannot parse `PATH=...; export PATH`).
+ */
+export function execAttachCommand(script: string): string {
+  return "exec " + posixCommand(`PATH="\${PATH:+$PATH:}${minimalAttachPath}"; export PATH; ${script}`);
+}
+
+/** Output coalescing window (ms) for SSH terminal stdout chunks (4–8 ms). */
+export const defaultOutputBatchWindowMs = 6;
+/** Immediate flush threshold (bytes) so large bursts stream without extra delay. */
+export const defaultOutputBatchMaxBytes = 64 * 1024;
+
+/**
+ * Coalesces rapid terminal output chunks over a short window (default 6 ms)
+ * into a single buffer before delivering to the sink, reducing IPC and
+ * renderer churn while flushing immediately on high-water mark or exit.
+ */
+export class TerminalOutputBatcher {
+  private readonly chunks: Uint8Array[] = [];
+  private totalBytes = 0;
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(
+    private readonly onFlush: (data: Uint8Array) => void,
+    private readonly windowMs = defaultOutputBatchWindowMs,
+    private readonly maxBytes = defaultOutputBatchMaxBytes,
+  ) {}
+
+  push(chunk: Uint8Array): void {
+    if (chunk.length === 0) return;
+    if (this.windowMs <= 0) {
+      this.onFlush(new Uint8Array(chunk));
+      return;
+    }
+    this.chunks.push(chunk);
+    this.totalBytes += chunk.length;
+    if (this.totalBytes >= this.maxBytes) {
+      this.flush();
+      return;
+    }
+    if (this.timer === null) {
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.flush();
+      }, this.windowMs);
+    }
+  }
+
+  flush(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.chunks.length === 0) return;
+    const merged = this.chunks.length === 1 ? new Uint8Array(this.chunks[0]!) : new Uint8Array(Buffer.concat(this.chunks));
+    this.chunks.length = 0;
+    this.totalBytes = 0;
+    this.onFlush(merged);
+  }
+
+  dispose(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.chunks.length = 0;
+    this.totalBytes = 0;
+  }
+}
+
+/** Resize debounce window (ms) during drag-resize bursts (30–50 ms). */
+export const defaultResizeDebounceMs = 40;
+
+/**
+ * Coalesces rapid terminal resize events over a short window (default 40 ms)
+ * and delivers only the latest clamped dimensions, avoiding SSH `window-change`
+ * / `stty` floods while dragging a window or split divider.
+ */
+export class TerminalResizeDebouncer {
+  private timer: NodeJS.Timeout | null = null;
+  private pending: TerminalDimensions | null = null;
+  private lastSent: TerminalDimensions | null = null;
+
+  constructor(
+    private readonly apply: (dimensions: TerminalDimensions) => void,
+    private readonly debounceMs = defaultResizeDebounceMs,
+    initial?: TerminalDimensions,
+  ) {
+    if (initial !== undefined) this.lastSent = clampDimensions(initial.cols, initial.rows);
+  }
+
+  schedule(dimensions: TerminalDimensions): void {
+    const next = clampDimensions(dimensions.cols, dimensions.rows);
+    if (this.pending === null && this.lastSent !== null && this.lastSent.cols === next.cols && this.lastSent.rows === next.rows) {
+      return;
+    }
+    if (this.debounceMs <= 0) {
+      this.pending = next;
+      this.flush();
+      return;
+    }
+    this.pending = next;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.flush();
+    }, this.debounceMs);
+  }
+
+  flush(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const next = this.pending;
+    if (next === null) return;
+    this.pending = null;
+    if (this.lastSent !== null && this.lastSent.cols === next.cols && this.lastSent.rows === next.rows) return;
+    this.lastSent = next;
+    this.apply(next);
+  }
+
+  dispose(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pending = null;
+  }
 }
 
 export function describeAttachEnding(ending: AttachEnding): string {

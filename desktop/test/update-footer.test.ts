@@ -1,7 +1,5 @@
-// The sidebar footer with and without the
-// update pill, rendered by React: the pill sits at the footer's right end in
-// the agent count's place while it shows, and the count is back when it goes.
-
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -15,7 +13,7 @@ import { nowUnixMs } from "./support/sidebar-fixture";
 
 const none = (): void => undefined;
 
-function footer(updatePillNode: SidebarProps["updatePill"]): string {
+function footer(updatePillNode: SidebarProps["updatePill"], pair = true): string {
   const props: SidebarProps = {
     sidebar: buildDesktopSidebar([], { nowUnixMs, fold: { ...emptyFoldState, mode: "projects" } }),
     selectedKey: null,
@@ -35,27 +33,35 @@ function footer(updatePillNode: SidebarProps["updatePill"]): string {
     onAddHost: none,
     onNewAgent: none,
     onWorkspaceMenu: none,
+    onOpenUsage: none,
+    onPairPhone: pair ? none : undefined,
     updatePill: updatePillNode,
   };
   const html = renderToStaticMarkup(createElement(Sidebar, props));
-  const at = html.indexOf('<div class="sb-foot">');
+  const at = html.indexOf(updatePillNode ? '<div class="sb-extras">' : '<div class="sb-foot">');
   return html.slice(at, html.indexOf('<div class="sb-rail"', at));
 }
 
 const available = onAvailable(initialUpdateView("0.1.0", null, true), "0.1.1", 0);
 
 describe("the sidebar footer", () => {
-  it("no pill: Settings and the agent count", () => {
+  it("spaces Settings, optional pairing and Usage across the footer", () => {
     const html = footer(null);
-    expect(html).toContain('<span class="ag">0 agents</span>');
+    expect(html).toMatch(/sb-foot.*data-settings-button.*sb-pair.*data-usage-button/);
     expect(html).not.toContain("upd-pill");
+    expect(footer(null, false)).toMatch(/data-settings-button.*data-usage-button/);
+    expect(footer(null, false)).not.toContain("sb-pair");
+    const css = readFileSync(path.resolve(__dirname, "../src/renderer/styles/sidebar.css"), "utf8");
+    expect(css).toMatch(/\.sb-foot\s*\{[^}]*justify-content: space-between/);
+    expect(css).toMatch(/\.sb-foot > \.sb-usage\s*\{[^}]*margin-left: 0/);
+    expect(css).toMatch(/\.sb-extras \.upd-pill\s*\{[^}]*min-width: 0[^}]*justify-content: center/);
   });
 
-  it("with a pill: Settings, then the pill at the right end in the count's place", () => {
+  it("keeps the pill above the footer in download, progress and install states", () => {
     for (const view of [available, onDownloadProgress(onDownloadStart(available), 42), onDownloaded(onDownloadStart(available), "0.1.1")]) {
       const html = footer(createElement(UpdatePill, { pill: updatePill(view), onAction: none }));
       expect(html).not.toContain('class="ag"');
-      expect(html.indexOf("data-settings-button")).toBeLessThan(html.indexOf("upd-pill"));
+      expect(html).toMatch(/sb-extras.*upd-pill.*sb-foot.*data-settings-button/);
       expect(html).toMatch(/<button type="button" class="upd-pill [^"]+" data-update-pill="(download|downloading|install)"/u);
     }
     expect(footer(createElement(UpdatePill, { pill: updatePill(available), onAction: none }))).toContain('<span class="upd-l">Download</span>');

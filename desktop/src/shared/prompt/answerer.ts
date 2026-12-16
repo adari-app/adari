@@ -99,6 +99,7 @@
 
 import {
   agyKind,
+  agyAsk,
   agySurvey,
   agyTrust,
   claudeAsk,
@@ -265,8 +266,11 @@ export async function answerPrompt(
   // A choice answered in the Terminal has no keys here; nothing is sent.
   if (live.keys.length === 0 || live.inTerminal === true) return { type: "withdrawn" };
   if (!beforeSend()) return { type: "withdrawn" };
-  // agy's trust question, the unmarked choice: the arrow, a read that shows the marker there, then Return.
-  if (match.kind === "agyTrust" && !live.isReturnDefault) return arrowThenReturn(io, live, match, beforeSend, refused);
+  // agy's trust or interactive cursor-selected question, unmarked choice: send the arrow key(s), verify the
+  // marker actually landed on the target option with the same fingerprint, then send Return.
+  if ((match.kind === "agyTrust" || match.kind === "agyAsk") && !live.isReturnDefault && isArrowEnterKeys(live.keys)) {
+    return arrowThenReturn(io, live, match, beforeSend, refused);
+  }
   try {
     await io.sendKeys(live.keys, paneID);
   } catch (error) {
@@ -330,18 +334,27 @@ async function confirmSettled(io: PaneIO, match: PromptMatch, reader: Settling):
   return { type: "unsettled", now: last };
 }
 
+/** True when `keys` is one or more identical Up/Down arrows followed by `"Enter"`. */
+function isArrowEnterKeys(keys: readonly string[]): boolean {
+  if (keys.length < 2 || keys[keys.length - 1] !== "Enter") return false;
+  const dir = keys[0];
+  if (dir !== "Down" && dir !== "Up") return false;
+  return keys.slice(0, -1).every((k) => k === dir);
+}
+
 /**
- * agy's trust question, the choice the marker is not on (`option.keys`: the arrow toward it, then Return): the arrow
- * alone, then reads until one shows this question (its fingerprint) with the marker on `option`; then, the gate asked
- * again with nothing awaited after it, Return. Another question or none on screen, a gate that refuses, or the marker
- * still elsewhere after the last read: nothing more goes ("unsettled": the arrow went, Answer in Terminal).
+ * agy's trust or interactive cursor-selected question, the choice the marker is not on (`option.keys`: one or more
+ * arrows toward it, then Return): sends the arrow(s) alone, then reads until one shows this question (its fingerprint)
+ * with the marker on `option`; then, the gate asked again with nothing awaited after it, Return. Another question or
+ * none on screen, a gate that refuses, or the marker still elsewhere after the last read: nothing more goes
+ * ("unsettled": the arrow(s) went, Answer in Terminal).
  */
 async function arrowThenReturn(io: PaneIO, option: PromptOption, match: PromptMatch, beforeSend: () => boolean, refused: AnswerRefused): Promise<AnswerOutcome> {
   const paneID = match.fingerprint.paneID;
-  const arrow = option.keys[0];
-  if (option.keys.length !== 2 || (arrow !== "Down" && arrow !== "Up") || option.keys[1] !== "Enter") return { type: "withdrawn" };
+  if (!isArrowEnterKeys(option.keys)) return { type: "withdrawn" };
+  const arrows = option.keys.slice(0, -1);
   try {
-    await io.sendKeys([arrow], paneID);
+    await io.sendKeys(arrows, paneID);
   } catch (error) {
     return outcomeOf(error);
   }
@@ -356,8 +369,8 @@ async function arrowThenReturn(io: PaneIO, option: PromptOption, match: PromptMa
     }
     if (!readable(text)) continue;
     last = matchPrompt(text, paneID, agyKind);
-    const now = agyTrust(text, paneID);
-    // Another question, or none: the arrow went, Return never does.
+    const now = match.kind === "agyTrust" ? agyTrust(text, paneID) : agyAsk(text, paneID);
+    // Another question, or none: the arrow(s) went, Return never does.
     if (now === null || !sameFingerprint(now.fingerprint, match.fingerprint)) {
       refused("trustStep", now ?? readingMatch(last));
       return { type: "unsettled", now: last };

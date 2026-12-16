@@ -2,6 +2,13 @@
 // you first), the selected pane's terminal on the right, or the empty state.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createDefaultFanoutLanes, normalizePosixPath, type FanoutBrief, type FanoutLaneRun, type FanoutMergeCheckBinding, type FanoutMergeConflictCheck, type FanoutMergeLaneTarget, type FanoutMergeResult, type FanoutRepoPreflight, type FanoutRun } from "../shared/fanout";
+import { runBindingOf, type SendBinding } from "../shared/send-binding";
+import { isStopKey, stopBindingOf } from "../shared/agent-stop";
+import { launcherQuotas } from "../shared/usage-quota";
+import { FanoutFlow } from "./components/fanout/FanoutFlow";
+import { FanoutRunStrip } from "./components/fanout/FanoutRunStrip";
+import { agentName } from "./components/agent-kind";
 
 import { buildDesktopSidebar, findRow, nextNeedsYou, rowKey } from "../shared/desktop-sidebar";
 import { dropWorkspace, stepWorkspace, workspaceMoveReasons } from "../shared/desktop-sidebar";
@@ -10,9 +17,11 @@ import { needsPillKinds } from "../shared/needs-pill";
 import { useNeedsYouReport } from "./needs-report";
 import { applyCleared } from "../shared/prompt/quiet";
 import { applyAgyQuestions } from "../shared/prompt/view";
-import { applyStartScreens } from "../shared/prompt/start-screen";
+import { applyStartScreens, startScreenOf } from "../shared/prompt/start-screen";
+import { firstCardSelection } from "../shared/prompt/card";
+import { readingMatch } from "../shared/prompt/matcher";
 import { attachSources } from "./components/attachments";
-import { draftKey } from "./components/composer-drafts";
+import { draftKey, isSendable } from "./components/composer-drafts";
 import {
   RENDERER_READY,
   type AppCommand,
@@ -20,9 +29,11 @@ import {
   type GhosttyAvailability,
   type HostSettings,
   type HostView,
+  type FanoutMergeRequest,
   type MainTab,
   type PaneAction,
   type PaneActionResult,
+  type StopRunGuard,
 } from "../shared/ipc-contract";
 import { markSeenDone, reconcileSeenDone, type SeenDone } from "../shared/seen-done";
 import { adoptArrangement, type SharedArrangement, type SharedWriteIntent } from "../shared/sidebar-shared";
@@ -31,10 +42,11 @@ import { emptyFoldState, fold, type SidebarFoldState, type SidebarMode, type Sid
 import { pendingScopes, restartHolds } from "../shared/chat/pending";
 import { agentRestarts } from "./components/restart";
 import { HandoffRecents, handoffList, listRows, type HandoffAction, type HandoffTarget } from "../shared/handoff";
-import { appShortcut, tileShortcut } from "../shared/app-keys";
-import { madePaneKeptMs, newAgentPlaces, newStartId, withMadePanes, type MadePane, type NewAgentProgress, type NewAgentSplitTarget, type NewAgentWhereChoice } from "../shared/new-agent";
+import { appShortcut, isFocusTileShortcut, isToggleSidebarShortcut, regionShortcut, sidebarJumpDigit, tileShortcut } from "../shared/app-keys";
+import { madePaneKeptMs, newAgentPlaces, newStartId, startableKinds, withMadePanes, type MadePane, type NewAgentPlace, type NewAgentProgress, type NewAgentSplitTarget, type NewAgentWhereChoice } from "../shared/new-agent";
 import { defaultWorkspaceName, newWorkspaceMachines, type NewWorkspaceResult } from "../shared/new-workspace";
-import { decideTiles, neighbourTile, ratioRequest, sameArrangement, splitRefusal, type TileDecision } from "../shared/pane-layout";
+import { decideTiles, neighbourTile, ratioRequest, sameArrangement, splitRefusal, type PaneLayout, type TileDecision } from "../shared/pane-layout";
+import { TileFocus } from "../shared/tile-focus";
 import { bindingTexts, paneBindingOf, rowBindingOf, rowRefusal, workspaceBindingOf, workspaceRefusal, type PaneBinding, type WorkspaceBinding } from "../shared/pane-binding";
 import {
   nearestAfterClose,
@@ -62,14 +74,16 @@ import { revealRequests } from "./search/reveal";
 import { SearchScreen, searchAllText, useSearchState } from "./search/Search";
 import { isTooShort, selectedRequest, type SearchOpenRequest } from "../shared/search/view";
 import { AddHostDialog } from "./components/AddHostDialog";
+import { PairPhoneModal, iosAppUrl } from "./components/PairPhoneModal";
+import { isRemotePairingHost, isThisMacPairingHost, pairingJumpHost, pairingPreview, type PairingMachine } from "../shared/qr-pairing";
+import { UsageModal } from "./components/UsageModal";
 import { HostKeyDialog } from "./components/HostKeyDialog";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
 import { EmptyState } from "./components/EmptyState";
-import { MainPane } from "./components/MainPane";
-import { NewAgentDialog } from "./components/NewAgentDialog";
+import { NewAgentDialog, useLauncherUsage } from "./components/NewAgentDialog";
 import type { FolderCalls } from "./components/folder-browse";
 import { NewWorkspaceDialog, NewWorkspaceReady } from "./components/NewWorkspaceDialog";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, listenForJumpHints, visibleSidebarJumpTargets } from "./components/Sidebar";
 import { composerDrafts } from "./components/composer-drafts";
 import { agentPicks } from "./components/agent-picks";
 import { draftPersistence } from "./components/draft-persistence";
@@ -78,17 +92,61 @@ import { layoutStore } from "./split/layout-store";
 import { ConfirmClose, commandRunningBody } from "./split/ConfirmClose";
 import type { DrawerView } from "./terminal/TerminalDrawer";
 import { SplitView, type DividerDrag, type TileEntry } from "./split/SplitView";
+import { RegionFocus } from "./region-focus";
 import { HandoffPickerView, HandoffToastView } from "./handoff/HandoffPicker";
+import { PortForwardToast } from "./ports/PortForwardToast";
 import { selectInTerminal } from "./terminal/terminal-capture";
-import { keyOwners, useEscapeOwner } from "./components/escape-owners";
+import { escapeOwners, keyOwners, useEscapeOwner, useKeyOwner } from "./components/escape-owners";
 import { focusReturn, type FocusOwner } from "./components/focus-return";
 import { composerSettings } from "./components/composer-settings";
 import { SettingsPage, type UpdateReadyPane } from "./settings/SettingsPage";
 import { UpdatePill } from "./components/UpdatePill";
 import { updateStore } from "./updates/update-store";
 import { updateDownloadedToast, updatePill } from "../shared/updates";
-import { isSettingsShortcut, settingsKey, type SettingsSection } from "../shared/settings";
+import { isSettingsShortcut, loadSettingsPreferences, settingsKey, type SettingsSection } from "../shared/settings";
 import { pasteStyle } from "./components/paste-style";
+import { CommandPalette, type CommandPaletteAction } from "./components/CommandPalette";
+import { needsCardShown } from "./chat/NeedsCard";
+import {
+  buildQuickJumpCandidates,
+  isPanePinned,
+  loadSidebarPrefs,
+  safePrimaryApproval,
+  saveSidebarPrefs,
+  setSidebarGrouping,
+  togglePinnedPane,
+  type SidebarGrouping,
+  type SidebarPrefs,
+} from "../shared/sidebar-prefs";
+import {
+  activityMarkerOf,
+  agentCompletionSeq,
+  applyTriageUndo,
+  clearMarkedUnread,
+  expireTimedSnoozes,
+  isPaneMarkedUnread,
+  isPaneSettled,
+  isPaneSnoozed,
+  loadInboxTriage,
+  markUnreadPane,
+  nextSnoozeExpiryMs,
+  reconcileInboxTriage,
+  recordTriageUndo,
+  saveInboxTriage,
+  settlePane,
+  snoozePane,
+  triageKey,
+  triageUndoLabel,
+  unsettlePane,
+  wakePane,
+  type InboxTriageState,
+  type ReconcilePaneSnapshot,
+  type SnoozePreset,
+  type TriageUndoGroup,
+} from "../shared/inbox-triage";
+import { applyUiPrefsToRoot, loadUiPrefs, saveUiPrefs, type UiPrefs } from "../shared/ui-prefs";
+import { loadRecentPanes, recordRecentPane, saveRecentPanes } from "../shared/recent-panes";
+import { chatFindBus, isBlockedFocusTarget } from "./components/find-matches";
 
 const foldKey = "adari.sidebar.fold";
 const hostFoldKey = "adari.sidebar.folded-hosts";
@@ -118,6 +176,34 @@ function windowStorage(): Storage | null {
   } catch {
     return null;
   }
+}
+
+/** Extracts live pane status and decoded `completionSeq` across connected hosts for inbox triage reconciliation. */
+function triageSnapshotOfHosts(
+  hosts: readonly HostView[],
+  nowUnixMs: number,
+): { readonly triagePanes: ReconcilePaneSnapshot[]; readonly snapshotHostIds: ReadonlySet<string> } {
+  const snapshotHostIds = new Set<string>();
+  const triagePanes: ReconcilePaneSnapshot[] = [];
+  for (const host of hosts) {
+    if (host.topology === null) continue;
+    snapshotHostIds.add(host.id);
+    const agentsByPane = new Map(host.topology.agents.map((agent) => [agent.paneID, agent]));
+    for (const pane of host.topology.panes) {
+      const row = findRow(hosts, host.id, pane.paneID, { nowUnixMs, seenDone: {} });
+      if (row !== null) {
+        const seq = agentCompletionSeq(agentsByPane.get(pane.paneID));
+        triagePanes.push({
+          hostId: host.id,
+          paneId: pane.paneID,
+          status: row.status,
+          statusSinceUnixMs: row.statusSinceUnixMs,
+          ...(seq === undefined ? {} : { completionSeq: seq }),
+        });
+      }
+    }
+  }
+  return { triagePanes, snapshotHostIds };
 }
 
 /** A divider drag the tiles show: the machine, tab and split it began on, and where its line is. */
@@ -206,6 +292,12 @@ function afterPaint(): Promise<void> {
 }
 
 /** The tab a split shows, as its header names it: its label (or number) and workspace. */
+/** The selected pane's tab layout as the window has it now (null: not read yet). */
+function selectedLayoutOf(hosts: readonly HostView[], selected: Selection): PaneLayout | null {
+  const tabId = hosts.find((host) => host.id === selected.hostId)?.topology?.panes.find((pane) => pane.paneID === selected.paneId)?.tabID ?? null;
+  return layoutStore.layoutFor(selected.hostId, tabId);
+}
+
 function tabTitle(host: HostView, row: SidebarRow): string {
   const tab = host.topology?.tabs.find((candidate) => candidate.tabID === row.tabID);
   const label = tab === undefined ? "" : tab.label !== "" ? tab.label : `Tab ${String(tab.number)}`;
@@ -217,6 +309,20 @@ function focusInDrawer(): boolean {
   if (typeof document === "undefined") return false;
   const active = document.activeElement as { closest?: (selector: string) => unknown } | null;
   return active?.closest?.(".tdr") != null;
+}
+
+/** The focus is inside a live terminal canvas host (Cmd+K stays the terminal's own there). */
+function focusInTerminal(): boolean {
+  if (typeof document === "undefined") return false;
+  const active = document.activeElement as { closest?: (selector: string) => unknown } | null;
+  return active?.closest?.(".term-host") != null;
+}
+
+/** The focus is inside Chat's composer box. */
+function focusInComposer(): boolean {
+  if (typeof document === "undefined") return false;
+  const active = document.activeElement as { closest?: (selector: string) => unknown } | null;
+  return active?.closest?.(".cmp") != null;
 }
 
 /** Where the keyboard goes back to when a drawer closes: the text field focused as it opens (or the last one), never one in a drawer. */
@@ -255,10 +361,124 @@ export function oneChangesTile(entries: readonly TileEntry[], focusedPaneId: str
   return entries.map((entry) => (entry.view === "changes" && entry !== shown ? { ...entry, view: "chat" } : entry));
 }
 
+interface PairingChoice {
+  readonly id: string;
+  readonly machine: PairingMachine;
+  readonly isThisMac?: boolean;
+}
+
+function pairingChoice(settings: HostSettings | null, thisMacAddresses: readonly string[] = []): PairingChoice | null {
+  if (!settings) return null;
+  const { id, name, username, port, backendPreference } = settings;
+  const host = settings.host.trim().replace(/^\[([a-f0-9:.]+)\]$/i, "$1");
+  const proxyJump = settings.proxyJump?.trim() || undefined;
+  const machine: PairingMachine = {
+    label: name, host, port, user: username, backend: backendPreference ?? "auto",
+    ...(proxyJump ? { proxyJump } : {}),
+  };
+  if (!pairingPreview({ v: 1, machines: [machine] }) || !isRemotePairingHost(host)) return null;
+  if (proxyJump !== undefined) {
+    const jumpHost = pairingJumpHost(proxyJump);
+    if (jumpHost === null || !isRemotePairingHost(jumpHost)) return null;
+  }
+  const isThisMac = isThisMacPairingHost(host, proxyJump, thisMacAddresses);
+  return isThisMac ? { id, machine, isThisMac: true } : { id, machine };
+}
+
+interface LaneStartIdentity {
+  readonly paneId: string;
+  readonly tabId: string;
+  readonly workspaceId: string;
+  readonly terminalID: string;
+  readonly connection?: number;
+}
+type BoundLane = FanoutLaneRun & { readonly binding?: SendBinding; readonly startIdentity?: LaneStartIdentity };
+type ActiveRun = Omit<FanoutRun, "lanes"> & { readonly lanes: readonly BoundLane[] };
+type FanoutSheet =
+  | { step: 1; place: NewAgentPlace; brief: FanoutBrief; preflight?: FanoutRepoPreflight }
+  | { step: 3; runId: string; check?: FanoutMergeConflictCheck; result?: FanoutMergeResult; inspectionError?: string; message?: string };
+
+function laneHost(hosts: readonly HostView[], hostId: string, lane: BoundLane) {
+  const host = hosts.find(h => h.id === hostId && h.kind === "local" && h.state === "connected");
+  const { binding, paneId, startIdentity } = lane;
+  if (!host || !paneId || !binding || !startIdentity || startIdentity.terminalID === "" || binding.terminalID === "") return null;
+  if (startIdentity.paneId !== paneId || binding.terminalID !== startIdentity.terminalID) return null;
+  if (startIdentity.connection !== undefined && host.connection !== startIdentity.connection) return null;
+  const pane = host.topology?.panes.find(p => p.paneID === paneId);
+  if (!pane || pane.workspaceID !== startIdentity.workspaceId || pane.tabID !== startIdentity.tabId || pane.terminalID !== startIdentity.terminalID) return null;
+  const live = runBindingOf(host, paneId, true);
+  if (live.kind !== binding.kind || live.terminalID !== binding.terminalID ||
+      (binding.session && binding.session !== live.session) ||
+      (binding.run && (live.run?.connection !== binding.run.connection || live.run.arrival !== binding.run.arrival))) return null;
+  return host;
+}
+
+function hasVerifiedLanePane(hosts: readonly HostView[], run: ActiveRun, lane: BoundLane): boolean {
+  if (lane.status === "error" || !lane.paneId || !lane.startIdentity || lane.startIdentity.terminalID === "") return false;
+  if (lane.binding) return laneHost(hosts, run.brief.hostId, lane) !== null;
+  if (lane.status !== "starting") return false;
+  const id = lane.startIdentity;
+  return hosts.some(h =>
+    h.id === run.brief.hostId && h.kind === "local" && h.state === "connected" &&
+    (id.connection === undefined || h.connection === id.connection) &&
+    h.topology?.panes.some(p =>
+      p.paneID === id.paneId && p.workspaceID === id.workspaceId &&
+      p.tabID === id.tabId && p.terminalID === id.terminalID
+    )
+  );
+}
+
+function syncFanout(run: ActiveRun, hosts: readonly HostView[]): ActiveRun {
+  let changed = false;
+  const lanes = run.lanes.map((lane: BoundLane): BoundLane => {
+    if (!lane.paneId || !lane.binding || lane.status === "error") return lane;
+    const host = laneHost(hosts, run.brief.hostId, lane);
+    const row = host && findRow([host], host.id, lane.paneId, { nowUnixMs: Date.now() });
+    const status = !row?.isAgent ? "stopped" : row.glyph === "needsYou" ? "needs_you"
+      : row.status === "working" ? "working" : row.status === "done" || row.status === "idle" ? "ready" : "stopped";
+    if (status === lane.status) return lane;
+    changed = true;
+    return { ...lane, status };
+  });
+  return changed ? { ...run, lanes } : run;
+}
+
+function canDismissRun(run: ActiveRun, mergedNow: readonly string[] = []): boolean {
+  if (run.lanes.some(l => l.status === "starting" || l.status === "working")) return false;
+  const merged = new Set([...run.mergedBranches, ...mergedNow]);
+  return !run.lanes.some(l => !l.reportOnly && !merged.has(l.branch) && l.status !== "error");
+}
+
+function mergeRequest(run: FanoutRun, targets?: readonly FanoutMergeLaneTarget[], binding?: FanoutMergeCheckBinding): FanoutMergeRequest {
+  if (binding?.runId !== run.id || binding.selectionGeneration === undefined || !run.baseSha || !targets?.length) {
+    throw new Error("Refresh the lane checks before merging.");
+  }
+  return {
+    hostId: run.brief.hostId, runId: run.id, selectionGeneration: binding.selectionGeneration, baseSha: run.baseSha,
+    targets: targets.map(({ laneId, branch, headSha, worktreePath }) => {
+      const lane = run.lanes.find(l => l.id === laneId);
+      if (!laneId || !headSha || !worktreePath || lane?.status !== "ready" || lane.reportOnly) throw new Error("Lane is not ready to merge.");
+      if (lane.dirty) throw new Error(`Commit changes in ${lane.roleName} before merging, then reopen Merge back.`);
+      return { laneId, branch, headSha, worktreePath };
+    }),
+  };
+}
+
 export function App() {
   const bridge = window.herdrDesktop;
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [hosts, setHosts] = useState<HostView[] | null>(null);
+  const fanoutPrefs = loadSettingsPreferences(localStore());
+  const fanoutEnabled = fanoutPrefs.worktreeFanoutEnabled;
+  const [runs, setRuns] = useState<ActiveRun[]>([]);
+  const [sheet, setSheet] = useState<FanoutSheet | null>(null);
+  const [fanoutError, setFanoutError] = useState<string | null>(null);
+  const [fanoutBusy, setFanoutBusy] = useState<"starting" | "checking" | "merging" | null>(null);
+  const fanoutDialog = useRef<HTMLDialogElement>(null);
+  const fanoutOpen = fanoutEnabled && sheet !== null;
+  useKeyOwner(fanoutOpen);
+  useEscapeOwner(fanoutOpen);
+  const { usage: fanoutUsage, nowMs: quotaTime } = useLauncherUsage(fanoutOpen && sheet.step === 1);
   const [foldState, setFoldState] = useState<SidebarFoldState>(loadFold);
   // Each machine's order and folded workspaces, shared with the iPhone and iPad app through the machine's
   // `~/.adari/sidebar.json` (sidebar-shared-sync.ts): main's reads taken in, the window's changes written.
@@ -279,6 +499,66 @@ export function App() {
   const [selection, setSelection] = useState<Selection | null>(null);
   // The machine dialog: Add (null settings) or Edit (a saved machine's settings).
   const [hostDialog, setHostDialog] = useState<{ editing: HostSettings | null } | null>(null);
+  // On-demand Multi-Host Subscription Usage & Quota Deck modal.
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [pairing, setPairing] = useState<readonly PairingChoice[] | null>(null);
+  // Persisted sidebar grouping ("host" | "status" | "project") and pinned pane keys ("hostId::paneId").
+  const [sidebarPrefs, setSidebarPrefs] = useState<SidebarPrefs>(() => loadSidebarPrefs(localStore()));
+  const sidebarPrefsRef = useRef<SidebarPrefs>(sidebarPrefs);
+  sidebarPrefsRef.current = sidebarPrefs;
+  // Interface scale (90-120%) and subtle surface contrast preset.
+  const [uiPrefs, setUiPrefs] = useState<UiPrefs>(() => loadUiPrefs(localStore()));
+  // Up to 12 most recently visited panes for Command Palette empty-query ranking.
+  const [recentPaneKeys, setRecentPaneKeys] = useState<string[]>(() => loadRecentPanes(localStore()));
+  // Mac Inbox Triage state (Snooze, Settle, Mark Unread) and 5-second grouped Cmd+Z undo toast.
+  const [triage, setTriage] = useState<InboxTriageState>(() => loadInboxTriage(localStore()));
+  const triageRef = useRef<InboxTriageState>(triage);
+  triageRef.current = triage;
+  const [triageUndo, setTriageUndo] = useState<TriageUndoGroup | null>(null);
+  const triageUndoRef = useRef<TriageUndoGroup | null>(triageUndo);
+  triageUndoRef.current = triageUndo;
+  // Collapsible sidebar (Cmd+B / Command Palette), controlled group folds, and Cmd-hold 1..9 jump hints.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [pinnedFolded, setPinnedFolded] = useState(false);
+  const [foldedProjects, setFoldedProjects] = useState<Set<string>>(() => new Set());
+  const toggleProjectGroup = useCallback((key: string) => {
+    setFoldedProjects((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+  const [cmdHoldActive, setCmdHoldActive] = useState(false);
+  const cmdHoldActiveRef = useRef(false);
+  cmdHoldActiveRef.current = cmdHoldActive;
+  // Hold Cmd+Q quit guard overlay and crash/unresponsive auto-recovery banner.
+  const [quitGuard, setQuitGuard] = useState<{ readonly visible: boolean; readonly workingCount: number }>({
+    visible: false,
+    workingCount: 0,
+  });
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  // Global Cmd+K quick-jump and command palette.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteBack = useRef<FocusOwner | null>(null);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const openPalette = useCallback((query = "") => {
+    setPaletteQuery(query);
+    paletteBack.current = focusReturn.owner(typeof document === "undefined" ? null : document.activeElement);
+    setPaletteOpen(true);
+  }, []);
+  const closePalette = useCallback((restoreFocus = true) => {
+    setPaletteOpen(false);
+    const back = paletteBack.current;
+    paletteBack.current = null;
+    if (restoreFocus) focusReturn.restore(back);
+  }, []);
+  const handleSetGrouping = useCallback((grouping: SidebarGrouping) => {
+    setSidebarPrefs((prefs) => setSidebarGrouping(prefs, grouping));
+  }, []);
+  const handleTogglePin = useCallback((hostId: string, paneId: string) => {
+    setSidebarPrefs((prefs) => togglePinnedPane(prefs, hostId, paneId));
+  }, []);
   // The first machine whose new host key waits for Trust or Cancel.
   const askingHost = hosts?.find((host) => host.hostKey !== undefined);
   // The view Changes was opened over on the open pane (⌃⌘C goes back to it), and the across-agents screen.
@@ -318,6 +598,15 @@ export function App() {
   renamingRef.current = renaming;
   /** A divider being dragged, or let go until Herdr answers: its machine, tab and split, and where its line is. */
   const [drag, setDrag] = useState<ShownDrag | null>(null);
+  // Focus tile per machine and tab, this window's own and kept across restarts (shared/tile-focus.ts).
+  const tileFocus = useMemo(() => new TileFocus(localStore()), []);
+  useSyncExternalStore(tileFocus.subscribe, tileFocus.version, tileFocus.version);
+  // ⌥⌘↩ and View › Focus Tile may both come for one press on the Mac: one toggle.
+  const focusTileGate = useMemo(() => new DrawerToggleGate(), []);
+  // Past 4 panes: each tab's 4 shown and its focused pane, so a pane brought in takes the focused one's place.
+  const overflowShown = useRef(new Map<string, { readonly slots: readonly string[]; readonly focused: string }>());
+  // F6 and ⇧F6 between the window's regions, back to where the focus last was in each.
+  const regions = useMemo(() => (typeof document === "undefined" ? null : new RegionFocus(document)), []);
   // The latest snapshot and selection, for seeing a Done at the moment a pane is opened or left.
   const hostsRef = useRef<readonly HostView[]>([]);
   const selectionRef = useRef<Selection | null>(null);
@@ -336,6 +625,8 @@ export function App() {
   // lists the new pane before main's answer names it draws no sidebar row for it meanwhile.
   const drawerMakingShells = useRef(new Map<string, DrawerShellMaking>());
   const [drawerOpening, setDrawerOpening] = useState<ReadonlySet<string>>(() => new Set());
+  const [shellReview, setShellReview] = useState<{ key: string; shellId: string; text: string } | null>(null);
+  const drawerRequestGen = useRef(0);
   const [drawerNotes, setDrawerNotes] = useState<Readonly<Record<string, string>>>({});
   const [drawerKeys, setDrawerKeys] = useState<{ wants: boolean; signal: number }>({ wants: false, signal: 0 });
   const drawerReturn = useRef<FocusOwner | null>(null);
@@ -386,7 +677,11 @@ export function App() {
     // A gone pane's drawer, and a gone shell out of its drawer.
     drawers.prune(next);
     setHosts(next);
+    setRuns(current => current.length ? current.map(run => syncFanout(run, next)) : current);
     setSeenDone((seen) => reconcileSeenDone(seen, next));
+    const reconcileAt = Date.now();
+    const { triagePanes, snapshotHostIds } = triageSnapshotOfHosts(next, reconcileAt);
+    setTriage((current) => reconcileInboxTriage(current, triagePanes, snapshotHostIds, reconcileAt));
     const { scopes, covers, kinds } = pendingScopes(next, restartHolds.held(next, Date.now()));
     pendingMessages.reconcile(scopes, covers, kinds);
     // A Model or Effort pick held for its pane's next turn goes, or is dropped, by this snapshot.
@@ -419,6 +714,9 @@ export function App() {
     const offWake = needsCards.subscribe(() => agentPicks.receivePrompts(needsCards.all()));
     // Adari's own update state (the footer's pill, Settings › Updates, the toast).
     const offUpdates = updateStore.attach(bridge);
+    const offQuitGuard = bridge.onQuitGuardState?.(setQuitGuard) ?? (() => undefined);
+    const offRecovery =
+      bridge.onRecoveryNotice?.(() => setRecoveryNotice("Window recovered and reattached.")) ?? (() => undefined);
     // Every draft change is kept by the main process; the kept ones come back into their boxes.
     // (A bridge without them, as the older tests' fakes, keeps drafts in memory only.)
     const keepsDrafts = typeof bridge.saveDraft === "function" && typeof bridge.loadDrafts === "function";
@@ -450,6 +748,8 @@ export function App() {
       offFooters();
       offWake();
       offUpdates();
+      offQuitGuard();
+      offRecovery();
       offDrafts();
       offKeeping();
       agentRestarts.attach(null);
@@ -478,6 +778,47 @@ export function App() {
     localStorage.setItem(hostFoldKey, JSON.stringify([...foldedHosts]));
   }, [foldedHosts]);
 
+  useEffect(() => {
+    saveSidebarPrefs(localStore(), sidebarPrefs);
+  }, [sidebarPrefs]);
+
+  useEffect(() => {
+    saveUiPrefs(localStore(), uiPrefs);
+    applyUiPrefsToRoot(typeof document === "undefined" ? null : document.documentElement, uiPrefs);
+  }, [uiPrefs]);
+
+  useEffect(() => {
+    saveRecentPanes(localStore(), recentPaneKeys);
+  }, [recentPaneKeys]);
+
+  useEffect(() => {
+    saveInboxTriage(localStore(), triage);
+  }, [triage]);
+
+  useEffect(() => {
+    const nextExpiry = nextSnoozeExpiryMs(triage);
+    if (nextExpiry === null) return;
+    const delay = Math.max(50, nextExpiry - Date.now() + 25);
+    const timer = setTimeout(() => setTriage((current) => expireTimedSnoozes(current, Date.now())), delay);
+    return () => clearTimeout(timer);
+  }, [triage]);
+
+  useEffect(() => {
+    if (triageUndo === null) return;
+    const delay = Math.max(50, triageUndo.expiresAtMs - Date.now() + 25);
+    const timer = setTimeout(() => {
+      setTriageUndo((current) => (current !== null && current.id === triageUndo.id ? null : current));
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [triageUndo]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    return listenForJumpHints(window, info?.platform === "darwin", active => {
+      setCmdHoldActive(active && !keyOwners.any() && !escapeOwners.any() && settingsRef.current === null);
+    });
+  }, [info?.platform]);
+
   const setHostFolded = useCallback((hostId: string, folded: boolean) => {
     setFoldedHosts((current) => {
       if (current.has(hostId) === folded) return current;
@@ -498,7 +839,7 @@ export function App() {
     () => buildDesktopSidebar(hosts ?? [], { fold: foldState, search: search ?? "", nowUnixMs: now, seenDone, drawerShells }),
     [hosts, foldState, search, now, seenDone, drawerShells],
   );
-  // Each blocked pane's reading for its row's pill (Pending Approval or Awaiting Input), as main
+  // Each blocked pane's reading for its row action (Approve or Answer), as main
   // reads them; the row shows it only while Herdr says the pane needs you.
   const needsVersion = useSyncExternalStore(needsCards.subscribe, needsCards.version, needsCards.version);
   const needsPills = useMemo(() => needsPillKinds(needsCards.all()), [needsVersion]);
@@ -508,6 +849,15 @@ export function App() {
     () => ((search ?? "").trim() === "" ? sidebar.needsYou : buildDesktopSidebar(hosts ?? [], { fold: foldState, nowUnixMs: now, seenDone, drawerShells }).needsYou),
     [sidebar, search, hosts, foldState, now, seenDone, drawerShells],
   );
+  // Single search-independent list of eligible waiting panes on connected hosts for the banner, palette, Next and shortcuts.
+  const connectedWaiting = useMemo(() => {
+    const connectedIds = new Set(
+      (hosts ?? [])
+        .filter((host) => host.state === "connected" && host.catchingUp !== true)
+        .map((host) => host.id),
+    );
+    return needsYouAll.filter((entry) => connectedIds.has(entry.hostId));
+  }, [needsYouAll, hosts]);
   useNeedsYouReport(bridge, hosts, needsYouAll, needsPills);
 
   const selectedHost = selection === null ? null : (hosts?.find((host) => host.id === selection.hostId) ?? null);
@@ -546,6 +896,8 @@ export function App() {
     restoring.current = null;
     // What Changes covers is the open pane's: opening another pane clears it.
     if (left?.hostId !== next?.hostId || left?.paneId !== next?.paneId) {
+      drawerRequestGen.current += 1;
+      setShellReview(null);
       setChangesCovered(null);
       // Another pane's drawer does not take the keys as it shows (only as it opens).
       drawerReturn.current = null;
@@ -553,6 +905,10 @@ export function App() {
     }
     setMade(null);
     saveLastPane(localStore(), next);
+    if (next !== null) {
+      setRecentPaneKeys((prev) => recordRecentPane(prev, next.hostId, next.paneId));
+      setTriage((current) => clearMarkedUnread(current, triageKey(next.hostId, next.paneId)));
+    }
     setSelection(next);
     setAwayOpen(false);
     setSearchOpen(false);
@@ -651,8 +1007,8 @@ export function App() {
   // larger frames meanwhile (the other screens close the Chats they replace).
   const settingsShown = settings !== null;
   useEffect(() => {
-    bridge.setChatCovered?.(settingsShown);
-  }, [bridge, settingsShown]);
+    bridge.setChatCovered?.(settingsShown || fanoutOpen);
+  }, [bridge, settingsShown, fanoutOpen]);
 
   // Every pick of a tab (the segments, ⌃⌘C, an app command) keeps what Changes covers.
   // The pick is the pane's (each pane keeps its own view, Changes included).
@@ -670,6 +1026,10 @@ export function App() {
   );
   const pickTab = useCallback(
     (next: MainTab) => {
+      if (next !== tab) {
+        drawerRequestGen.current += 1;
+        setShellReview(null);
+      }
       const current = selectionRef.current;
       if (next === "changes" && current !== null) leaveChangesElsewhere(current.hostId, current.paneId);
       setChangesCovered((covered) => coveredAfter(next, tab, covered));
@@ -733,28 +1093,38 @@ export function App() {
   const layoutEvent = useSyncExternalStore(layoutStore.subscribe, () => layoutStore.get());
   const selectedTab = selection === null ? null : (selectedHost?.topology?.panes.find((pane) => pane.paneID === selection.paneId)?.tabID ?? null);
   const shownLayout = layoutEvent === null || selection === null ? null : layoutStore.layoutFor(selection.hostId, selectedTab);
-  // The tab's panes as tiles (the selected one focused), or the pane alone (one pane, zoomed, past 4, no layout yet).
-  // A drag's override moves the tiles of the machine and tab it began on only.
+  // The tab's panes as tiles (the selected one focused), or the pane alone (one pane, no layout yet).
+  // A drag's override moves the tiles of the machine and tab it began on only. Herdr's zoom never moves
+  // the selection: the selected pane fills the area, with the Zoomed in Herdr chip; Focus tile is this window's own.
   const dragHere = drag !== null && selection !== null && drag.hostId === selection.hostId && drag.tabId === shownLayout?.tabId;
-  const decision = useMemo<TileDecision | null>(
-    () => (selection === null ? null : decideTiles(shownLayout, selection.paneId, dragHere ? new Map([[drag.splitId, drag.at]]) : undefined)),
-    [shownLayout, selection, drag, dragHere],
-  );
+  const keptFocus = selection === null || shownLayout === null ? undefined : tileFocus.get(selection.hostId, shownLayout.tabId);
+  const decision = useMemo<TileDecision | null>(() => {
+    if (selection === null) return null;
+    const before = shownLayout === null ? undefined : overflowShown.current.get(`${selection.hostId}|${shownLayout.tabId}`);
+    return decideTiles(shownLayout, selection.paneId, {
+      ...(dragHere ? { overrides: new Map([[drag.splitId, drag.at]]) } : {}),
+      maximized: keptFocus,
+      ...(before === undefined ? {} : { slots: before.slots, replacing: before.focused }),
+    });
+  }, [shownLayout, selection, drag, dragHere, keptFocus]);
   const tiles = decision?.kind === "tiles" ? decision : null;
-  // Herdr's zoom is what shows: a zoomed tab shows its zoomed pane, so
-  // the selection moves to it (also when the zoom came from Herdr's TUI) and
-  // the sidebar marks, the view, the readers and Unzoom follow.
-  const zoomedPane = decision?.kind === "single" && decision.reason === "zoomed" && decision.paneId !== selection?.paneId ? decision.paneId : null;
+  // Past 4 panes: the 4 shown and the focused one, for the next pick (a pane brought in from the strip takes its place).
   useEffect(() => {
-    const current = selectionRef.current;
-    if (zoomedPane !== null && current !== null) show({ hostId: current.hostId, paneId: zoomedPane });
-  }, [zoomedPane, show]);
+    if (tiles === null || selection === null || shownLayout === null || tiles.overflow.length === 0) return;
+    overflowShown.current.set(`${selection.hostId}|${shownLayout.tabId}`, { slots: tiles.tiles.map((tile) => tile.paneId), focused: tiles.focusedPaneId });
+  }, [tiles, selection, shownLayout]);
+  // The tab's Focus tile follows the tab: a kept pane gone (closed here or in Herdr) brings the split back,
+  // the selection moving within the tab moves it, and a split kept over Herdr's zoom ends with that zoom.
+  useEffect(() => {
+    if (selection !== null && shownLayout !== null) tileFocus.reconcile(selection.hostId, shownLayout, selection.paneId);
+  }, [tileFocus, selection, shownLayout]);
   const tilesRef = useRef<typeof tiles>(null);
   tilesRef.current = tiles;
+  // Every pane on screen: a covered tile (another fills the area) is not.
   const shownKeys = useMemo<ReadonlySet<string>>(() => {
     if (selection === null) return new Set();
     if (tiles === null) return new Set([rowKey(selection.hostId, selection.paneId)]);
-    return new Set(tiles.tiles.map((tile) => rowKey(selection.hostId, tile.paneId)));
+    return new Set(tiles.tiles.filter((tile) => !tile.covered).map((tile) => rowKey(selection.hostId, tile.paneId)));
   }, [selection, tiles]);
   // A change gives the focused tile the keys (⌘1–⌘4, ⌃⌘ arrows, a click on a tile off its fields).
   const [tileKeys, setTileKeys] = useState(0);
@@ -768,6 +1138,35 @@ export function App() {
     },
     [show],
   );
+  // Focus tile (⌥⌘↩, a tile's button or a double-click on its header, View › Focus Tile) and back: this window's own,
+  // nothing sent to Herdr, every tile kept mounted. On a tile not focused, it is focused first and fills the area.
+  const toggleFocusTile = useCallback(
+    (paneId?: string) => {
+      const current = selectionRef.current;
+      const shown = tilesRef.current;
+      const layout = current === null ? null : selectedLayoutOf(hostsRef.current, current);
+      if (current === null || shown === null || layout === null) return;
+      const target = paneId ?? current.paneId;
+      if (shown.maximizedPaneId !== null && target === shown.maximizedPaneId) {
+        tileFocus.restore(current.hostId, layout);
+        return;
+      }
+      if (!shown.tiles.some((tile) => tile.paneId === target)) return;
+      tileFocus.set(current.hostId, layout.tabId, target);
+      if (target !== current.paneId) show({ hostId: current.hostId, paneId: target });
+      setTileKeys((n) => n + 1);
+    },
+    [show, tileFocus],
+  );
+  // Esc and View › Restore Split: back to the split (also over Herdr's zoom, here only).
+  const restoreSplit = useCallback((): boolean => {
+    const current = selectionRef.current;
+    const shown = tilesRef.current;
+    const layout = current === null ? null : selectedLayoutOf(hostsRef.current, current);
+    if (current === null || shown === null || layout === null || shown.maximizedPaneId === null) return false;
+    tileFocus.restore(current.hostId, layout);
+    return true;
+  }, [tileFocus]);
   // Split, resize, zoom, close: sent to Herdr; the layout comes back read again (main/pane-actions.ts).
   const paneAction = useCallback(
     (hostId: string, action: PaneAction): Promise<PaneActionResult | null> => {
@@ -803,6 +1202,8 @@ export function App() {
       const topology = hostsRef.current.find((candidate) => candidate.id === hostId)?.topology ?? null;
       const order = topology === null ? [] : workspacePaneOrder(topology, hostId, paneId);
       void paneAction(hostId, { type: "close", paneId, binding, ...(from === undefined ? {} : { from }) }).then((result) => {
+        // Its tab's Focus tile on it: the split comes back (the next tile is not made to fill the area).
+        if (result !== null && tileFocus.get(hostId, binding.tabId) === paneId) tileFocus.set(hostId, binding.tabId, undefined);
         const current = selectionRef.current;
         if (result === null || current === null || current.hostId !== hostId || current.paneId !== paneId) return;
         const next = others[0];
@@ -817,7 +1218,7 @@ export function App() {
         show(nearest === null ? null : { hostId, paneId: nearest });
       });
     },
-    [paneAction, show],
+    [paneAction, show, tileFocus],
   );
   const askClose = useCallback(
     (paneId: string) => {
@@ -910,12 +1311,15 @@ export function App() {
   // A shell for an agent pane's drawer: a real Herdr shell pane in its workspace at its folder (New agent's shell
   // path, main/herdr/drawer-shell.ts); one at a time per drawer; once made it is the drawer's shown shell.
   const newDrawerShell = useCallback(
-    (hostId: string, ownerPaneId: string): void => {
+    (hostId: string, ownerPaneId: string, review?: string): void => {
       const key = `${hostId}|${ownerPaneId}`;
       const host = hostsRef.current.find((candidate) => candidate.id === hostId);
       const row = findRow(hostsRef.current, hostId, ownerPaneId, { nowUnixMs: Date.now(), seenDone: {} });
       if (host === undefined || row === null || !row.isAgent) return;
-      if (drawerMaking.current.has(key) || drawers.state(hostId, ownerPaneId).shells.length >= drawerShellsCapacity) return;
+      if (drawerMaking.current.has(key) || drawers.state(hostId, ownerPaneId).shells.length >= drawerShellsCapacity) {
+        if (review) setDrawerNote(key, "Run needs a new shell. Wait for one to open or close a tab and try again.");
+        return;
+      }
       const open = bridge.openDrawerShell;
       if (typeof open !== "function") {
         setDrawerNote(key, "Not opened: this window cannot open a shell.");
@@ -925,6 +1329,9 @@ export function App() {
         setDrawerNote(key, `Not opened: ${notAnswering(host.name)}.`);
         return;
       }
+      const requestGen = ++drawerRequestGen.current;
+      const requestConnection = host.connection;
+      const requestIncarnation = host.incarnation;
       drawerMaking.current.add(key);
       drawerMakingShells.current.set(key, { hostId, workspaceId: row.workspaceID, known: new Set(host.topology?.panes.map((pane) => pane.paneID) ?? []) });
       setDrawerOpening(new Set(drawerMaking.current));
@@ -932,13 +1339,24 @@ export function App() {
       void open(hostId, { workspaceId: row.workspaceID, folder: drawerFolderOf(host, row) })
         .then(
           (made) => {
-            drawers.addShell(hostId, ownerPaneId, made.paneId, Date.now());
+            const currentHost = hostsRef.current.find((candidate) => candidate.id === hostId);
+            const shown = selectionRef.current;
+            const isCurrent =
+              drawerRequestGen.current === requestGen &&
+              mainShowsPane.current &&
+              shown?.hostId === hostId &&
+              shown.paneId === ownerPaneId &&
+              drawers.state(hostId, ownerPaneId).open &&
+              currentHost?.state === "connected" &&
+              currentHost.connection === requestConnection &&
+              currentHost.incarnation === requestIncarnation;
+            drawers.addShell(hostId, ownerPaneId, made.paneId, Date.now(), isCurrent);
             if (made.place !== "folder") {
               const where = made.place === "home" ? `in ${host.name}'s home folder` : `where ${host.name}'s Herdr opens a new tab`;
               setDrawerNote(key, `No folder is known for ${row.workspaceLabel}: this shell opened ${where}.`);
             }
-            const shown = selectionRef.current;
-            if (shown?.hostId === hostId && shown.paneId === ownerPaneId && drawers.state(hostId, ownerPaneId).open) {
+            if (isCurrent) {
+              if (review) setShellReview({ key, shellId: made.paneId, text: review });
               setDrawerKeys((keys) => ({ wants: true, signal: keys.signal + 1 }));
             }
           },
@@ -966,6 +1384,8 @@ export function App() {
       if (target !== current.paneId) show({ hostId: current.hostId, paneId: target });
       const state = drawers.state(current.hostId, target);
       if (state.open) {
+        drawerRequestGen.current += 1;
+        setShellReview(null);
         const inside = focusInDrawer();
         drawers.setOpen(current.hostId, target, false);
         if (inside) restoreDrawerFocus();
@@ -982,8 +1402,37 @@ export function App() {
     },
     [drawers, show, newDrawerShell, restoreDrawerFocus],
   );
+  // Never target an existing terminal. It may be running an editor or another agent.
+  const reviewCommand = useCallback((hostId: string, paneId: string, text: string) => {
+    if (!mainShowsPane.current || selectionRef.current?.hostId !== hostId) return;
+    if (selectionRef.current.paneId !== paneId) show({ hostId, paneId });
+    drawerReturn.current = focusBeforeDrawer();
+    drawers.setOpen(hostId, paneId, true);
+    newDrawerShell(hostId, paneId, text);
+  }, [drawers, newDrawerShell, show]);
+
+  const selectedHostId = selectedHost?.id ?? null;
+  const selectedHostState = selectedHost?.state ?? null;
+  const selectedHostConnection = selectedHost?.connection ?? null;
+  const selectedHostIncarnation = selectedHost?.incarnation ?? null;
+  const paneCovered = overviewShown || awayOpen || searchOpen || made !== null || settings !== null;
+  useEffect(() => {
+    drawerRequestGen.current += 1;
+    setShellReview(null);
+  }, [selectedHostId, selectedHostState, selectedHostConnection, selectedHostIncarnation, paneCovered]);
+
+  useEffect(() => {
+    if (!shellReview) return;
+    const current = selectionRef.current;
+    const state = current && drawers.state(current.hostId, current.paneId);
+    if (!current || shellReview.key !== `${current.hostId}|${current.paneId}` || !state?.open || state.active !== shellReview.shellId ||
+        selectedHost?.state !== "connected") setShellReview(null);
+  }, [shellReview, selection, selectedHost, drawers, drawersVersion]);
+
   const selectDrawerShell = useCallback(
     (hostId: string, ownerPaneId: string, shellPaneId: string): void => {
+      drawerRequestGen.current += 1;
+      setShellReview(null);
       drawers.select(hostId, ownerPaneId, shellPaneId);
       setDrawerKeys((keys) => ({ wants: true, signal: keys.signal + 1 }));
     },
@@ -1008,6 +1457,8 @@ export function App() {
   // Only a shell this drawer holds, never its owner's own pane or another workspace's pane.
   const closeDrawerShell = useCallback(
     (hostId: string, ownerPaneId: string, shellPaneId: string): void => {
+      drawerRequestGen.current += 1;
+      setShellReview(null);
       const refocus = focusInDrawer();
       const host = hostsRef.current.find((candidate) => candidate.id === hostId);
       const state = drawers.state(hostId, ownerPaneId);
@@ -1325,6 +1776,50 @@ export function App() {
     [bridge],
   );
 
+  const handleSnoozePane = useCallback((hostId: string, paneId: string, preset: SnoozePreset) => {
+    const nowMs = Date.now();
+    const host = hostsRef.current.find((candidate) => candidate.id === hostId);
+    const agent = host?.topology?.agents.find((candidate) => candidate.paneID === paneId);
+    const completionSeq = agentCompletionSeq(agent);
+    const row = findRow(hostsRef.current, hostId, paneId, { nowUnixMs: nowMs, seenDone: {} });
+    const marker = row === null ? "" : activityMarkerOf(row.status, row.statusSinceUnixMs);
+    const key = triageKey(hostId, paneId);
+    const previous = triageRef.current;
+    const nextState = snoozePane(previous, key, preset, nowMs, marker, completionSeq);
+    setTriage(nextState);
+    setTriageUndo((current) => recordTriageUndo(current, "snooze", key, row?.name ?? paneId, previous, nowMs, undefined, nextState));
+  }, []);
+  const handleWakePane = useCallback((hostId: string, paneId: string) => {
+    setTriage((current) => wakePane(current, triageKey(hostId, paneId)));
+  }, []);
+  const handleSettlePane = useCallback((hostId: string, paneId: string) => {
+    const nowMs = Date.now();
+    const row = findRow(hostsRef.current, hostId, paneId, { nowUnixMs: nowMs, seenDone: {} });
+    const marker = row === null ? "" : activityMarkerOf(row.status, row.statusSinceUnixMs);
+    const key = triageKey(hostId, paneId);
+    const previous = triageRef.current;
+    const nextState = settlePane(previous, key, nowMs, marker);
+    setTriage(nextState);
+    setTriageUndo((current) => recordTriageUndo(current, "settle", key, row?.name ?? paneId, previous, nowMs, undefined, nextState));
+  }, []);
+  const handleUnsettlePane = useCallback((hostId: string, paneId: string) => {
+    setTriage((current) => unsettlePane(current, triageKey(hostId, paneId)));
+  }, []);
+  const handleMarkUnreadPane = useCallback((hostId: string, paneId: string) => {
+    setTriage((current) => markUnreadPane(current, triageKey(hostId, paneId)));
+  }, []);
+  const handleClearUnreadPane = useCallback((hostId: string, paneId: string) => {
+    setTriage((current) => clearMarkedUnread(current, triageKey(hostId, paneId)));
+  }, []);
+  const handleUndoTriage = useCallback(() => {
+    const group = triageUndoRef.current;
+    if (group === null) return;
+    const nowMs = Date.now();
+    const { triagePanes, snapshotHostIds } = triageSnapshotOfHosts(hostsRef.current, nowMs);
+    setTriage((current) => applyTriageUndo(current, group, nowMs, triagePanes, snapshotHostIds) ?? current);
+    setTriageUndo(null);
+  }, []);
+
   // A row's menu: Open in Ghostty, shown only where Ghostty is installed (never on Windows); Close pane
   // on every row (greyed, with the reason, while its machine does not answer).
   const openRowMenu = useCallback(
@@ -1338,10 +1833,41 @@ export function App() {
       } catch {
         availability = hidden;
       }
+      const nowMs = Date.now();
       const host = hostsRef.current.find((candidate) => candidate.id === hostId);
-      if (host === undefined || findRow(hostsRef.current, hostId, paneId, { nowUnixMs: Date.now(), seenDone: {} }) === null) return;
+      const row = host === undefined ? null : findRow(hostsRef.current, hostId, paneId, { nowUnixMs: nowMs, seenDone: {} });
+      if (host === undefined || row === null) return;
       const offline = host.state === "connected" ? null : notAnswering(host.name);
       const items: MenuItem[] = [];
+      const pinned = isPanePinned(sidebarPrefsRef.current, hostId, paneId);
+      items.push({
+        label: pinned ? "Unpin pane" : "Pin pane",
+        onSelect: () => handleTogglePin(hostId, paneId),
+      });
+      const key = triageKey(hostId, paneId);
+      const marker = activityMarkerOf(row.status, row.statusSinceUnixMs);
+      const agent = host.topology?.agents.find((candidate) => candidate.paneID === paneId);
+      const completionSeq = agentCompletionSeq(agent);
+      const snoozed = isPaneSnoozed(triageRef.current, key, row.status, nowMs, marker, completionSeq);
+      const settled = isPaneSettled(triageRef.current, key, row.status, marker);
+      const unread = isPaneMarkedUnread(triageRef.current, key);
+      if (snoozed) {
+        items.push({ label: "Wake from snooze", onSelect: () => handleWakePane(hostId, paneId) });
+      } else if (row.status !== "blocked") {
+        items.push({ label: "Snooze 15m", onSelect: () => handleSnoozePane(hostId, paneId, "15m") });
+        items.push({ label: "Snooze 1h", onSelect: () => handleSnoozePane(hostId, paneId, "1h") });
+        items.push({ label: "Snooze until reply", onSelect: () => handleSnoozePane(hostId, paneId, "untilReply") });
+      }
+      if (settled) {
+        items.push({ label: "Restore to inbox", onSelect: () => handleUnsettlePane(hostId, paneId) });
+      } else if (row.status !== "working" && row.status !== "blocked") {
+        items.push({ label: "Settle", onSelect: () => handleSettlePane(hostId, paneId) });
+      }
+      if (unread) {
+        items.push({ label: "Mark as read", onSelect: () => handleClearUnreadPane(hostId, paneId) });
+      } else {
+        items.push({ label: "Mark unread", onSelect: () => handleMarkUnreadPane(hostId, paneId) });
+      }
       if (availability.shown) {
         items.push({
           label: "Open in Ghostty",
@@ -1353,9 +1879,35 @@ export function App() {
       items.push({ label: "Close pane", disabledReason: offline, onSelect: () => askClosePane(hostId, kept) });
       setRowMenu({ x, y, items });
     },
-    [bridge, openInGhostty, askClosePane, beginPaneRename, paneContextOf],
+    [
+      bridge,
+      openInGhostty,
+      askClosePane,
+      beginPaneRename,
+      paneContextOf,
+      handleTogglePin,
+      handleSnoozePane,
+      handleWakePane,
+      handleSettlePane,
+      handleUnsettlePane,
+      handleMarkUnreadPane,
+      handleClearUnreadPane,
+    ],
   );
   const closeRowMenu = useCallback(() => setRowMenu(null), []);
+
+  const openPairing = useCallback(async () => {
+    const remote = hostsRef.current.filter(host => host.kind === "ssh" && host.id !== "local");
+    const thisMacAddresses = info?.thisMacAddresses ?? [];
+    try {
+      const choices = await Promise.all(
+        remote.map(async host => pairingChoice(await bridge.hostSettings(host.id), thisMacAddresses)),
+      );
+      setPairing(choices.filter(choice => choice !== null));
+    } catch {
+      setNotice("Could not load saved machines for pairing. Try again.");
+    }
+  }, [bridge, info?.thisMacAddresses]);
 
   // A machine header's menu: Edit machine… for a saved SSH machine (a demo machine has none).
   const openHostMenu = useCallback(
@@ -1386,6 +1938,405 @@ export function App() {
 
   // New agent: ⌘N and the sidebar's row open it for the selected pane's workspace, a header's + and its menu for that one.
   const newAgentPlacesNow = useMemo(() => newAgentPlaces(hosts ?? []), [hosts]);
+  const openBrief = (place: NewAgentPlace, folder: string, kind?: string) => {
+    if (!place.local || !fanoutEnabled) return;
+    const repoPath = folder.replace(/\/+$/, "") || "/";
+    const lanes = createDefaultFanoutLanes(fanoutPrefs.worktreeMaxLanes, startableKinds(place.workspaceId));
+    if (kind) lanes[0] = { ...lanes[0]!, agentKind: kind };
+    setNewAgent(null);
+    setSettings(null);
+    setAwayOpen(false);
+    setSearchOpen(false);
+    setFanoutError(null);
+    setSheet({ step: 1, place, brief: {
+      title: "", prompt: "", repoPath, repoName: repoPath.split("/").at(-1) ?? "",
+      hostId: place.hostId, hostLabel: place.hostName, baseBranch: "", lanes,
+      branchPrefix: fanoutPrefs.worktreeBranchPrefix, worktreeFolderPattern: fanoutPrefs.worktreeFolderPattern,
+    } });
+  };
+  const paletteBrief = async () => {
+    const local = newAgentPlacesNow.filter(p => p.local);
+    const place = local.find(p => p.hostId === selectedHost?.id && p.workspaceId === selectedRow?.workspaceID) ?? local[0];
+    if (!place) return setNotice("Open a workspace on This Mac to use worktree fan-out.");
+    const folder = (selectedHost?.id === place.hostId && selectedRow ? selectedRow.cwd : null) ?? place.folder;
+    try {
+      const path = folder || await bridge.pickFolder?.(place.hostId, "");
+      if (path) openBrief(place, path);
+    } catch (error) {
+      setNotice(failureText(error));
+    }
+  };
+  const draft = sheet?.step === 1 ? sheet : null;
+  const draftRepo = draft?.brief.repoPath;
+  const draftHost = draft?.brief.hostId;
+  useEffect(() => {
+    if (!fanoutEnabled || !draftHost || !draftRepo) return;
+    let current = true;
+    void bridge.fanoutPreflight({ hostId: draftHost, repoPath: draftRepo }).then(preflight => {
+      if (!current) return;
+      setSheet(old => old?.step === 1 && old.brief.repoPath === draftRepo
+        ? { ...old, preflight, brief: { ...old.brief, baseBranch: preflight.baseBranch ?? "" } } : old);
+    }, error => { if (current) setFanoutError(failureText(error)); });
+    return () => { current = false; };
+  }, [bridge, draftHost, draftRepo, fanoutEnabled]);
+
+  const updateRun = useCallback((id: string, update: (run: ActiveRun) => ActiveRun) => {
+    setRuns(current => current.map(run => run.id === id ? update(run) : run));
+  }, []);
+  const startFanout = async (brief: FanoutBrief) => {
+    if (!draft?.preflight?.ok || fanoutBusy || !fanoutEnabled) return;
+    const { hostId, workspaceId } = draft.place;
+    const source = hostsRef.current.find(h => h.id === hostId);
+    const startConnection = source?.connection;
+    const startRunConnection = source?.run?.connection;
+    const priorPanes = new Map(
+      (source?.topology?.panes ?? []).map(p => [p.paneID, { terminalID: p.terminalID, arrival: source?.run?.arrivals[p.paneID] }]),
+    );
+    const workspace = source && workspaceBindingOf(source, workspaceId);
+    const available = () => {
+      const host = hostsRef.current.find(h => h.id === hostId);
+      return host?.kind === "local" && workspace && workspaceRefusal(workspace, host) === null &&
+        loadSettingsPreferences(localStore()).worktreeFanoutEnabled;
+    };
+    if (!available()) return setFanoutError("Reopen the brief in a connected workspace on This Mac.");
+    setFanoutBusy("starting");
+    setFanoutError(null);
+    let run: FanoutRun;
+    try {
+      run = await bridge.fanoutCreate(brief);
+    } catch (error) {
+      setFanoutError(failureText(error));
+      return;
+    } finally {
+      setFanoutBusy(null);
+    }
+    setRuns(current => [...current, run]);
+    setSheet(null);
+    let lane0Done = false;
+    let lane0Succeeded = false;
+    let focusedAny = false;
+    let firstReadyPaneId: string | null = null;
+    const startLane = async (lane: FanoutLaneRun) => {
+      const patch = (fields: Partial<BoundLane>) => updateRun(run.id, live => ({
+        ...live, lanes: live.lanes.map(l => l.id === lane.id ? { ...l, ...fields } : l),
+      }));
+      const folder = lane.reportOnly ? run.brief.repoPath : lane.worktreePath;
+      const startId = newStartId();
+      const madeState: { identity: LaneStartIdentity | null; closed: boolean } = { identity: null, closed: false };
+      let shown = false;
+      const unsubscribe = bridge.onNewAgentProgress?.(event => {
+        if (event.startId !== startId || event.type === "step") return;
+        if (event.type === "closed") {
+          madeState.closed = true;
+          madeState.identity = null;
+          patch({ paneId: undefined, startIdentity: undefined });
+          if (lane.index === 0) closedMade(hostId, event.paneId);
+          return;
+        }
+        madeState.closed = false;
+        const createdTerminalID = typeof event.pane.terminalID === "string" ? event.pane.terminalID.trim() : "";
+        const candidate: LaneStartIdentity = {
+          paneId: event.paneId,
+          tabId: event.tabId,
+          workspaceId: event.pane.workspaceID,
+          terminalID: createdTerminalID,
+          ...(startConnection === undefined ? {} : { connection: startConnection }),
+        };
+        madeState.identity = candidate;
+        if (candidate.paneId !== "" && candidate.tabId !== "" && candidate.workspaceId === workspaceId && candidate.terminalID !== "") {
+          patch({ paneId: candidate.paneId, startIdentity: candidate });
+          if (lane.index === 0) {
+            shown = true;
+            focusedAny = true;
+            showMade(hostId, event);
+          }
+        }
+      });
+      try {
+        if (!available()) throw new Error("The local workspace is no longer available.");
+        const result = await bridge.newAgent(hostId, { workspaceId, folder, kind: lane.agentKind }, startId);
+        const { paneId, tabId } = result;
+        if (result.start.type === "shell" || result.start.type === "noAgent") throw new Error(result.summary ?? "Agent did not start.");
+        const madeIdentity = madeState.identity;
+        if (madeState.closed || !paneId || !tabId) throw new Error(result.summary ?? "Could not confirm the lane pane. Brief withheld.");
+        if (
+          madeIdentity !== null &&
+          (madeIdentity.paneId !== paneId ||
+            madeIdentity.tabId !== tabId ||
+            madeIdentity.workspaceId !== workspaceId ||
+            madeIdentity.terminalID === "")
+        ) {
+          throw new Error("Could not verify the newly created pane identity. Brief withheld.");
+        }
+        // New agent refreshes its host before answering. A delayed snapshot must
+        // never turn the brief into shell input or send it into a different tab.
+        const findHost = () => hostsRef.current.find(h => h.id === hostId);
+        if (!findHost()?.topology?.panes.some(p => p.paneID === paneId && p.agent)) {
+          const revision = lists.current;
+          const listed = await bridge.listHosts();
+          if (lists.current === revision) receiveHosts(listed);
+        }
+        const host = findHost();
+        const pane = host?.topology?.panes.find(p => p.paneID === paneId);
+        const agent = host?.topology?.agents.find(a => a.paneID === paneId) ?? null;
+        const liveTerminalID = typeof pane?.terminalID === "string" ? pane.terminalID.trim() : "";
+        const cwd = pane?.foregroundCWD || pane?.cwd;
+        const prior = priorPanes.get(paneId);
+        const liveArrival = host?.run?.arrivals[paneId];
+        const reusedPriorPane =
+          madeIdentity === null &&
+          prior !== undefined &&
+          prior.terminalID === liveTerminalID &&
+          (liveArrival === undefined || liveArrival === prior.arrival);
+        if (
+          !host ||
+          !available() ||
+          (startConnection !== undefined && host.connection !== startConnection) ||
+          (startRunConnection !== undefined && host.run?.connection !== startRunConnection) ||
+          pane?.workspaceID !== workspaceId ||
+          pane.tabID !== tabId ||
+          liveTerminalID === "" ||
+          (madeIdentity !== null && liveTerminalID !== madeIdentity.terminalID) ||
+          (agent?.terminalID !== undefined && agent.terminalID !== "" && agent.terminalID !== liveTerminalID) ||
+          (agent?.tabID !== undefined && agent.tabID !== "" && agent.tabID !== tabId) ||
+          (agent?.workspaceID !== undefined && agent.workspaceID !== "" && agent.workspaceID !== workspaceId) ||
+          reusedPriorPane ||
+          !cwd ||
+          normalizePosixPath(cwd) !== folder ||
+          pane.agent?.toLowerCase() !== lane.agentKind
+        ) {
+          throw new Error(result.summary ?? "Could not confirm the lane agent, terminal, and folder. Brief withheld.");
+        }
+        const binding = runBindingOf(host, paneId, true);
+        if (binding.kind !== lane.agentKind || binding.terminalID !== liveTerminalID || binding.terminalID === "") {
+          throw new Error("The lane agent changed. Brief withheld.");
+        }
+        const finalIdentity: LaneStartIdentity = {
+          paneId,
+          tabId,
+          workspaceId,
+          terminalID: liveTerminalID,
+          ...(host.connection === undefined ? {} : { connection: host.connection }),
+        };
+        const instruction = lane.reportOnly ? "Report only. Do not edit files." : "Commit your changes on this lane's branch.";
+        const text = `Brief: ${brief.prompt}\n\nRole: ${lane.roleName}\n${lane.instruction}\n${instruction} Do not push.`;
+        await bridge.sendToPane(hostId, paneId, text, { ...binding, atPromptOnly: true });
+        const latest = hostsRef.current;
+        updateRun(run.id, live => {
+          const started = {
+            ...live,
+            lanes: live.lanes.map(l => l.id === lane.id ? { ...l, paneId, binding, startIdentity: finalIdentity, status: "working" as const } : l),
+          };
+          return latest.includes(host) ? started : syncFanout(started, latest);
+        });
+        if (firstReadyPaneId === null) firstReadyPaneId = paneId;
+        if (lane.index === 0) {
+          lane0Done = true;
+          lane0Succeeded = true;
+          if (!shown) {
+            focusedAny = true;
+            select(hostId, paneId);
+          }
+        } else if (lane0Done && !lane0Succeeded && !focusedAny) {
+          focusedAny = true;
+          select(hostId, paneId);
+        }
+      } catch (error) {
+        const errorMessage = failureText(error);
+        patch({ status: "error", errorMessage, paneId: undefined, binding: undefined, startIdentity: undefined });
+        setNotice(`${lane.roleName}: ${errorMessage} Work kept at ${folder}.`);
+        if (lane.index === 0) {
+          lane0Done = true;
+          lane0Succeeded = false;
+          if (firstReadyPaneId !== null) {
+            focusedAny = true;
+            select(hostId, firstReadyPaneId);
+          }
+        }
+      } finally {
+        unsubscribe?.();
+      }
+    };
+    // New agent allocates a name from the current agent list. Let each start
+    // refresh that list before launching another lane of the same kind.
+    const starts = new Map<string, Promise<void>>();
+    for (const lane of run.lanes) {
+      const previous = starts.get(lane.agentKind);
+      starts.set(lane.agentKind, previous ? previous.then(() => startLane(lane)) : startLane(lane));
+    }
+  };
+
+  const inspections = useRef(new Map<string, Promise<void>>());
+  const [inspecting, setInspecting] = useState<string[]>([]);
+  const inspectRun = useCallback((run: ActiveRun) => {
+    const runId = run.id;
+    const previous = inspections.current.get(runId);
+    if (!previous) setInspecting(ids => [...ids, runId]);
+    const next = (previous ?? Promise.resolve()).then(async () => {
+      const snapshot = await bridge.fanoutInspect({ hostId: run.brief.hostId, runId });
+      setSheet(old => old?.step === 3 && old.runId === runId ? { ...old, check: undefined, inspectionError: undefined } : old);
+      // Keep the latest pane bindings and statuses, even when a lane finished
+      // or a new snapshot arrived during the git read.
+      updateRun(runId, live => ({
+        ...live, baseSha: snapshot.baseSha, lanes: live.lanes.map(lane => {
+          const stats = snapshot.lanes.find(l => l.id === lane.id);
+          if (!stats) return lane;
+          const { headSha, addedLines, deletedLines, changedFiles, hasBinaryChanges, dirty } = stats;
+          return { ...lane, headSha, addedLines, deletedLines, changedFiles, hasBinaryChanges, dirty };
+        }),
+      }));
+    }).catch(error => {
+      setNotice(failureText(error));
+      setSheet(old => old?.step === 3 && old.runId === runId ? { ...old, check: undefined, inspectionError: failureText(error) } : old);
+    }).finally(() => {
+      if (inspections.current.get(runId) === next) {
+        inspections.current.delete(runId);
+        setInspecting(ids => ids.filter(id => id !== runId));
+      }
+    });
+    inspections.current.set(runId, next);
+  }, [bridge, updateRun]);
+  const mergeRun = sheet?.step === 3 ? runs.find(run => run.id === sheet.runId) : undefined;
+  const lastRuns = useRef<ActiveRun[]>([]);
+  useEffect(() => {
+    if (!fanoutEnabled) return;
+    for (const run of runs) {
+      if (run === mergeRun && (fanoutBusy === "merging" || (sheet?.step === 3 && sheet.result?.ok))) continue;
+      const old = lastRuns.current.find(r => r.id === run.id);
+      if (old && run.lanes.some(l => (l.status === "ready" || l.status === "stopped") &&
+          old.lanes.find(prev => prev.id === l.id)?.status !== l.status)) inspectRun(run);
+    }
+    lastRuns.current = runs;
+  }, [runs, inspectRun, fanoutEnabled, mergeRun, fanoutBusy, sheet]);
+
+  const activeRuns = fanoutEnabled ? runs : [];
+  const liveHostsForStrip = hosts ?? hostsRef.current;
+  const focusedRun = activeRuns.find(run =>
+    run.brief.hostId === selection?.hostId &&
+    run.lanes.some(l => l.paneId === selection.paneId && hasVerifiedLanePane(liveHostsForStrip, run, l))
+  );
+  const openMerge = (run: ActiveRun) => {
+    setFanoutError(null);
+    setSheet({ step: 3, runId: run.id });
+    inspectRun(run);
+  };
+  const closeFanout = useCallback(() => {
+    if (fanoutBusy === "starting" || fanoutBusy === "merging") return;
+    if (mergeRun && sheet?.step === 3 && sheet.result?.ok) {
+      const merged = sheet.result.mergedBranches;
+      setRuns(current => current.flatMap(run => {
+        if (run.id !== mergeRun.id) return [run];
+        const lanes = run.lanes.filter(l => !merged.includes(l.branch));
+        return lanes.some(l => !l.reportOnly) ? [{ ...run, lanes, mergedBranches: [...run.mergedBranches, ...merged] }] : [];
+      }));
+    }
+    setSheet(null);
+    setFanoutError(null);
+  }, [fanoutBusy, mergeRun, sheet]);
+  useEffect(() => {
+    if (!fanoutEnabled && sheet) closeFanout();
+  }, [fanoutEnabled, sheet, closeFanout]);
+  useEffect(() => {
+    if (!fanoutOpen) return;
+    const dialog = fanoutDialog.current;
+    dialog?.showModal();
+    dialog?.querySelector("textarea")?.focus();
+    return () => dialog?.close();
+  }, [fanoutOpen]);
+  useEffect(() => {
+    if (!fanoutOpen) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (!isStopKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeFanout();
+    };
+    window.addEventListener("keydown", dismiss, true);
+    return () => window.removeEventListener("keydown", dismiss, true);
+  }, [fanoutOpen, closeFanout]);
+
+  const hasLanePane = (run: ActiveRun, lane: BoundLane) => hasVerifiedLanePane(hostsRef.current, run, lane);
+  const visitLane = (run: ActiveRun, id: string, tab?: MainTab) => {
+    const lane = run.lanes.find(l => l.id === id);
+    if (!lane?.paneId || !hasLanePane(run, lane)) {
+      const message = lane?.errorMessage ?? "This lane has no open pane.";
+      if (fanoutOpen) setFanoutError(message);
+      else setNotice(message);
+      return;
+    }
+    if (fanoutOpen) closeFanout();
+    if (selectionRef.current?.hostId === run.brief.hostId && selectionRef.current.paneId === lane.paneId) {
+      if (tab) pickTab(tab);
+      return;
+    }
+    if (tab === "changes") openAgentChanges(run.brief.hostId, lane.paneId);
+    else if (tab === "chat") openInChat(run.brief.hostId, lane.paneId);
+    else select(run.brief.hostId, lane.paneId);
+  };
+  const stopLanes = (run: ActiveRun) => {
+    for (const lane of run.lanes) {
+      if (!lane.paneId || lane.status !== "working" || !lane.binding || !lane.startIdentity) continue;
+      const host = laneHost(hostsRef.current, run.brief.hostId, lane);
+      if (!host) continue;
+      const agent = host.topology?.agents.find(a => a.paneID === lane.paneId) ?? null;
+      if (agent?.inputPending === true) continue;
+      const binding = stopBindingOf(host, lane.paneId, agentName(lane.agentKind));
+      if (
+        binding.terminalID === "" ||
+        binding.terminalID !== lane.startIdentity.terminalID ||
+        binding.kind !== lane.agentKind ||
+        binding.episode.status !== "working"
+      ) {
+        continue;
+      }
+      const boundRun =
+        lane.binding.run ??
+        (host.run === undefined ? undefined : { connection: host.run.connection, arrival: host.run.arrivals[lane.paneId] ?? 0 });
+      const guard: StopRunGuard = {
+        connection: binding.connection,
+        ...(boundRun === undefined ? {} : { run: boundRun }),
+        terminalID: binding.terminalID,
+        kind: binding.kind,
+        session: binding.session,
+        episode: { status: "working", seq: binding.episode.seq, since: binding.episode.since },
+      };
+      void bridge.stopAgent(host.id, lane.paneId, binding, guard).then(note => {
+        if (note) setNotice(note);
+      }, error => setNotice(failureText(error)));
+    }
+  };
+  const dismissRun = useCallback(async (run: ActiveRun) => {
+    if (fanoutBusy === "starting" || fanoutBusy === "merging") return;
+    await bridge.fanoutInspect({ hostId: run.brief.hostId, runId: run.id, dismiss: true }).catch(() => undefined);
+    setRuns(current => current.filter(candidate => candidate.id !== run.id));
+    setSheet(old => old?.step === 3 && old.runId === run.id ? null : old);
+    setFanoutError(null);
+  }, [bridge, fanoutBusy]);
+  const checkOrMerge = async (targets?: readonly FanoutMergeLaneTarget[], binding?: FanoutMergeCheckBinding, cleanup?: boolean) => {
+    if (!mergeRun || sheet?.step !== 3 || fanoutBusy || inspections.current.has(mergeRun.id) || sheet.result?.ok || sheet.inspectionError) return;
+    setFanoutError(null);
+    const activeRunId = mergeRun.id;
+    try {
+      if (mergeRun.lanes.some(l => l.status === "starting" || l.status === "working")) {
+        throw new Error("Wait for the working lanes to finish before checking or merging.");
+      }
+      const request = mergeRequest(mergeRun, targets, binding);
+      if (cleanup === undefined) {
+        setFanoutBusy("checking");
+        const check = await bridge.fanoutCheckMerge(request);
+        setSheet(old => old?.step === 3 && old.runId === activeRunId ? { ...old, check, result: undefined, message: undefined } : old);
+      } else {
+        if (!sheet.check?.ok) return;
+        setFanoutBusy("merging");
+        const result = await bridge.fanoutMergeBack({ ...request, cleanupAfterMerge: cleanup });
+        setSheet(old => old?.step === 3 && old.runId === activeRunId ? { ...old, result, check: undefined, message: undefined } : old);
+      }
+    } catch (error) {
+      setSheet(old => old?.step === 3 && old.runId === activeRunId ? { ...old, check: undefined, result: undefined, message: failureText(error) } : old);
+    } finally {
+      setFanoutBusy(null);
+    }
+  };
   const openNewAgent = useCallback(
     (wanted: { hostId: string; workspaceId: string } | null, folder?: string, exact = false) => {
       setRowMenu(null);
@@ -1447,10 +2398,18 @@ export function App() {
           { label: "Split down", disabledReason: refusal, onSelect: () => void paneAction(hostId, { type: "split", paneId, direction: "down", binding: target.binding }) },
           { label: "New agent to the right…", disabledReason: refusal, onSelect: () => newAgentThere("right") },
           { label: "New agent below…", disabledReason: refusal, onSelect: () => newAgentThere("down") },
+          // Herdr's own zoom, for every Herdr client (its TUI, the phone): apart from this window's Focus tile.
+          ...(target.tabPanes < 2
+            ? []
+            : [
+                layoutStore.layoutFor(hostId, target.binding.tabId)?.zoomed === true
+                  ? { label: "Unzoom in Herdr", onSelect: () => zoomPane(paneId, false) }
+                  : { label: "Zoom in Herdr", onSelect: () => zoomPane(paneId, true) },
+              ]),
         ],
       });
     },
-    [splitTargetOf, paneAction],
+    [splitTargetOf, paneAction, zoomPane],
   );
   const openWorkspaceMenu = useCallback(
     (hostId: string, workspaceId: string, x: number, y: number) => {
@@ -1651,6 +2610,9 @@ export function App() {
         } else if (command.open) openSettings(command.section);
         else closeSettings(true);
         break;
+      case "usage":
+        setUsageOpen(command.open);
+        break;
       case "start-new-agent": {
         setNewAgent(null);
         // Its pane opens once made (the start carries on), else with the answer.
@@ -1691,22 +2653,119 @@ export function App() {
     void document.fonts.ready.then(afterPaint).then(() => bridge.appCommandDone(RENDERER_READY));
   }, [hosts, info, bridge]);
 
+  // Dynamic window title reflecting the active pane, workspace, or overlay screen.
+  useEffect(() => {
+    let title = "Adari";
+    if (settings !== null) {
+      title = "Settings · Adari";
+    } else if (overviewShown) {
+      title = "Changes · Adari";
+    } else if (awayOpen) {
+      title = "While You Were Away · Adari";
+    } else if (searchOpen) {
+      title = "Search · Adari";
+    } else if (selectedRow !== null) {
+      title =
+        selectedRow.workspaceLabel !== ""
+          ? `${selectedRow.name} · ${selectedRow.workspaceLabel} · Adari`
+          : `${selectedRow.name} · Adari`;
+    }
+    if (typeof document !== "undefined") document.title = title;
+    bridge.setWindowTitle?.(title);
+  }, [bridge, settings, overviewShown, awayOpen, searchOpen, selectedRow]);
+
+  const jumpTargets = useMemo(
+    () =>
+      visibleSidebarJumpTargets(sidebar, {
+        grouping: sidebarPrefs.grouping,
+        pinnedPaneKeys: sidebarPrefs.pinnedPaneKeys,
+        pinnedFolded,
+        foldedHosts,
+        foldedProjects,
+        collapsed: sidebarCollapsed,
+      }),
+    [sidebar, sidebarPrefs.grouping, sidebarPrefs.pinnedPaneKeys, pinnedFolded, foldedHosts, foldedProjects, sidebarCollapsed],
+  );
+  const jumpHints = useMemo<ReadonlyMap<string, number> | undefined>(() => {
+    if (!cmdHoldActive || sidebarCollapsed || paletteOpen || settings !== null) return undefined;
+    const map = new Map<string, number>();
+    const skipTileDigits = tiles !== null;
+    for (let i = 0; i < jumpTargets.length; i += 1) {
+      const num = i + 1;
+      if (skipTileDigits && num <= 4) continue;
+      map.set(jumpTargets[i]!.key, num);
+    }
+    return map.size > 0 ? map : undefined;
+  }, [cmdHoldActive, sidebarCollapsed, paletteOpen, settings, tiles, jumpTargets]);
+
+  // ⌘K (Ctrl+K): global quick-jump palette (outside terminal focus); ⇧⌘↩ (Ctrl+Shift+Enter): send or approve and jump to next waiting agent;
   // ⌘J (Ctrl+J): the open pane's terminal drawer; ⇧⌘J (Ctrl+Shift+J): the next pane needing you. ⌘F (Ctrl+F): search. ⇧⌘F (Ctrl+Shift+F): search conversations. ⌘N (Ctrl+N): New agent.
+  const jumpToWaiting = useCallback(() => {
+    const next = nextNeedsYou({ ...sidebar, needsYou: connectedWaiting }, selectedKey);
+    if (next !== null) select(next.hostId, next.row.paneID);
+  }, [sidebar, connectedWaiting, selectedKey, select]);
+
+  const newAgentOpen = newAgent !== null;
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       // An open rename field owns every key (none taken here, so it gets them all).
       if (keyOwners.any()) return;
+      const mac = info?.platform === "darwin";
       // ⌘, (Ctrl+,): Settings, and again back to the pane (taken before the terminal sees it).
-      if (isSettingsShortcut(event, info?.platform === "darwin")) {
+      if (isSettingsShortcut(event, mac)) {
         event.preventDefault();
         event.stopPropagation();
         toggleSettings("key");
         return;
       }
-      // While tiles show: ⌘1–⌘4 a tile by its place, ⌃⌘ arrows the neighbouring one (taken before the terminal sees them;
-      // not while Settings covers them).
-      const shown = settingsRef.current === null ? tilesRef.current : null;
-      const tileKey = shown === null ? null : tileShortcut(event, info?.platform === "darwin");
+      // ⌘B (Ctrl+B off Mac outside terminal): collapse/expand the sidebar.
+      if ((isToggleSidebarShortcut(event, mac) && (mac || !focusInTerminal())) ||
+          (mac && event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey && event.key === "\\")) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSidebarCollapsed((collapsed) => !collapsed);
+        return;
+      }
+      // ⌘Z (Ctrl+Z): undo recent Snooze or Settle within the 5-second grouped window when focus is not in an editable target.
+      const modOnly = mac
+        ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+        : event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+      if (
+        modOnly &&
+        event.key.toLowerCase() === "z" &&
+        triageUndoRef.current !== null &&
+        settingsRef.current === null &&
+        !paletteOpen &&
+        !escapeOwners.any() &&
+        !isBlockedFocusTarget(typeof document === "undefined" ? null : document.activeElement)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        handleUndoTriage();
+        return;
+      }
+      // F6 / ⇧F6: the next or previous region, taken before the terminal sees it (it leaves a terminal too).
+      // Over Settings, a dialog or a menu it moves nothing, and is still the window's.
+      const region = regionShortcut(event);
+      if (region !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.isComposing && settingsRef.current === null && !paletteOpen && !escapeOwners.any()) regions?.move(region);
+        return;
+      }
+      // ⌥⌘↩: Focus tile and back, while the main area shows a pane (held down, it toggles once; with
+      // View › Focus Tile's same press, once). Taken before a message box, whose Return would send.
+      if (isFocusTileShortcut(event, mac)) {
+        if (settingsRef.current !== null || paletteOpen || !mainShowsPane.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && focusTileGate.take("key", Date.now())) toggleFocusTile();
+        return;
+      }
+      // While tiles show: ⌘1-⌘4 a tile by its place, ⌃⌘ arrows the neighbouring one (taken before the terminal sees them;
+      // not while Settings or CommandPalette covers them). While a tile fills the area, they move which one does.
+      const shown = settingsRef.current === null && !paletteOpen ? tilesRef.current : null;
+      const tileKey = shown === null ? null : tileShortcut(event, mac);
       if (shown !== null && tileKey !== null) {
         const target = tileKey.type === "tile" ? (shown.tiles[tileKey.index]?.paneId ?? null) : neighbourTile(shown.tiles, shown.focusedPaneId, tileKey.direction);
         if (tileKey.type === "tile" && target === null) return;
@@ -1715,31 +2774,194 @@ export function App() {
         if (target !== null) focusTile(target, true);
         return;
       }
-      const shortcut = appShortcut(event, info?.platform === "darwin");
+      // ⌘1..⌘9: jump directly to visible sidebar rows once the Cmd-hold hints are showing
+      // (disabled when sidebar is collapsed, skipping 1..4 when split tiles own them, and leaving quick Cmd+digit chords untouched).
+      const jumpDigit =
+        cmdHoldActiveRef.current && !sidebarCollapsed && settingsRef.current === null && !paletteOpen && !escapeOwners.any()
+          ? sidebarJumpDigit(event, mac)
+          : null;
+      if (jumpDigit !== null && (shown === null || jumpDigit >= 5)) {
+        const target = jumpTargets[jumpDigit - 1];
+        if (target !== undefined) {
+          event.preventDefault();
+          event.stopPropagation();
+          select(target.hostId, target.paneId);
+          setCmdHoldActive(false);
+          return;
+        }
+      }
+      if (mac && settingsRef.current === null && !paletteOpen && !usageOpen && !escapeOwners.any() && !event.isComposing) {
+        if (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowDown") {
+          event.preventDefault();
+          event.stopPropagation();
+          jumpToWaiting();
+          return;
+        }
+        // Split tiles and held-key sidebar hints keep their own number shortcuts.
+        const digit = sidebarJumpDigit(event, mac);
+        if (!shown && mainShowsPane.current && selectedRow?.isAgent && digit !== null && digit <= 3) {
+          event.preventDefault();
+          event.stopPropagation();
+          pickTab(digit === 1 ? "chat" : digit === 2 ? "terminal" : "changes");
+          return;
+        }
+      }
+      const shortcut = appShortcut(event, mac);
       if (shortcut === null) return;
+
+      if (shortcut === "search") {
+        // Inside terminal focus: let TerminalView open its in-buffer FindBar.
+        if (focusInTerminal()) return;
+        // Never steal Cmd+F into a covered Chat or sidebar while Settings, Command Palette, Usage, PictureViewer, or a modal owns overlays.
+        if (settingsRef.current !== null || paletteOpen || usageOpen) return;
+        const inFindBar =
+          typeof document !== "undefined" &&
+          (document.activeElement as { closest?: (selector: string) => unknown } | null)?.closest?.(".qol-find-bar") != null;
+        if (escapeOwners.any() && !inFindBar) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const inSidebar =
+          typeof document !== "undefined" &&
+          (document.activeElement as { closest?: (selector: string) => unknown } | null)?.closest?.(".sb") != null;
+        if (
+          !inSidebar &&
+          mainShowsPane.current &&
+          selectedHost !== null &&
+          selectedRow !== null &&
+          selectedRow.isAgent &&
+          tab === "chat" &&
+          chatFindBus.open(draftKey(selectedHost.id, selectedRow.paneID))
+        ) {
+          return;
+        }
+        if (!sidebarCollapsed) setSearch((current) => current ?? "");
+        return;
+      }
+
+      if (shortcut === "commandPalette") {
+        if (paletteOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          closePalette(true);
+          return;
+        }
+        // Outside terminal focus: open the global quick-jump command palette.
+        if (focusInTerminal()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openPalette();
+        return;
+      }
+
+      if (shortcut === "triageNext") {
+        if (
+          newAgentOpen ||
+          paletteOpen ||
+          settingsRef.current !== null ||
+          usageOpen ||
+          escapeOwners.any() ||
+          !mainShowsPane.current ||
+          selectedHost === null ||
+          selectedRow === null
+        ) {
+          return;
+        }
+        if (focusInTerminal() || focusInDrawer()) return;
+        const paneDraftKey = draftKey(selectedHost.id, selectedRow.paneID);
+        const draft = composerDrafts.get(paneDraftKey);
+        const composerText = draft.recalled ?? draft.text;
+        const hasContent = composerText.trim() !== "" || draft.chips.some(isSendable);
+        const inComposer = focusInComposer();
+
+        const jumpNextWaiting = (): void => {
+          const next = nextNeedsYou({ ...sidebar, needsYou: connectedWaiting }, selectedKey);
+          if (next !== null && next.key !== selectedKey) select(next.hostId, next.row.paneID);
+        };
+
+        if (inComposer && hasContent && !draft.sending) {
+          event.preventDefault();
+          event.stopPropagation();
+          const active = typeof document === "undefined" ? null : (document.activeElement as { closest?: (selector: string) => Element | null } | null);
+          const sendButton = (active?.closest?.(".cmp")?.querySelector?.('button.send.on[aria-label="Send"]') ??
+            (typeof document === "undefined" ? null : document.querySelector('.chat-area .cmp button.send.on[aria-label="Send"]'))) as HTMLButtonElement | null;
+          sendButton?.click();
+          jumpNextWaiting();
+          return;
+        }
+
+        if (!hasContent && selectedHost.state === "connected") {
+          const prompt = needsCards.forPane(selectedHost.id, selectedRow.paneID);
+          const shownCard = needsCardShown(selectedRow, prompt);
+          const cardState = needsCards.card(selectedHost.id, selectedRow.paneID);
+          const match = prompt === null || prompt.reading === null ? null : readingMatch(prompt.reading);
+          const startScreen = startScreenOf(selectedHost, selectedRow.paneID);
+          if (shownCard && startScreen === null && !cardState.busy && cardState.sent === null && match !== null) {
+            const idx = needsCards.selection(selectedHost.id, selectedRow.paneID, match, firstCardSelection(match));
+            const approval = safePrimaryApproval(match, idx);
+            if (approval !== null) {
+              event.preventDefault();
+              event.stopPropagation();
+              void needsCards.answer(bridge, selectedHost, selectedRow.paneID, selectedRow.kind, match, approval);
+              jumpNextWaiting();
+            }
+          }
+        }
+        return;
+      }
+
       // Taken here, before the terminal sees it (ghostty-web's encoder ignores defaultPrevented,
       // so ⇧⌘N typed n and Ctrl+Shift+N sent Ctrl+N), as the tile keys above are.
       event.preventDefault();
       event.stopPropagation();
       if (shortcut === "nextNeedsYou") {
-        const next = nextNeedsYou(sidebar, selectedKey);
-        if (next !== null) select(next.hostId, next.row.paneID);
+        jumpToWaiting();
       } else if (shortcut === "toggleTerminal") {
         // The open pane's terminal drawer (once, with View › Terminal's same press).
         if (drawerGate.take("key", Date.now())) toggleDrawer();
-      } else if (shortcut === "search") {
-        setSearch((current) => current ?? "");
       } else if (shortcut === "searchConversations") {
         openConversations(null);
       } else if (shortcut === "newWorkspace") {
         openNewWorkspace();
+      } else if (shortcut === "openUsage") {
+        setUsageOpen(true);
       } else {
         openNewAgent(null);
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [info, sidebar, selectedKey, select, openNewAgent, openNewWorkspace, openConversations, focusTile, toggleSettings, toggleDrawer, drawerGate]);
+  }, [
+    info,
+    bridge,
+    hosts,
+    sidebar,
+    connectedWaiting,
+    selectedHost,
+    selectedRow,
+    selectedKey,
+    newAgentOpen,
+    paletteOpen,
+    openPalette,
+    closePalette,
+    select,
+    openNewAgent,
+    openNewWorkspace,
+    openConversations,
+    focusTile,
+    toggleSettings,
+    toggleDrawer,
+    drawerGate,
+    regions,
+    focusTileGate,
+    toggleFocusTile,
+    jumpTargets,
+    jumpToWaiting,
+    pickTab,
+    sidebarCollapsed,
+    usageOpen,
+    tab,
+    handleUndoTriage,
+  ]);
 
   viewHandler.current = (command: ViewCommand) => {
     // The native menu's commands wait while a rename field is open.
@@ -1749,6 +2971,12 @@ export function App() {
     // View › Terminal (⌘J), the open pane's terminal drawer.
     else if (command === "toggle-terminal") {
       if (drawerGate.take("menu", Date.now())) toggleDrawer();
+    }
+    // View › Focus Tile (⌥⌘↩, once with the key's same press) and Restore Split, while the main area shows a pane.
+    else if (command === "focus-tile") {
+      if (mainShowsPane.current && focusTileGate.take("menu", Date.now())) toggleFocusTile();
+    } else if (command === "restore-split") {
+      if (mainShowsPane.current) restoreSplit();
     }
     // The View menu's While You Were Away and What Each Agent Changed.
     else if (command === "open-away") {
@@ -1760,6 +2988,7 @@ export function App() {
       setSearchOpen(false);
       setOverviewShown(true);
     }
+    else if (command === "open-usage") setUsageOpen(true);
     else if (command === "toggle-changes") {
       if (overviewShown || awayOpen || searchOpen || selectedRow === null) return;
       const next = changesToggled(tab, selectedRow.isAgent, changesCovered);
@@ -1770,10 +2999,13 @@ export function App() {
   // Each text field taking the focus (the terminal, the Composer) is where a rename
   // field gives the keyboard back after Return or Esc.
   useEffect(() => {
-    const noted = (event: FocusEvent): void => focusReturn.noted(event.target);
+    const noted = (event: FocusEvent): void => {
+      focusReturn.noted(event.target);
+      regions?.noted(event.target);
+    };
     window.addEventListener("focusin", noted, true);
     return () => window.removeEventListener("focusin", noted, true);
-  }, []);
+  }, [regions]);
 
   // Escape leaves the away screen and the search screen (there it is not Stop).
   useEscapeOwner(awayOpen || searchOpen);
@@ -1788,9 +3020,196 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [awayOpen, searchOpen]);
 
+  // Esc while a tile fills the area brings the split back, last of all: never while something on top owns
+  // Esc (a menu, a dialog, the box over the terminal, a picture), never from a terminal (Esc is its
+  // program's), and never when another handler took the key (Stop in a working agent's box or Chat, a
+  // take-back): it looks once the key's own handlers have all run.
+  const filled = tiles !== null && tiles.maximizedPaneId !== null;
+  useEffect(() => {
+    if (!filled || typeof window.addEventListener !== "function") return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing || event.repeat) return;
+      if (event.defaultPrevented || escapeOwners.any() || keyOwners.any() || settingsRef.current !== null || !mainShowsPane.current) return;
+      if (focusInTerminal() || focusInDrawer()) return;
+      setTimeout(() => {
+        if (!event.defaultPrevented) restoreSplit();
+      }, 0);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [filled, restoreSplit]);
+
   // ⌘J acts only while the main area shows a pane (not a screen over it: Changes,
   // away, search, New agent, or Settings, whose page hides the pane and its drawer until it closes).
   mainShowsPane.current = !overviewShown && !awayOpen && !searchOpen && made === null && settings === null;
+
+  const macPlatform = info?.platform === "darwin";
+  const quickJumpCandidates = useMemo(
+    () =>
+      !paletteOpen
+        ? []
+        : buildQuickJumpCandidates(hosts ?? [], {
+            nowUnixMs: now,
+            seenDone,
+            drawerShells,
+            needsPills,
+            pinnedPaneKeys: sidebarPrefs.pinnedPaneKeys,
+          }),
+    [paletteOpen, hosts, now, seenDone, drawerShells, needsPills, sidebarPrefs.pinnedPaneKeys],
+  );
+  const paletteActions = useMemo<CommandPaletteAction[]>(() => {
+    const waitingCount = connectedWaiting.length;
+    const actions: CommandPaletteAction[] = [
+      {
+        id: "jump-next-waiting",
+        label: "Jump to next waiting agent",
+        subtitle: waitingCount > 0 ? `${waitingCount} waiting across connected hosts` : "No waiting agents right now",
+        shortcut: macPlatform ? "⇧⌘J" : "Ctrl+Shift+J",
+        keywords: ["triage", "needs you", "approval", "waiting", "next"],
+        onRun: jumpToWaiting,
+      },
+      {
+        id: "toggle-sidebar",
+        label: sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar",
+        subtitle: "Toggle the left sidebar for more reading width",
+        shortcut: macPlatform ? "⌘B" : "Ctrl+B",
+        keywords: ["sidebar", "collapse", "toggle", "panel", "hide", "show"],
+        active: sidebarCollapsed,
+        onRun: () => setSidebarCollapsed((collapsed) => !collapsed),
+      },
+      {
+        id: "focus-tile",
+        label: tiles?.maximizedPaneId != null ? "Restore Split Layout" : "Focus Tile",
+        subtitle: "Expand the focused split pane to fill the main area",
+        shortcut: macPlatform ? "⌥⌘↩" : "Ctrl+Alt+Enter",
+        keywords: ["split", "zoom", "maximize", "focus", "tile"],
+        active: tiles?.maximizedPaneId != null,
+        onRun: () => toggleFocusTile(),
+      },
+      {
+        id: "new-agent",
+        label: "New Agent",
+        subtitle: "Start a new coding agent in a workspace",
+        shortcut: macPlatform ? "⌘N" : "Ctrl+N",
+        keywords: ["start", "launch", "claude", "codex", "agent"],
+        onRun: () => openNewAgent(null),
+      },
+      {
+        id: "new-workspace",
+        label: "New Workspace",
+        subtitle: "Create a new Herdr workspace on a connected machine",
+        shortcut: macPlatform ? "⇧⌘N" : "Ctrl+Shift+N",
+        keywords: ["workspace", "folder", "project", "create"],
+        onRun: () => openNewWorkspace(),
+      },
+      {
+        id: "pair-phone",
+        label: "Pair iPhone or iPad",
+        subtitle: "Scan a QR code to add remote machines in Adari",
+        keywords: ["ios", "qr", "pairing", "mobile", "ssh"],
+        onRun: openPairing,
+      },
+      {
+        id: "open-usage",
+        label: "Open Usage & Quotas",
+        subtitle: "Runway for every quota window on every machine",
+        shortcut: macPlatform ? "⇧⌘U" : "Ctrl+Shift+U",
+        keywords: ["usage", "quota", "limits", "deck"],
+        onRun: () => setUsageOpen(true),
+      },
+      {
+        id: "open-settings",
+        label: "Open Settings",
+        subtitle: "Machines, chat, uploads, appearance, notifications, and updates",
+        shortcut: settingsKey(macPlatform),
+        keywords: ["preferences", "config", "machines"],
+        onRun: () => openSettings(),
+      },
+      {
+        id: "toggle-terminal-drawer",
+        label: "Toggle Terminal Drawer",
+        subtitle: "Open or hide the shell drawer under the current agent",
+        shortcut: macPlatform ? "⌘J" : "Ctrl+J",
+        keywords: ["terminal", "shell", "drawer"],
+        onRun: () => toggleDrawer(),
+      },
+      {
+        id: "check-machines",
+        label: "Check Machines",
+        subtitle: "Reconnect or refresh offline machines",
+        keywords: ["retry", "reconnect", "ssh", "host", "machine", "refresh"],
+        onRun: () => {
+          const targets = (hosts ?? []).filter((host) => host.state !== "connected" || host.id === selectedHost?.id);
+          for (const host of targets) {
+            void bridge.retryHost(host.id).then(receiveHosts, () => undefined);
+          }
+          setNotice(targets.length > 0 ? `Checking ${targets.length === 1 ? targets[0]!.name : `${targets.length} machines`}…` : "All machines connected.");
+        },
+      },
+      {
+        id: "reload-window",
+        label: "Reload Window",
+        subtitle: "Reload the Adari interface and reattach active panes",
+        keywords: ["reload", "refresh", "restart", "window"],
+        onRun: () => {
+          if (bridge.reloadWindow !== undefined) bridge.reloadWindow();
+          else if (typeof window !== "undefined") window.location.reload();
+        },
+      },
+      {
+        id: "group-by-host",
+        label: "Group Sidebar by Host",
+        subtitle: "Organize panes by machine and workspace",
+        keywords: ["sidebar", "group", "host", "machine", "projects"],
+        active: sidebarPrefs.grouping === "host",
+        onRun: () => {
+          handleSetGrouping("host");
+          setMode("projects");
+        },
+      },
+      {
+        id: "group-by-status",
+        label: "Group Sidebar by Status",
+        subtitle: "Organize panes by Needs you, Working, Done, and Idle",
+        keywords: ["sidebar", "group", "status", "priority"],
+        active: sidebarPrefs.grouping === "status",
+        onRun: () => {
+          handleSetGrouping("status");
+          setMode("priority");
+        },
+      },
+      {
+        id: "group-by-project",
+        label: "Group Sidebar by Project",
+        subtitle: "Organize panes across machines by folder name",
+        keywords: ["sidebar", "group", "project", "folder"],
+        active: sidebarPrefs.grouping === "project",
+        onRun: () => handleSetGrouping("project"),
+      },
+    ];
+    return actions;
+  }, [
+    macPlatform,
+    connectedWaiting,
+    jumpToWaiting,
+    sidebarCollapsed,
+    tiles,
+    hosts,
+    selectedHost,
+    selectedKey,
+    select,
+    toggleFocusTile,
+    openNewAgent,
+    openNewWorkspace,
+    openPairing,
+    openSettings,
+    toggleDrawer,
+    bridge,
+    receiveHosts,
+    sidebarPrefs.grouping,
+    handleSetGrouping,
+    setMode,
+  ]);
 
   if (hosts === null || info === null) return <div className="app" />;
 
@@ -1818,6 +3237,9 @@ export function App() {
       state,
       shells: shellViews,
       needsYou: shellViews.some((shell) => shell.needsYou),
+      review: shown && shellReview?.key === key
+        ? { ...shellReview, dismiss: () => { drawerRequestGen.current += 1; setShellReview(null); } }
+        : undefined,
       opening: drawerOpening.has(key),
       note: drawerNotes[key] ?? null,
       folder: drawerFolderOf(host, row),
@@ -1832,13 +3254,52 @@ export function App() {
       onDismissNote: () => setDrawerNote(key, null),
     };
   };
-  // The agents whose update is ready (UpdateMark), listed in Settings › Updates.
-  const updateReady: UpdateReadyPane[] = settings !== "updates" ? [] : updateReadyPanes(hosts);
+  // The agents whose update is ready (UpdateMark), listed in Settings › Agents and the legacy Updates section.
+  const updateReady: UpdateReadyPane[] = settings === "agents" || settings === "updates" ? updateReadyPanes(hosts) : [];
+
+  const draftKinds = draft ? Array.from(new Set([...startableKinds(draft.place.workspaceId), ...draft.brief.lanes.map(l => l.agentKind)])) : [];
+  const readings = draft && fanoutUsage
+    ? launcherQuotas(fanoutUsage.snapshot, fanoutUsage.prefs, "this-mac", draftKinds, {}, quotaTime) : [];
+  const withRunStrip = (pane: React.ReactNode) => {
+    const lane = focusedRun?.lanes.find(l => l.paneId === selection?.paneId && hasVerifiedLanePane(liveHostsForStrip, focusedRun, l));
+    if (!focusedRun || !lane) return pane;
+    return (
+      <div className="main">
+        <FanoutRunStrip
+          run={focusedRun}
+          selectedLaneId={lane.id}
+          active={!fanoutOpen && !settingsShown && !paletteOpen && !usageOpen && !newAgent && !newWorkspace && !closing && !rowMenu && !picker && !hostDialog && !pairing && !askingHost}
+          onSelectLane={id => visitLane(focusedRun, id)}
+          onOpenChat={id => visitLane(focusedRun, id, "chat")}
+          onOpenReport={id => visitLane(focusedRun, id, "chat")}
+          onOpenReview={id => visitLane(focusedRun, id, "changes")}
+          onStopAll={() => stopLanes(focusedRun)}
+          onOpenMergeBack={() => openMerge(focusedRun)}
+        />
+        {lane.errorMessage && <div className="fo-preflight-err" role="alert">{lane.errorMessage}</div>}
+        {pane}
+      </div>
+    );
+  };
+  const groupFor = (run: ActiveRun) => ({
+    id: run.id, title: run.brief.title, count: run.lanes.length,
+    open: () => {
+      const first = run.lanes.find(l => hasLanePane(run, l));
+      if (first) visitLane(run, first.id);
+      else openMerge(run);
+    },
+    ...(canDismissRun(run) ? { dismiss: () => void dismissRun(run) } : {}),
+  });
 
   return (
     <div className={settings === null ? "app" : "app settings-open"}>
       <Sidebar
+        fanoutOpen={fanoutOpen}
+        fanoutGroups={activeRuns.map(groupFor)}
         sidebar={sidebar}
+        onNextWaiting={jumpToWaiting}
+        waitingCount={connectedWaiting.length}
+        nextWaitingKey={info.platform === "darwin" ? "⌥⌘↓" : "Ctrl+Shift+J"}
         selectedKey={selectedKey}
         shownKeys={shownKeys}
         search={search}
@@ -1855,10 +3316,31 @@ export function App() {
         onToggleExpanded={(hostId, workspaceId) => setFoldState((state) => fold.toggleExpanded(state, workspaceId, hostId))}
         onToggleSection={(kind: SidebarPrioritySectionKind) => setFoldState((state) => fold.toggleSection(state, kind))}
         onSearch={setSearch}
+        onPairPhone={openPairing}
         onAddHost={() => setHostDialog({ editing: null })}
         onOpenSettings={() => toggleSettings("button")}
         settingsOpen={settings !== null}
         settingsKey={settingsKey(info.platform === "darwin")}
+        onOpenUsage={() => setUsageOpen((open) => !open)}
+        usageOpen={usageOpen}
+        grouping={sidebarPrefs.grouping}
+        onGrouping={handleSetGrouping}
+        pinnedPaneKeys={sidebarPrefs.pinnedPaneKeys}
+        onTogglePin={handleTogglePin}
+        onOpenPalette={() => openPalette()}
+        onOpenPorts={() => openPalette(">ports ")}
+        paletteKey={info.platform === "darwin" ? "⌘K" : "Ctrl+K"}
+        jumpHints={jumpHints}
+        triage={triage}
+        onSnoozePane={handleSnoozePane}
+        onWakePane={handleWakePane}
+        onSettlePane={handleSettlePane}
+        onUnsettlePane={handleUnsettlePane}
+        collapsed={sidebarCollapsed}
+        pinnedFolded={pinnedFolded}
+        onTogglePinnedFolded={() => setPinnedFolded((folded) => !folded)}
+        foldedProjects={foldedProjects}
+        onToggleProjectGroup={toggleProjectGroup}
         updatePill={shownPill === null ? null : <UpdatePill pill={shownPill} onAction={updateAction} />}
         onNewAgent={openNewAgent}
         onWorkspaceMenu={openWorkspaceMenu}
@@ -1924,28 +3406,53 @@ export function App() {
           }}
           onOpenShell={() => setMade(null)}
         />
-      ) : selectedHost !== null && selectedRow !== null && tiles !== null ? (
+      ) : selectedHost !== null && selectedRow !== null ? withRunStrip(
+        // One pane area for one tile or several (split/SplitView.tsx): the same keyed tiles whatever the tab does,
+        // so no Chat or terminal is made again going between one pane and a split, or filling the area and back.
         <SplitView
           host={selectedHost}
           title={tabTitle(selectedHost, selectedRow)}
-          tiles={oneChangesTile(
-            tiles.tiles.map((tile): TileEntry => {
-              const row = findRow(hosts, selectedHost.id, tile.paneId, { nowUnixMs: now, seenDone });
-              return {
-                paneId: tile.paneId,
-                index: tile.index,
-                frame: tile.frame,
-                row,
-                view: row === null ? "terminal" : views.view(selectedHost.id, row),
-                drawerOpen: row !== null && row.isAgent && drawers.state(selectedHost.id, row.paneID).open,
-                drawerNeedsYou: row !== null && row.isAgent && drawerNeedsYou(selectedHost, row.paneID),
-              };
-            }),
-            tiles.focusedPaneId,
-          )}
-          layout={shownLayout!}
-          dividers={tiles.dividers}
-          focusedPaneId={tiles.focusedPaneId}
+          tiles={
+            tiles === null
+              ? [{ paneId: selectedRow.paneID, index: 0, frame: { left: 0, top: 0, width: 1, height: 1 }, covered: settingsShown || fanoutOpen, row: selectedRow, view: tab }]
+              : oneChangesTile(
+                  tiles.tiles.map((tile): TileEntry => {
+                    const row = findRow(hosts, selectedHost.id, tile.paneId, { nowUnixMs: now, seenDone });
+                    return {
+                      paneId: tile.paneId,
+                      index: tile.index,
+                      frame: tile.frame,
+                      covered: tile.covered || settingsShown || fanoutOpen,
+                      row,
+                      view: row === null ? "terminal" : views.view(selectedHost.id, row),
+                      drawerOpen: row !== null && row.isAgent && drawers.state(selectedHost.id, row.paneID).open,
+                      drawerNeedsYou: row !== null && row.isAgent && drawerNeedsYou(selectedHost, row.paneID),
+                    };
+                  }),
+                  tiles.focusedPaneId,
+                )
+          }
+          layout={shownLayout}
+          dividers={tiles?.dividers ?? []}
+          focusedPaneId={tiles?.focusedPaneId ?? selectedRow.paneID}
+          lone={
+            tiles !== null
+              ? null
+              : {
+                  tab,
+                  onTab: pickTab,
+                  ghostty,
+                  onOpenInGhostty: () => openInGhostty(selectedHost.id, selectedRow.paneID),
+                  onSplitMenu: (x, y) => openSplitMenu(selectedRow.paneID, x, y),
+                  menuContext: () => paneContextOf(selectedHost.id, selectedRow.paneID),
+                  onClose: (kept) => askClosePane(selectedHost.id, kept === undefined ? paneContextOf(selectedHost.id, selectedRow.paneID) : kept),
+                  onRename: (kept) => beginPaneRename(selectedHost.id, kept === undefined ? paneContextOf(selectedHost.id, selectedRow.paneID) : kept),
+                  onOpenPane: select,
+                }
+          }
+          maximizedPaneId={tiles?.maximizedPaneId ?? null}
+          herdrZoomed={tiles?.herdrZoomed === true}
+          overflow={(tiles?.overflow ?? []).map((paneId) => ({ paneId, row: findRow(hosts, selectedHost.id, paneId, { nowUnixMs: now, seenDone }) }))}
           focusSignal={tileKeys}
           mac={info.platform === "darwin"}
           fontSize={fontSize}
@@ -1953,7 +3460,9 @@ export function App() {
           onBoxShown={setBoxShown}
           onFocus={focusTile}
           onView={chooseTileView}
-          onZoom={(paneId) => zoomPane(paneId, true)}
+          onToggleMaximize={toggleFocusTile}
+          onUnzoomInHerdr={() => zoomPane(tiles?.herdrZoomedPaneId ?? selectedRow.paneID, false)}
+          onOverflow={(paneId) => focusTile(paneId, true)}
           onClose={askClose}
           onSplitMenu={openSplitMenu}
           onResizing={resizing}
@@ -1961,28 +3470,7 @@ export function App() {
           onResizeCancel={resizeCancelled}
           drawer={drawerViewFor(selectedHost, selectedRow)}
           onToggleDrawer={toggleDrawer}
-        />
-      ) : selectedHost !== null && selectedRow !== null ? (
-        <MainPane
-          host={selectedHost}
-          row={selectedRow}
-          tab={tab}
-          onTab={pickTab}
-          mac={info.platform === "darwin"}
-          fontSize={fontSize}
-          boxShown={boxShown}
-          onBoxShown={setBoxShown}
-          ghostty={ghostty}
-          onOpenInGhostty={() => openInGhostty(selectedHost.id, selectedRow.paneID)}
-          zoomed={decision?.kind === "single" && decision.zoomed}
-          note={decision?.kind === "single" ? decision.note : null}
-          onSplitMenu={(x, y) => openSplitMenu(selectedRow.paneID, x, y)}
-          onUnzoom={() => zoomPane(selectedRow.paneID, false)}
-          menuContext={() => paneContextOf(selectedHost.id, selectedRow.paneID)}
-          onClose={(kept) => askClosePane(selectedHost.id, kept === undefined ? paneContextOf(selectedHost.id, selectedRow.paneID) : kept)}
-          onRename={(kept) => beginPaneRename(selectedHost.id, kept === undefined ? paneContextOf(selectedHost.id, selectedRow.paneID) : kept)}
-          drawer={drawerViewFor(selectedHost, selectedRow)}
-          onOpenPane={select}
+          onReviewCommand={reviewCommand}
         />
       ) : (
         <EmptyState needsYou={sidebar.badge} hosts={hosts.length} />
@@ -1998,7 +3486,8 @@ export function App() {
             setSettings(section);
           }}
           onClose={() => closeSettings(true)}
-          covered={hostDialog !== null || rowMenu !== null || picker !== null || newAgent !== null || newWorkspace !== null || closing !== null}
+          onPairPhone={openPairing}
+          covered={pairing !== null || hostDialog !== null || usageOpen || paletteOpen || rowMenu !== null || picker !== null || newAgent !== null || newWorkspace !== null || closing !== null}
           fontSize={fontSize}
           onFontCommand={(command) => setFontSize((size) => nextFontSize(size, command))}
           onAddMachine={() => setHostDialog({ editing: null })}
@@ -2018,6 +3507,9 @@ export function App() {
           onOpenPane={select}
           update={updateView}
           onUpdateAction={updateAction}
+          onOpenUsage={() => setUsageOpen(true)}
+          uiPrefs={uiPrefs}
+          onUiPrefs={setUiPrefs}
         />
       )}
       {rowMenu === null ? null : <ContextMenu x={rowMenu.x} y={rowMenu.y} items={rowMenu.items} onClose={closeRowMenu} />}
@@ -2048,13 +3540,109 @@ export function App() {
           onClose={() => handoffStore.dismissToast()}
         />
       )}
+      {/* A localhost link opened through a port forward, or why not (link-router.ts). */}
+      <PortForwardToast bridge={bridge} />
       {notice === null ? null : (
         <div className="app-toast" role="status" onClick={() => setNotice(null)}>
           {notice}
         </div>
       )}
+      {triageUndo === null ? null : (
+        <div className="qol-undo-toast" role="status" aria-live="polite" data-triage-undo="">
+          <span className="qol-undo-text">{triageUndoLabel(triageUndo)}</span>
+          <button type="button" className="qol-undo-btn" onClick={handleUndoTriage}>
+            Undo ({macPlatform ? "⌘Z" : "Ctrl+Z"})
+          </button>
+          <button type="button" className="qol-undo-x" aria-label="Dismiss undo" onClick={() => setTriageUndo(null)}>
+            ×
+          </button>
+        </div>
+      )}
+      {quitGuard.visible ? (
+        <div className="qol-quit-guard" role="alert" aria-live="assertive" data-quit-guard="">
+          Hold {macPlatform ? "⌘Q" : "Ctrl+Q"} to quit ({quitGuard.workingCount}{" "}
+          {quitGuard.workingCount === 1 ? "agent" : "agents"} working)
+        </div>
+      ) : null}
+      {recoveryNotice === null ? null : (
+        <div className="qol-recovery-banner" role="status" data-recovery-banner="">
+          <span>{recoveryNotice}</span>
+          <button type="button" className="qol-recovery-x" aria-label="Dismiss recovery notice" onClick={() => setRecoveryNotice(null)}>
+            ×
+          </button>
+        </div>
+      )}
+      {fanoutOpen && (
+        <dialog ref={fanoutDialog} aria-label={draft ? "Fan-out brief" : "Merge back"} aria-modal="true"
+          style={{ margin: "auto", width: "min(940px, 96vw)", height: "min(820px, 92vh)", border: "1px solid var(--l2)", borderRadius: 14, background: "var(--s0)", color: "var(--ink-1)" }}
+          onCancel={event => { event.preventDefault(); closeFanout(); }}>
+          <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+            {mergeRun?.lanes.map(lane => lane.errorMessage && (
+              <div key={lane.id} className="fo-preflight-err" role="alert">{lane.roleName}: {lane.errorMessage} Work kept at {lane.worktreePath}.</div>
+            ))}
+            {fanoutError && <div role="alert" className="fo-preflight-err">{fanoutError}</div>}
+            {sheet.step === 3 && (sheet.inspectionError || sheet.message) && <div role="alert" className="fo-preflight-err">{sheet.inspectionError ?? sheet.message}</div>}
+            {draft && (
+              <FanoutFlow
+                step={1} brief={draft.brief} preflight={draft.preflight}
+                repos={Array.from(new Set([draft.brief.repoPath, ...draft.place.suggestions])).map(repoPath => ({
+                  repoPath, repoName: repoPath.split("/").at(-1) ?? repoPath,
+                  baseBranches: repoPath === draft.brief.repoPath ? [draft.brief.baseBranch] : [],
+                }))}
+                quotas={draftKinds.map(agentKind => ({
+                  agentKind, label: agentName(agentKind),
+                  remainingPercent: readings.find(q => q.kind === agentKind)?.window?.remainingPercent ?? null,
+                }))}
+                isStarting={fanoutBusy === "starting"}
+                onChangeBrief={brief => {
+                  if (fanoutBusy === "starting") return;
+                  const changed = brief.repoPath !== draft.brief.repoPath;
+                  setFanoutError(null);
+                  setSheet({ ...draft, preflight: changed ? undefined : draft.preflight, brief: {
+                    ...brief, title: brief.prompt.trim().split(/\r?\n/)[0]!.slice(0, 60),
+                    baseBranch: changed ? "" : brief.baseBranch,
+                  } });
+                }}
+                onStart={startFanout} onClose={closeFanout} onCancel={closeFanout}
+              />
+            )}
+            {sheet.step === 3 && mergeRun && (
+              <FanoutFlow
+                step={3} brief={mergeRun.brief} run={mergeRun} mergeResult={sheet.result} mergeConflictCheck={sheet.check}
+                isCheckingMerge={fanoutBusy === "checking" || inspecting.includes(mergeRun.id)}
+                isMerging={fanoutBusy === "merging"}
+                onRecheckMerge={sheet.result?.ok || sheet.inspectionError ? undefined : (_, targets, binding) => checkOrMerge(targets, binding)}
+                onCopyPatch={async patchLaneId => {
+                  try {
+                    const { patch } = await bridge.fanoutInspect({ hostId: mergeRun.brief.hostId, runId: mergeRun.id, patchLaneId });
+                    if (patch) bridge.copyText(patch);
+                    else setFanoutError("No committed changes to copy.");
+                  } catch (error) {
+                    setFanoutError(failureText(error));
+                  }
+                }}
+                onExecuteLocalMerge={(_, cleanup, targets, binding) => checkOrMerge(targets, binding, cleanup)}
+                onOpenReview={id => visitLane(mergeRun, id, "changes")}
+                onOpenReport={id => visitLane(mergeRun, id, "chat")}
+                onOpenPush={() => {
+                  if (!sheet.result?.ok) return;
+                  closeFanout();
+                  setNotice(`To publish ${mergeRun.brief.baseBranch}, review the remote and run git push yourself in ${mergeRun.brief.repoPath}.`);
+                }}
+                onDismissRun={
+                  canDismissRun(mergeRun, sheet.result?.ok ? sheet.result.mergedBranches : [])
+                    ? () => void dismissRun(mergeRun)
+                    : undefined
+                }
+                onClose={closeFanout}
+              />
+            )}
+          </div>
+        </dialog>
+      )}
       {newAgent === null ? null : (
         <NewAgentDialog
+          onFanout={fanoutEnabled ? openBrief : undefined}
           places={newAgentPlacesNow}
           wanted={newAgent.wanted}
           storage={localStore()}
@@ -2122,23 +3710,76 @@ export function App() {
           onCancel={() => setClosing(null)}
         />
       )}
-      {hostDialog === null ? null : (
-        <AddHostDialog
-          editing={hostDialog.editing}
-          passwordStorage={info.passwordStorage}
-          onClose={() => setHostDialog(null)}
-          onSaved={(next) => {
-            receiveHosts(next);
-            setHostDialog(null);
+      {hostDialog === null ? null : (() => {
+        const editingHost = hostDialog.editing === null ? null : hosts.find((h) => h.id === hostDialog.editing!.id) ?? null;
+        return (
+          <AddHostDialog
+            editing={hostDialog.editing}
+            activeBackend={editingHost?.activeBackend ?? null}
+            initialDoctor={editingHost?.doctor ?? null}
+            sshAgentAvailable={info.sshAgentAvailable}
+            passwordStorage={info.passwordStorage}
+            onClose={() => setHostDialog(null)}
+            onSaved={(next) => {
+              receiveHosts(next);
+              setHostDialog(null);
+            }}
+          />
+        );
+      })()}
+      {pairing !== null && (
+        <PairPhoneModal
+          machines={pairing}
+          appStoreUrl={iosAppUrl}
+          onClose={() => setPairing(null)}
+          onAddMachine={() => {
+            setPairing(null);
+            setHostDialog({ editing: null });
           }}
         />
       )}
+      {usageOpen ? (
+        <UsageModal
+          bridge={bridge}
+          hosts={hosts.map((h) => ({ id: h.id, name: h.name }))}
+          onClose={() => setUsageOpen(false)}
+        />
+      ) : null}
+      {paletteOpen ? (
+        <CommandPalette
+          hosts={hosts}
+          initialQuery={paletteQuery}
+          onFanout={fanoutEnabled ? paletteBrief : undefined}
+          candidates={quickJumpCandidates}
+          actions={paletteActions.map((action) => ({
+            ...action,
+            onRun: () => {
+              paletteBack.current = null;
+              action.onRun();
+            },
+          }))}
+          selectedKey={selectedKey}
+          mac={info.platform === "darwin"}
+          recentPaneKeys={recentPaneKeys}
+          onOpenSettingsSection={(section) => {
+            paletteBack.current = null;
+            openSettings(section);
+          }}
+          onJump={(hostId, paneId) => {
+            paletteBack.current = null;
+            select(hostId, paneId);
+          }}
+          onTogglePin={handleTogglePin}
+          onClose={() => closePalette(true)}
+        />
+      ) : null}
       {/* A machine's new host key, asked about one machine at a time (never over Add or Edit); one dialog per question (keyed by its id). */}
       {hostDialog !== null || askingHost === undefined || askingHost.hostKey === undefined ? null : (
         <HostKeyDialog
           key={askingHost.hostKey.id}
           hostId={askingHost.id}
           name={askingHost.name}
+          jump={!askingHost.address.endsWith(`@${askingHost.hostKey.host}:${askingHost.hostKey.port}`)}
           question={askingHost.hostKey}
           onAnswered={receiveHosts}
         />

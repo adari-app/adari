@@ -11,19 +11,22 @@ import { EventEmitter } from "node:events";
 
 import { describe, expect, it } from "vitest";
 
-import { attachCommand, shellQuote, type AttachTarget } from "../src/main/herdr/commands";
+import { attachScript, shellQuote, type AttachTarget } from "../src/main/herdr/commands";
 import { TransportError } from "../src/main/herdr/errors";
 import { MemoryPinStore, PinningHostKeyPolicy } from "../src/main/herdr/host-key-pinning";
 import { SshTerminalSession, type SshHostConfig } from "../src/main/herdr/ssh";
+import { execAttachCommand } from "../src/main/herdr/terminal";
 
 const config: SshHostConfig = { host: "mac-mini.local", port: 22, username: "robin", privateKeyPath: "/keys/none", herdrSession: "default" };
 const policy = new PinningHostKeyPolicy(new MemoryPinStore());
 
-/** An ssh2 Client stand-in: records connects, the PTY request and every byte typed. */
+/** An ssh2 Client stand-in: records connects, pty-req + exec commands, shells, and any typed bytes. */
 function fakeSsh() {
   const typed: string[] = [];
+  const execs: { command: string; options: unknown }[] = [];
   let connects = 0;
   let ptyRequests = 0;
+  let shellRequests = 0;
   const channel = Object.assign(new EventEmitter(), {
     stderr: new EventEmitter(),
     write: (data: string | Buffer) => {
@@ -31,9 +34,18 @@ function fakeSsh() {
       return true;
     },
     setWindow: () => undefined,
+    close: () => undefined,
   });
   const client = Object.assign(new EventEmitter(), {
+    exec: (command: string, options: unknown, callback?: (error: Error | undefined, channel: unknown) => void) => {
+      const cb = typeof options === "function" ? (options as (error: Error | undefined, channel: unknown) => void) : callback;
+      const opts = typeof options === "function" ? undefined : options;
+      execs.push({ command, options: opts });
+      if (opts !== undefined && typeof opts === "object" && opts !== null && "pty" in opts) ptyRequests += 1;
+      cb?.(undefined, channel);
+    },
     shell: (_options: unknown, callback: (error: Error | undefined, channel: unknown) => void) => {
+      shellRequests += 1;
       ptyRequests += 1;
       callback(undefined, channel);
     },
@@ -46,11 +58,15 @@ function fakeSsh() {
   return {
     connect,
     typed,
+    execs,
     get connects() {
       return connects;
     },
     get ptyRequests() {
       return ptyRequests;
+    },
+    get shellRequests() {
+      return shellRequests;
     },
   };
 }
@@ -75,10 +91,20 @@ describe("the typed attach line", () => {
   ];
 
   for (const id of ordinary) {
-    it(`types an ordinary id exactly as Swift builds it: ${JSON.stringify(id)}`, async () => {
+    it(`execs an ordinary id over pty-req + exec with minimal PATH: ${JSON.stringify(id)}`, async () => {
       const ssh = fakeSsh();
-      await session(terminal(id), ssh).start();
-      expect(ssh.typed).toEqual([attachCommand(terminal(id), "default") + "\n"]);
+      const s = session(terminal(id), ssh);
+      await s.start();
+      expect(ssh.shellRequests).toBe(0);
+      expect(ssh.ptyRequests).toBe(1);
+      expect(ssh.typed).toEqual([]);
+      expect(ssh.execs).toEqual([
+        {
+          command: execAttachCommand(attachScript(terminal(id), "default")),
+          options: { pty: { term: "xterm-256color", cols: 80, rows: 24, width: 0, height: 0 } },
+        },
+      ]);
+      s.close();
     });
   }
 
@@ -133,16 +159,18 @@ describe("the typed attach line", () => {
 
   it("bounds the id at 256 bytes and the typed line under the terminal's 1024-byte input line", async () => {
     const fits = fakeSsh();
-    await session(terminal("a".repeat(256)), fits).start();
-    expect(fits.typed).toHaveLength(1);
+    const s = session(terminal("a".repeat(256)), fits);
+    await s.start();
+    expect(fits.execs).toHaveLength(1);
+    s.close();
 
     const long = fakeSsh();
     await expect(session(terminal("a".repeat(257)), long).start()).rejects.toThrow(/cannot be typed safely/);
     expect(long.connects).toBe(0);
 
-    // 150 quotes are within 256 bytes but expand to 750 typed bytes.
+    // 256 quotes + a 64-byte session name are within their individual bounds but expand past the 1000-byte typed line limit.
     const quoted = fakeSsh();
-    await expect(session(terminal("'".repeat(150)), quoted).start()).rejects.toThrow(/cannot be typed safely/);
-    expect(quoted.typed).toEqual([]);
+    await expect(session(terminal("'".repeat(256)), quoted, { ...config, herdrSession: "s".repeat(64) }).start()).rejects.toThrow(/cannot be typed safely/);
+    expect(quoted.execs).toEqual([]);
   });
 });

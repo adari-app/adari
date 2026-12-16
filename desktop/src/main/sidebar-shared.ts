@@ -231,7 +231,21 @@ export class SidebarSharedService {
    */
   snapshot(hostId: string): void {
     const follow = this.follows.get(hostId);
-    if (follow === undefined || follow.closed || follow.checking || follow.readQueued) return;
+    if (follow === undefined) {
+      // A machine that returned from core-only to normal mode with an identical HostView
+      // still re-evaluates eligibility here and restores its shared sidebar watch.
+      const view = this.registry.list().find((candidate) => candidate.id === hostId);
+      if (view !== undefined && this.eligible(view) !== null) {
+        this.hostsChanged();
+      }
+      return;
+    }
+    if (follow.closed) return;
+    if (follow.backend.coreOnly?.() === true) {
+      this.drop(follow);
+      return;
+    }
+    if (follow.checking || follow.readQueued) return;
     const now = this.now();
     if (follow.checkedAt !== null && now - follow.checkedAt < this.pollGapMs) return;
     follow.checkedAt = now;

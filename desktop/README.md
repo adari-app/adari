@@ -8,9 +8,11 @@ SSH. Adari is an independent project, not made or endorsed by Herdr, Inc.
 ## Use it
 
 Download the signed, notarized DMG (Apple silicon) from the repository's Releases page, drag
-Adari to Applications and open it. Then choose **Add a machine** and enter the Mac's address,
-your user name, and a password or SSH key file. On that Mac, Herdr must be running, and Remote
-Login (System Settings → General → Sharing) must be on.
+Adari to Applications and open it. For **This Mac**, run Herdr locally. To connect to a remote
+Mac or Linux server, choose **Add a machine** and enter its address, user name, and a password,
+SSH key or SSH agent. A remote Mac needs Remote Login turned on (System Settings › General ›
+Sharing); a Linux server needs an SSH server you can reach. **Auto** detects [Herdr, tmux, or a
+plain SSH shell](../README.md#which-connection-to-use) automatically.
 
 - **First contact.** Adari shows the Mac's SSH host key the first time and asks you to trust it.
   A changed key stops the connection until you accept the new one.
@@ -19,15 +21,19 @@ Login (System Settings → General → Sharing) must be on.
   only by you (mode 0600). `hosts.json` never holds a secret. Adari reads a secret only in its
   main process, when it connects, and deletes it when you remove the machine.
 - **Edit or remove a machine.** Right-click its header in the sidebar.
-- **Updates.** The signed download from GitHub Releases updates itself: about 15 seconds after it
-  opens, then every 4 minutes, it asks GitHub for a newer release (turn that off in Settings ›
-  Updates; **Check for Updates…** still works). A **Download** button in the sidebar footer
-  fetches it, then **Restart** asks before it installs. Nothing downloads or installs without a
-  click. A build you make yourself is not signed and never checks (`src/main/updates.ts`).
+- **Updates.** The signed download from GitHub Releases checks for a newer app version about 15
+  seconds after it opens, then every 30 minutes (turn that off in Settings › General › Updates;
+  **Check for Updates…** still works). A **Download** button in the sidebar footer fetches it,
+  then **Restart** asks before it installs. Nothing downloads or installs without a click. A
+  build you make yourself is not signed and does not check for app updates (`src/main/updates.ts`).
+  Separate from app updates, Adari refreshes its static model and pricing catalog from GitHub
+  15 seconds after opening and every 30 minutes by default, including in builds you make yourself
+  (turn that off in Settings › Advanced › Catalog updates; see
+  [Model and price updates](../README.md#model-and-price-updates)).
 
 ## Build it
 
-Needs Node.js 22 or newer. Run every command from this folder.
+Needs Node.js 22.18 or newer for the build and the catalog sync script and tests. Run every command from this folder.
 
 ```bash
 npm ci --ignore-scripts      # nothing native is built; ssh2 runs as plain JavaScript
@@ -58,9 +64,6 @@ top of `src/main/launch-options.ts`.
 that drops them, with their fixtures, from the bundle. The packaged app also ignores the flags.
 
 ## How it is built
-
-The structure follows T3 Code's desktop app (MIT; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
 
 - **The main process** (`src/main`) holds the connections. `herdr/` speaks Herdr's protocol
   over SSH (ssh2). Other folders hold Chat, the prompts, uploads, search and the saved machines.

@@ -81,8 +81,8 @@ describe("grok session: the whole fixture", () => {
   it("shows the thinking, the tools and the reply joined from its parts", () => {
     const turn = timeline(fixture).timeline.turns[0]!;
     const thought = turn.items[1]!;
-    expect(thought.type).toBe("progress");
-    expect(thought.type === "progress" ? thought.value.markdown : null).toBe("Looking at the README first. Then the tests.");
+    expect(thought.type).toBe("thinking");
+    expect(thought.type === "thinking" ? thought.value.text : null).toBe("Looking at the README first. Then the tests.");
     expect(texts(turn)).toEqual(["I fixed the typo and the tests **fail** on a filter."]);
     const calls = turnToolCalls(turn);
     expect(calls.map((call) => call.kind)).toEqual(["read", "edit", "edit", "bash", "search", "web", "web", "plan", { other: "List folder" }]);

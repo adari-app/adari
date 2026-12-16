@@ -6,7 +6,8 @@
 // the main process runs it on the host's existing read-only exec
 // (SshTranscriptReader.runReadOnlyCommand: its deadline, the output cap here).
 
-import { isGrokSessionID, isUsableFolder, isUsablePath, maxExcluded, normalisedFolder, shellQuote } from "./locator";
+import { portableEncodedPosixCommand } from "../backends/shell";
+import { isGrokSessionID, isUsableFolder, isUsablePath, maxExcluded, normalisedFolder, normalizeSeatDirectory, shellQuote } from "./locator";
 
 /** The agents whose herdr-core panes are bound by this lookup (GrokPaneSession.coreFolderKinds). */
 export type CoreFolderFormat = "claude" | "codex";
@@ -89,22 +90,61 @@ export function isCoreGeneration(value: string): boolean {
   return /^[0-9]{14}$/.test(value);
 }
 
+function validatedRoots(roots: readonly string[]): string[] | null {
+  const normalized: string[] = [];
+  for (const raw of roots) {
+    const root = normalizeSeatDirectory(raw);
+    if (root === null) return null;
+    if (!normalized.includes(root)) normalized.push(root);
+  }
+  return normalized;
+}
+
+function hasSafeSegments(prefix: string): boolean {
+  if (prefix === "") return true;
+  if (!prefix.startsWith("/")) return false;
+  return !prefix.slice(1).split("/").some((part) => part === "" || part === "." || part === "..");
+}
+
+function matchesCustomRoot(configDir: string, roots: readonly string[]): boolean {
+  for (const raw of roots) {
+    const root = normalizeSeatDirectory(raw);
+    if (root === null) continue;
+    if (root.startsWith("~/")) {
+      const suffix = "/" + root.slice(2);
+      if (configDir.endsWith(suffix) && hasSafeSegments(configDir.slice(0, configDir.length - suffix.length))) {
+        return true;
+      }
+    } else if (configDir === root) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * One read-only command for a herdr-core Claude or Codex pane's folder (TranscriptLocator.coreFolderCommand).
  * On the Mac it reads the agent process's start (`ps -o lstart=`, epoch seconds; nothing when the process is
  * gone), takes the UUID-named transcripts under the folder's Claude Code project folders (`~/.claude`, every
- * `~/.claude-seats/<name>`) or under `~/.codex/sessions/YYYY/MM/DD/`, regular files only, the excluded ones
- * skipped in either case, each written after the whole second the process started in; sorts them all newest
- * first and proves at most 32 by their records read as JSON (Claude: the first user, assistant or system record
- * gives this session's `sessionId`, no `isSidechain`, the folder as its top-level `cwd`; Codex: the first line is
- * this session's `session_meta`, `source` `cli`, the folder as `payload.cwd`); prints `<generation>\t<path>` for
- * the first proved, else `<generation>`, then a newline. Ends itself after 8 seconds. `earlier` are skipped
- * unless their generation is the process's. Null when anything does not check.
+ * `~/.claude-seats/<name>`, plus any validated custom `CLAUDE_CONFIG_DIR` roots) or under
+ * `~/.codex/sessions/YYYY/MM/DD/` (plus any validated custom `CODEX_HOME` roots), regular files only, the
+ * excluded ones skipped in either case, each written after the whole second the process started in; sorts them
+ * all newest first and proves at most 32 by their records read as JSON (Claude: the first user, assistant or
+ * system record gives this session's `sessionId`, no `isSidechain`, the folder as its top-level `cwd`; Codex:
+ * the first line is this session's `session_meta`, `source` `cli`, the folder as `payload.cwd`); prints
+ * `<generation>\t<path>` for the first proved, else `<generation>`, then a newline. Ends itself after 8 seconds.
+ * `earlier` are skipped unless their generation is the process's. Null when anything does not check.
  */
-export function coreFolderCommand(ref: CoreFolderRef, earlier: readonly CoreEarlierSession[] = []): string | null {
+export function coreFolderCommand(
+  ref: CoreFolderRef,
+  earlier: readonly CoreEarlierSession[] = [],
+  roots: readonly string[] = [],
+): string | null {
   if (ref.sinceProcess <= 0 || !isUsableFolder(ref.folder)) return null;
   if (!earlier.every((item) => isCoreGeneration(item.generation) && isGrokSessionID(item.id))) return null;
   if (!ref.excluding.every(isGrokSessionID)) return null;
+  const customRoots = validatedRoots(roots);
+  if (customRoots === null) return null;
   const folder = trimmedFolder(ref.folder);
   let project = "-";
   let long = "0";
@@ -117,17 +157,25 @@ export function coreFolderCommand(ref: CoreFolderRef, earlier: readonly CoreEarl
       project = slug;
     }
   }
-  const items = [...ref.excluding.map((id) => "x:" + id), ...earlier.map((item) => `g:${item.generation}:${item.id.toLowerCase()}`)];
+  const items = [
+    ...ref.excluding.map((id) => "x:" + id),
+    ...earlier.map((item) => `g:${item.generation}:${item.id.toLowerCase()}`),
+    ...customRoots.map((root) => "r:" + root),
+  ];
   const args = [ref.format, String(ref.sinceProcess), folder, project, long, ...items];
-  return "/usr/bin/perl -e " + shellQuote(coreFolderScript) + " -- " + args.map(shellQuote).join(" ");
+  if (customRoots.length === 0) {
+    return "/usr/bin/perl -e " + shellQuote(coreFolderScript) + " -- " + args.map(shellQuote).join(" ");
+  }
+  return portableEncodedPosixCommand("/usr/bin/perl -e " + shellQuote(coreFolderWithRootsScript) + " -- " + args.map(shellQuote).join(" "));
 }
 
 /**
  * The lookup's answer, read strictly: valid UTF-8 (no replacement character), exactly one line
  * ending in its newline, a generation, and at most one usable path in the place this agent files its
- * transcripts, named by a session UUID nobody excludes. Anything else, more, or nothing: null.
+ * transcripts (stock layouts plus any explicitly configured custom roots), named by a session UUID nobody
+ * excludes. Anything else, more, or nothing: null.
  */
-export function parseCoreFolderOutput(output: string, ref: CoreFolderRef): CoreFolderResult | null {
+export function parseCoreFolderOutput(output: string, ref: CoreFolderRef, roots: readonly string[] = []): CoreFolderResult | null {
   if (output.includes("�") || byteLength(output) > 4_096 + 16 || !output.endsWith("\n")) return null;
   const line = output.slice(0, -1);
   if (line.includes("\n") || line.includes("\r")) return null;
@@ -141,11 +189,15 @@ export function parseCoreFolderOutput(output: string, ref: CoreFolderRef): CoreF
   const parts = path.split("/");
   const at = (back: number): string => parts[parts.length - back] ?? "";
   if (ref.format === "claude") {
-    const config = at(4) === ".claude" || (parts.length >= 6 && at(5) === ".claude-seats" && at(4) !== "" && !at(4).startsWith("."));
+    const configDir = parts.slice(0, -3).join("/");
+    const stockConfig = at(4) === ".claude" || (parts.length >= 6 && at(5) === ".claude-seats" && at(4) !== "" && !at(4).startsWith("."));
+    const config = stockConfig || matchesCustomRoot(configDir, roots);
     if (parts.length < 5 || at(3) !== "projects" || !isClaudeProjectFolder(at(2), ref.folder) || !config) return null;
   } else {
     const digits = (part: string, count: number): boolean => part.length === count && /^[0-9]+$/.test(part);
-    if (parts.length < 7 || at(6) !== ".codex" || at(5) !== "sessions" || !digits(at(4), 4) || !digits(at(3), 2) || !digits(at(2), 2)) return null;
+    const configDir = parts.slice(0, -5).join("/");
+    const config = at(6) === ".codex" || matchesCustomRoot(configDir, roots);
+    if (parts.length < 7 || !config || at(5) !== "sessions" || !digits(at(4), 4) || !digits(at(3), 2) || !digits(at(2), 2)) return null;
   }
   return { generation, path };
 }
@@ -287,3 +339,67 @@ for my $c (@found) {
 }
 print "$gen\n";
 exit 0;`;
+
+/** The lookup variant used when validated custom seat roots (`r:<root>`) are configured alongside stock layouts. */
+const coreFolderWithRootsScript = coreFolderScript
+  .replace(
+    String.raw`my (%skip, %maybe, %keep);
+for my $item (@items) {
+  if ($item =~ /\Ax:($uuid)\z/) { $skip{lc $1} = 1 }
+  elsif ($item =~ /\Ag:(\d{14}):($uuid)\z/) { if ($1 eq $gen) { $keep{lc $2} = 1 } else { $maybe{lc $2} = 1 } }
+  else { exit 0 }
+}`,
+    () => String.raw`my (%skip, %maybe, %keep, @roots);
+for my $item (@items) {
+  if ($item =~ /\Ax:($uuid)\z/) { $skip{lc $1} = 1 }
+  elsif ($item =~ /\Ag:(\d{14}):($uuid)\z/) { if ($1 eq $gen) { $keep{lc $2} = 1 } else { $maybe{lc $2} = 1 } }
+  elsif ($item =~ /\Ar:(.+)\z/s) { push @roots, $1 }
+  else { exit 0 }
+}`,
+  )
+  .replace(
+    String.raw`if ($kind eq 'claude') {
+  my @configs = ("$home/.claude");
+  push @configs, map { "$home/.claude-seats/$_" } names("$home/.claude-seats", qr/\A[^.]/);
+  for my $config (@configs) {
+    my $projects = "$config/projects";
+    my @dirs = $long ? names($projects, qr/\A\Q$project\E[0-9A-Za-z]+\z/) : names($projects, qr/\A\Q$project\E\z/);
+    for my $dir (@dirs) { for my $file (names("$projects/$dir", qr/\A$uuid\.jsonl\z/)) { consider("$projects/$dir/$file", substr($file, 0, 36)) } }
+  }
+} else {
+  my $base = "$home/.codex/sessions";
+  for my $yy (names($base, qr/\A\d{4}\z/)) { for my $mm (names("$base/$yy", qr/\A\d{2}\z/)) { for my $dd (names("$base/$yy/$mm", qr/\A\d{2}\z/)) {
+    for my $file (names("$base/$yy/$mm/$dd", qr/\Arollout-.+-$uuid\.jsonl\z/)) { consider("$base/$yy/$mm/$dd/$file", substr($file, -42, 36)) }
+  } } }
+}`,
+    () => String.raw`my $home_clean = $home;
+$home_clean =~ s{(?<=.)/+\z}{};
+my @custom;
+for my $r (@roots) {
+  my $target;
+  if ($r =~ m{\A~/(.+)\z}s) { $target = ($home_clean eq '/' ? '' : $home_clean) . "/$1" }
+  elsif ($r =~ m{\A/.+}s) { $target = $r }
+  else { exit 0 }
+  push @custom, $target;
+}
+if ($kind eq 'claude') {
+  my @configs = (@custom, "$home/.claude");
+  push @configs, map { "$home/.claude-seats/$_" } names("$home/.claude-seats", qr/\A[^.]/);
+  my %seen;
+  for my $config (@configs) {
+    next if $seen{$config}++;
+    my $projects = "$config/projects";
+    my @dirs = $long ? names($projects, qr/\A\Q$project\E[0-9A-Za-z]+\z/) : names($projects, qr/\A\Q$project\E\z/);
+    for my $dir (@dirs) { for my $file (names("$projects/$dir", qr/\A$uuid\.jsonl\z/)) { consider("$projects/$dir/$file", substr($file, 0, 36)) } }
+  }
+} else {
+  my @bases = ((map { "$_/sessions" } @custom), "$home/.codex/sessions");
+  my %seen;
+  for my $base (@bases) {
+    next if $seen{$base}++;
+    for my $yy (names($base, qr/\A\d{4}\z/)) { for my $mm (names("$base/$yy", qr/\A\d{2}\z/)) { for my $dd (names("$base/$yy/$mm", qr/\A\d{2}\z/)) {
+      for my $file (names("$base/$yy/$mm/$dd", qr/\Arollout-.+-$uuid\.jsonl\z/)) { consider("$base/$yy/$mm/$dd/$file", substr($file, -42, 36)) }
+    } } }
+  }
+}`,
+  );

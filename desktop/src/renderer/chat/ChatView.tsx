@@ -11,7 +11,7 @@
 // transcript has it. Files dropped on it go to the pane's message box as
 // chips.
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactElement } from "react";
 import { agentSessionKey } from "../../shared/changes/content";
 
@@ -46,6 +46,7 @@ import type { WideInt } from "../../shared/wide-int";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { dragOverFiles, dropFiles } from "../components/attachments";
 import { composerDrafts, draftKey, localPictures } from "../components/composer-drafts";
+import { forwardComposerTypedInput } from "../components/FileMentionMenu";
 import { ArrowDownIcon, CheckIcon, CopyIcon, FileIcon, ImageIcon, SparkIcon } from "../icons";
 import { handoffStore } from "../handoff/handoff-state";
 import { selectionHandoffKind } from "../handoff/selection";
@@ -54,13 +55,15 @@ import { shownTimeline } from "./running-strip";
 import { agentPicks, turnAnchor } from "../components/agent-picks";
 import { commandAnswerCall, commandRows, commandShowsTerminal, showsUnavailableCommands, unansweredCommands } from "./command-rows";
 import { agyViewStillOpenText } from "../../shared/agy-input";
-import { Markdown, type SendCode } from "./Markdown";
+import { Markdown, ReviewInDrawer, type SendCode } from "./Markdown";
 import { revealRequests, useReveal } from "../search/reveal";
 import { openTimes, sendTimes } from "../speed-watches";
 import { bubbleFolds, foldCloseKeep, foldCloseStart, foldKind, foldMeasure, foldRows, showAllText, showLessText, type FoldClose } from "./bubble-fold";
 import { FoldedRow, ToolRow } from "./ToolRows";
+import { ThinkingRow } from "./ThinkingRow";
 import { AgentMessageRow, SubagentsRow } from "./SubagentRows";
-import { useEscapeOwner } from "../components/escape-owners";
+import { autoLoadEarlierDebounceMs, chatScrollMemory, shouldAutoLoadEarlier, type RememberedScrollPosition } from "./scroll-memory";
+import { escapeOwners, keyOwners, useEscapeOwner } from "../components/escape-owners";
 import { stopBindingOf, stopPossible } from "../../shared/agent-stop";
 import { putTakenBack, queuedSends, sayNoQueue, takeBackDeps, takeBacks } from "./take-back";
 import { agentName } from "../components/agent-kind";
@@ -78,6 +81,24 @@ import { integrationTargetOf } from "../../shared/integrations";
 import { ChatIntegration, chatIntegrationLook, IntegrationUnread, useIntegrationNote } from "../components/integrations";
 import { restartResumes } from "../components/restart-view";
 import { startScreenOf, startScreenTexts } from "../../shared/prompt/start-screen";
+import { samePaneHost, sameSidebarRow } from "../components/pane-memo";
+import {
+  appendToComposerDraft,
+  formatCitedSelection,
+  formatReplyQuote,
+} from "../../shared/chat/markdown-qol";
+import { FindBar } from "../components/FindBar";
+import {
+  chatFindBus,
+  clearCssHighlights,
+  collectDomMatchRanges,
+  isChatSurfaceInteractive,
+  paintCssHighlights,
+  scrollRangeIntoView,
+  shouldPasteToFocus,
+  shouldTypeToFocus,
+  stepMatchIndex,
+} from "../components/find-matches";
 
 /** Within this many pixels of the end counts as at the bottom. */
 const bottomSlack = 48;
@@ -172,6 +193,7 @@ function useNow(active: boolean, intervalMs = 1_000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), intervalMs);
     return () => clearInterval(timer);
   }, [active, intervalMs]);
@@ -385,6 +407,8 @@ function itemText(item: ChatItem): string {
     case "agentText":
     case "progress":
       return item.value.markdown;
+    case "thinking":
+      return item.value.text;
     case "toolCall":
       return item.value.target;
     case "notice":
@@ -403,7 +427,7 @@ const copiedMs = 1_500;
  * Copy under a message: faint until the pointer is over the message,
  * a check for a moment once copied.
  */
-export function CopyMessage({ text, onCopy }: { text: string; onCopy(text: string): void }) {
+export function CopyMessage({ text, onCopy, onReply }: { text: string; onCopy(text: string): void; onReply?: (text: string) => void }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -423,6 +447,18 @@ export function CopyMessage({ text, onCopy }: { text: string; onCopy(text: strin
       <button className={copied ? "msg-copy done" : "msg-copy"} onClick={copy} title="Copy message" aria-label={copied ? "Copied" : "Copy message"}>
         {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
       </button>
+      {onReply === undefined ? null : (
+        <button
+          type="button"
+          className="msg-copy qol-reply-btn"
+          onClick={() => onReply(text)}
+          title="Cite this reply in the composer"
+          aria-label="Cite reply"
+          data-reply-btn=""
+        >
+          Cite
+        </button>
+      )}
     </div>
   );
 }
@@ -516,6 +552,7 @@ function itemHandoff(item: ChatItem): HandoffKind | null {
     case "progress":
       return { type: "progress" };
     case "toolCall":
+    case "thinking":
     case "notice":
     case "agents":
       return null;
@@ -536,16 +573,21 @@ interface RowProps {
   onCopy(text: string): void;
   onMenu: OpenMenu;
   readonly onSendCode?: SendCode;
+  readonly onReply?: (markdown: string) => void;
   /** The row's turn (a stop's row says how long it ran). */
   readonly turn?: ChatTurn;
   /** The chat its inline pictures are asked of (none: their frames). */
   readonly place?: PicturePlace | null;
   /** The Chat whose opened messages it keeps (bubbleFolds.chatKey). */
   readonly fold?: string;
+  /** True while this mutable text row belongs to an in-flight turn (bypasses markdown/highlight caches). */
+  readonly streaming?: boolean;
 }
 
-export function ItemRow({ item, onCopy, onMenu, onSendCode, turn, place = null, fold = "" }: RowProps) {
+export const ItemRow = memo(function ItemRow({ item, onCopy, onMenu, onSendCode, onReply, turn, place = null, fold = "", streaming = false }: RowProps) {
   const menu = (event: React.MouseEvent): void => onMenu(event, itemText(item), itemHandoff(item));
+  // The chat's machine: a reply's localhost links open that machine's port.
+  const linkHost = place?.hostId;
   switch (item.type) {
     case "user":
       return (
@@ -558,8 +600,8 @@ export function ItemRow({ item, onCopy, onMenu, onSendCode, turn, place = null, 
     case "agentText":
       return (
         <div className="msg-a" onContextMenu={menu}>
-          <Markdown source={item.value.markdown} onCopy={onCopy} onSendCode={onSendCode} />
-          <CopyMessage text={item.value.markdown} onCopy={onCopy} />
+          <Markdown source={item.value.markdown} streaming={streaming} onCopy={onCopy} onSendCode={onSendCode} linkHost={linkHost} />
+          <CopyMessage text={item.value.markdown} onCopy={onCopy} onReply={onReply} />
         </div>
       );
     case "progress":
@@ -569,8 +611,14 @@ export function ItemRow({ item, onCopy, onMenu, onSendCode, turn, place = null, 
             <SparkIcon size={13} />
           </span>
           <div className="t">
-            <Markdown source={item.value.markdown} onCopy={onCopy} onSendCode={onSendCode} />
+            <Markdown source={item.value.markdown} streaming={streaming} onCopy={onCopy} onSendCode={onSendCode} linkHost={linkHost} />
           </div>
+        </div>
+      );
+    case "thinking":
+      return (
+        <div onContextMenu={menu}>
+          <ThinkingRow thinking={item.value} onCopy={onCopy} onSendCode={onSendCode} linkHost={linkHost} />
         </div>
       );
     case "toolCall":
@@ -586,17 +634,17 @@ export function ItemRow({ item, onCopy, onMenu, onSendCode, turn, place = null, 
       // The turn's subagents, one row; a report opens in the reply's style.
       return (
         <div onContextMenu={menu}>
-          <SubagentsRow group={item.value} renderText={(text) => <ReplyText text={text} onCopy={onCopy} onMenu={onMenu} onSendCode={onSendCode} />} />
+          <SubagentsRow group={item.value} renderText={(text) => <ReplyText text={text} onCopy={onCopy} onMenu={onMenu} onSendCode={onSendCode} onReply={onReply} linkHost={linkHost} />} />
         </div>
       );
     case "agentMessage":
       return (
         <div onContextMenu={menu}>
-          <AgentMessageRow message={item.value} renderText={(text) => <ReplyText text={text} onCopy={onCopy} onMenu={onMenu} onSendCode={onSendCode} />} />
+          <AgentMessageRow message={item.value} renderText={(text) => <ReplyText text={text} onCopy={onCopy} onMenu={onMenu} onSendCode={onSendCode} onReply={onReply} linkHost={linkHost} />} />
         </div>
       );
   }
-}
+});
 
 /**
  * A subagent's report or another session's message, drawn as a reply (markdown
@@ -604,15 +652,29 @@ export function ItemRow({ item, onCopy, onMenu, onSendCode, turn, place = null, 
  * as a reply), not the row's around it (a grouped report's row would copy the
  * agents' descriptions).
  */
-function ReplyText({ text, onCopy, onMenu, onSendCode }: { text: string; onCopy(text: string): void; onMenu: OpenMenu; onSendCode?: SendCode }) {
+function ReplyText({
+  text,
+  onCopy,
+  onMenu,
+  onSendCode,
+  onReply,
+  linkHost,
+}: {
+  text: string;
+  onCopy(text: string): void;
+  onMenu: OpenMenu;
+  onSendCode?: SendCode;
+  onReply?: (markdown: string) => void;
+  linkHost?: string | undefined;
+}) {
   const menu = (event: React.MouseEvent): void => {
     event.stopPropagation();
     onMenu(event, text, { type: "reply" });
   };
   return (
     <div className="msg-a" onContextMenu={menu}>
-      <Markdown source={text} onCopy={onCopy} onSendCode={onSendCode} />
-      <CopyMessage text={text} onCopy={onCopy} />
+      <Markdown source={text} onCopy={onCopy} onSendCode={onSendCode} linkHost={linkHost} />
+      <CopyMessage text={text} onCopy={onCopy} onReply={onReply} />
     </div>
   );
 }
@@ -624,22 +686,35 @@ function ReplyText({ text, onCopy, onMenu, onSendCode }: { text: string; onCopy(
  * small breathing dot in the margin (no height of its own, so the
  * transcript's row takes its place without a jump).
  */
-export function LiveRow({ text, onCopy, onSendCode }: { text: string; onCopy(text: string): void; onSendCode?: SendCode }) {
+export function LiveRow({
+  text,
+  onCopy,
+  onSendCode,
+  linkHost,
+}: {
+  text: string;
+  onCopy(text: string): void;
+  onSendCode?: SendCode;
+  /** The chat's machine (its localhost links open that machine's port). */
+  linkHost?: string | undefined;
+}) {
   return (
     <div className="msg-a live" aria-label={`Writing now: ${text}`} data-chat-live="">
       <span className="live-dot" aria-hidden="true" />
-      <Markdown source={text} onCopy={onCopy} onSendCode={onSendCode} />
+      <Markdown source={text} streaming onCopy={onCopy} onSendCode={onSendCode} linkHost={linkHost} />
     </div>
   );
 }
 
-/** One turn's rows; `live` (the last turn's): the reply being written, its last row before the footer. */
-export function Turn({
+/** One turn's rows; `live` / `liveThinking` (the last turn's): the live thinking and reply being written before the footer. */
+export const Turn = memo(function Turn({
   turn,
   onCopy,
   onMenu,
   onSendCode,
+  onReply,
   live = null,
+  liveThinking = null,
   place = null,
   fold = "",
 }: {
@@ -647,23 +722,45 @@ export function Turn({
   onCopy(text: string): void;
   onMenu: OpenMenu;
   onSendCode?: SendCode;
+  onReply?: (markdown: string) => void;
   live?: string | null;
+  liveThinking?: string | null;
   place?: PicturePlace | null;
   /** The Chat whose opened messages its rows keep (bubbleFolds.chatKey). */
   fold?: string;
 }) {
-  const rows = turnRows(turn);
-  const footer = turnFooter(turn);
+  const rows = useMemo(() => turnRows(turn), [turn]);
+  const footer = useMemo(() => turnFooter(turn), [turn]);
+  const turnStreaming = !turn.isFinished;
+  const liveThinkingItem = useMemo(
+    () => (liveThinking === null ? null : { id: "live-thinking", text: liveThinking, time: null, streaming: true }),
+    [liveThinking],
+  );
   return (
     <div className="turn">
       {rows.map((row) => (
         <Fragment key={rowID(row)}>
           {/* Where a search result or an away card opens: the ids the next row shows (search/reveal.ts). */}
           <i className="chat-anchor" data-chat-ids={row.type === "folded" ? [row.folded.id, ...row.folded.calls.map((call) => call.id)].join(" ") : rowID(row)} />
-          {row.type === "folded" ? <FoldedRow folded={row.folded} /> : <ItemRow item={row.item} onCopy={onCopy} onMenu={onMenu} onSendCode={onSendCode} turn={turn} place={place} fold={fold} />}
+          {row.type === "folded" ? (
+            <FoldedRow folded={row.folded} />
+          ) : (
+            <ItemRow
+              item={row.item}
+              onCopy={onCopy}
+              onMenu={onMenu}
+              onSendCode={onSendCode}
+              onReply={onReply}
+              turn={row.item.type === "notice" ? turn : undefined}
+              place={place}
+              fold={fold}
+              streaming={turnStreaming && (row.item.type === "agentText" || row.item.type === "progress")}
+            />
+          )}
         </Fragment>
       ))}
-      {live === null ? null : <LiveRow text={live} onCopy={onCopy} onSendCode={onSendCode} />}
+      {liveThinkingItem === null ? null : <ThinkingRow thinking={liveThinkingItem} onCopy={onCopy} onSendCode={onSendCode} linkHost={place?.hostId} />}
+      {live === null ? null : <LiveRow text={live} onCopy={onCopy} onSendCode={onSendCode} linkHost={place?.hostId} />}
       {footer === null ? null : (
         <div className="worked">
           <span className="worked-t">{workedForText(footer)}</span>
@@ -673,7 +770,7 @@ export function Turn({
       )}
     </div>
   );
-}
+});
 
 /** Your message as you sent it, until the transcript has it: your text without the upload paths, its pictures as thumbnails. */
 export function PendingBubble({
@@ -788,9 +885,46 @@ export interface ChatViewProps {
   readonly tile?: boolean;
   /** The needs-you card takes the keys (the one pane view, or the focused tile). */
   readonly keysActive?: boolean;
+  /** Another tile fills the area: pause visual timers, ResizeObserver, and layout reads while hidden. */
+  readonly covered?: boolean;
+  /** Platform flag for keyboard shortcuts (Cmd vs Ctrl). */
+  readonly mac?: boolean;
+  /** Incremented by the window when Cmd+F targets this active Chat pane. */
+  readonly findSignal?: number;
+  readonly onReviewCommand?: (text: string) => void;
+  /** Focuses this pane's composer textarea cleanly (type/paste-to-focus, Cite, Reply). */
+  readonly onFocusComposer?: () => void;
 }
 
-export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = false, keysActive = true }: ChatViewProps) {
+function sameChatViewProps(prev: ChatViewProps, next: ChatViewProps): boolean {
+  return (
+    prev.onShowTerminal === next.onShowTerminal &&
+    (prev.bottomInset ?? 0) === (next.bottomInset ?? 0) &&
+    (prev.tile ?? false) === (next.tile ?? false) &&
+    (prev.keysActive ?? true) === (next.keysActive ?? true) &&
+    (prev.covered ?? false) === (next.covered ?? false) &&
+    (prev.mac ?? true) === (next.mac ?? true) &&
+    (prev.findSignal ?? 0) === (next.findSignal ?? 0) &&
+    prev.onReviewCommand === next.onReviewCommand &&
+    prev.onFocusComposer === next.onFocusComposer &&
+    sameSidebarRow(prev.row, next.row) &&
+    samePaneHost(prev.host, next.host, next.row.paneID)
+  );
+}
+
+export const ChatView = memo(function ChatView({
+  host,
+  row,
+  onShowTerminal,
+  bottomInset = 0,
+  tile = false,
+  keysActive = true,
+  covered = false,
+  mac = true,
+  findSignal = 0,
+  onFocusComposer,
+  onReviewCommand,
+}: ChatViewProps) {
   const bridge = window.herdrDesktop;
   const key = draftKey(host.id, row.paneID);
   // A tile's feed is its pane's (a window shows a pane once); the one pane view's is the window's.
@@ -802,7 +936,7 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
   useEffect(() => {
     chatUpdates.attach(bridge);
     liveRows.attach(bridge);
-    const follow = chatUpdates.follow(host.id, row.paneID);
+    const follow = chatUpdates.follow(host.id, row.paneID, slot);
     // Its open timed from here (speed-watches.ts) until its live transcript is complete on screen.
     openTimes.begin(draftKey(host.id, row.paneID), follow, row.kind);
     bridge.openChat(host.id, row.paneID, slot, follow);
@@ -918,12 +1052,12 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
   const [, commandTick] = useState(0);
   const commandEnd = commandRows.nextEnd(key);
   useEffect(() => {
-    if (commandEnd === null) return;
+    if (covered || commandEnd === null) return;
     const timer = setTimeout(() => commandTick((n) => n + 1), Math.max(0, commandEnd - Date.now()) + 1);
     return () => clearTimeout(timer);
-  }, [commandEnd]);
-  // A half-second clock while a send is unconfirmed, so "Sending…" shows at 1.5 s.
-  const now = useNow(working || pending.length > 0, pending.some((message) => message.state === "sending") ? 500 : 1_000);
+  }, [commandEnd, covered]);
+  // A half-second clock while a send is unconfirmed, so "Sending…" shows at 1.5 s. Paused while covered.
+  const now = useNow(!covered && (working || pending.length > 0), pending.some((message) => message.state === "sending") ? 500 : 1_000);
 
   const copy = useCallback((text: string) => bridge.copyText(text), [bridge]);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -937,6 +1071,186 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
     [source],
   );
   const sendCode = useCallback<SendCode>((language, text, x, y) => sendTo(text, { type: "code", language }, x, y), [sendTo]);
+  const chatRoot = useRef<HTMLDivElement>(null);
+  const focusComposerNow = useCallback((): HTMLTextAreaElement | null => {
+    onFocusComposer?.();
+    const rootEl = chatRoot.current;
+    const area = rootEl?.closest?.(".chat-area") ?? null;
+    const textarea = (area?.querySelector?.(".cmp textarea") ?? null) as HTMLTextAreaElement | null;
+    if (textarea !== null) textarea.focus();
+    return textarea;
+  }, [onFocusComposer]);
+
+  const insertIntoComposer = useCallback(
+    (snippet: string): void => {
+      if (snippet === "") return;
+      const existing = composerDrafts.get(key).text;
+      const next = appendToComposerDraft(existing, snippet);
+      handoffStore.expectLanding(key, next.length);
+      composerDrafts.edit(key, next);
+      const textarea = focusComposerNow();
+      if (textarea !== null) {
+        requestAnimationFrame(() => {
+          textarea.focus();
+          textarea.setSelectionRange?.(next.length, next.length);
+        });
+      }
+    },
+    [key, focusComposerNow],
+  );
+
+  // Quick Reply button on assistant turns: quotes a concise preview into the composer.
+  const handleReply = useCallback(
+    (markdown: string): void => {
+      insertIntoComposer(formatReplyQuote(markdown));
+    },
+    [insertIntoComposer],
+  );
+
+  // Cite selection floating popover when highlighting assistant reply text (.msg-a).
+  const [citeOverlay, setCiteOverlay] = useState<{ readonly text: string; readonly top: number; readonly left: number } | null>(null);
+  useEffect(() => {
+    if (covered || typeof document === "undefined" || typeof document.addEventListener !== "function") {
+      setCiteOverlay(null);
+      return;
+    }
+    const updateSelection = (): void => {
+      const rootEl = chatRoot.current;
+      if (rootEl === null) return;
+      const sel = typeof window !== "undefined" ? window.getSelection?.() : null;
+      if (sel === null || sel === undefined || sel.isCollapsed) {
+        setCiteOverlay(null);
+        return;
+      }
+      const selected = sel.toString().trim();
+      if (selected === "") {
+        setCiteOverlay(null);
+        return;
+      }
+      const anchorEl = sel.anchorNode?.nodeType === 1 ? (sel.anchorNode as Element) : sel.anchorNode?.parentElement ?? null;
+      const focusEl = sel.focusNode?.nodeType === 1 ? (sel.focusNode as Element) : sel.focusNode?.parentElement ?? null;
+      const anchorReply = anchorEl?.closest?.(".msg-a") ?? null;
+      const focusReply = focusEl?.closest?.(".msg-a") ?? null;
+      if (anchorReply === null || focusReply !== anchorReply || !rootEl.contains(anchorReply)) {
+        setCiteOverlay(null);
+        return;
+      }
+      if (sel.rangeCount === 0) return;
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      const rootRect = rootEl.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setCiteOverlay(null);
+        return;
+      }
+      const top = Math.max(8, rect.top - rootRect.top - 34);
+      const left = Math.max(12, Math.min(rootRect.width - 130, rect.left - rootRect.left + rect.width / 2 - 54));
+      setCiteOverlay({ text: selected, top, left });
+    };
+    document.addEventListener("selectionchange", updateSelection);
+    return () => document.removeEventListener("selectionchange", updateSelection);
+  }, [covered, key]);
+
+  // In-thread Find (Cmd+F) across visible rendered turns/messages (non-mutating CSS Custom Highlight API).
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findIndex, setFindIndex] = useState(-1);
+  const [findCount, setFindCount] = useState(0);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const findRangesRef = useRef<Range[]>([]);
+  const lastFindSignal = useRef(findSignal);
+  useEffect(() => {
+    if (findSignal !== lastFindSignal.current) {
+      lastFindSignal.current = findSignal;
+      if (
+        findSignal > 0 &&
+        keysActive &&
+        !covered &&
+        !escapeOwners.any() &&
+        !keyOwners.any() &&
+        isChatSurfaceInteractive(chatRoot.current)
+      ) {
+        setFindOpen(true);
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+      }
+    }
+  }, [findSignal, keysActive, covered]);
+  useEffect(() => {
+    if (!keysActive || covered) return;
+    return chatFindBus.subscribe(key, () => {
+      if (!isChatSurfaceInteractive(chatRoot.current)) return;
+      if (!findOpen && (escapeOwners.any() || keyOwners.any())) return;
+      setFindOpen(true);
+      requestAnimationFrame(() => {
+        findInputRef.current?.focus();
+        findInputRef.current?.select();
+      });
+    });
+  }, [key, keysActive, covered, findOpen]);
+  useEffect(() => {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindIndex(-1);
+    setFindCount(0);
+    findRangesRef.current = [];
+    clearCssHighlights();
+  }, [key]);
+  const closeFind = useCallback((): void => {
+    clearCssHighlights();
+    findRangesRef.current = [];
+    setFindOpen(false);
+    setFindIndex(-1);
+    setFindCount(0);
+    focusComposerNow();
+  }, [focusComposerNow]);
+  const stepFind = useCallback((delta: 1 | -1): void => {
+    const ranges = findRangesRef.current;
+    if (ranges.length === 0) return;
+    setFindIndex((current) => {
+      const next = stepMatchIndex(current, ranges.length, delta);
+      paintCssHighlights(ranges, next);
+      scrollRangeIntoView(ranges[next], scroller.current);
+      return next;
+    });
+  }, []);
+
+  // Type-to-focus & paste-to-focus when this Chat pane is active, visible, and uncovered by any overlay.
+  useEffect(() => {
+    if (!keysActive || covered || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (findOpen) return;
+      if (escapeOwners.any() || keyOwners.any()) return;
+      if (!isChatSurfaceInteractive(chatRoot.current)) return;
+      const active = typeof document === "undefined" ? null : document.activeElement;
+      if (shouldPasteToFocus(event, mac, active)) {
+        const textarea = focusComposerNow();
+        if (textarea === null || textarea.disabled || textarea.readOnly) return;
+        return;
+      }
+      const sel = window.getSelection?.();
+      const hasSel = sel !== null && sel !== undefined && !sel.isCollapsed && sel.toString().length > 0;
+      if (!shouldTypeToFocus(event, active, hasSel)) return;
+      const textarea = focusComposerNow();
+      if (textarea === null || textarea.disabled || textarea.readOnly) return;
+      // Only consume the key and edit the draft if focus actually landed on the target textarea.
+      if (typeof document === "undefined" || document.activeElement !== textarea) return;
+      event.preventDefault();
+      if (!forwardComposerTypedInput(textarea, event.key)) {
+        const current = composerDrafts.get(key).text;
+        const next = `${current}${event.key}`;
+        composerDrafts.edit(key, next);
+      }
+      const caret = composerDrafts.get(key).text.length;
+      requestAnimationFrame(() => {
+        textarea.focus();
+        textarea.setSelectionRange?.(caret, caret);
+      });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [keysActive, covered, findOpen, mac, key, focusComposerNow]);
   const openMenu = useCallback<OpenMenu>(
     (event, text, send = null) => {
       event.preventDefault();
@@ -968,24 +1282,75 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
   const rowCopy = confirmed ? copy : ignoreCopy;
   const rowMenu = confirmed ? openMenu : ignoreMenu;
   const rowSendCode = confirmed ? sendCode : undefined;
-  // The reply being written, over the transcript's own timeline (the merge's), until its text lands.
+  const rowReply = confirmed ? handleReply : undefined;
+  // The reply and thinking being written, over the transcript's own timeline (the merge's), until their text lands.
   const liveVersion = useSyncExternalStore(liveRows.subscribe, liveRows.version);
   const liveText = useMemo(() => liveRows.row(host.id, row.paneID, raw), [liveVersion, host.id, row.paneID, raw]);
+  const liveThinking = useMemo(() => liveRows.thinkingRow(host.id, row.paneID, raw), [liveVersion, host.id, row.paneID, raw]);
   // The turns' elements, kept until the timeline changes: the working clock's
   // tick re-renders the chat once a second, and React skips the turns (no
   // markdown parsed again on the main thread while the chat scrolls).
-  // The last turn's kept apart, as the live row (its last row) changes it.
-  const earlierTurnRows = useMemo(
-    () => timeline.turns.slice(0, -1).map((turn) => <Turn key={turn.id} turn={turn} onCopy={rowCopy} onMenu={rowMenu} onSendCode={rowSendCode} place={picturePlace} fold={foldChat} />),
-    [timeline.turns, rowCopy, rowMenu, rowSendCode, picturePlace, foldChat],
-  );
+  // Unchanged completed turns reuse their React elements across streaming chunks
+  // too, while the last turn is kept apart as the live row changes it.
+  const earlierTurnCache = useRef<{
+    readonly rowCopy: (text: string) => void;
+    readonly rowMenu: OpenMenu;
+    readonly rowSendCode: SendCode | undefined;
+    readonly rowReply: ((markdown: string) => void) | undefined;
+    readonly place: PicturePlace;
+    readonly fold: string;
+    readonly elements: Map<ChatTurn, ReactElement>;
+  } | null>(null);
+  const earlierTurnRows = useMemo(() => {
+    const prev = earlierTurnCache.current;
+    const sameDeps =
+      prev !== null &&
+      prev.rowCopy === rowCopy &&
+      prev.rowMenu === rowMenu &&
+      prev.rowSendCode === rowSendCode &&
+      prev.rowReply === rowReply &&
+      prev.place === picturePlace &&
+      prev.fold === foldChat;
+    const nextMap = new Map<ChatTurn, ReactElement>();
+    const rows = timeline.turns.slice(0, -1).map((turn) => {
+      const reused = sameDeps ? prev.elements.get(turn) : undefined;
+      const element =
+        reused ?? (
+          <Turn
+            key={turn.id}
+            turn={turn}
+            onCopy={rowCopy}
+            onMenu={rowMenu}
+            onSendCode={rowSendCode}
+            onReply={rowReply}
+            place={picturePlace}
+            fold={foldChat}
+          />
+        );
+      nextMap.set(turn, element);
+      return element;
+    });
+    earlierTurnCache.current = { rowCopy, rowMenu, rowSendCode, rowReply, place: picturePlace, fold: foldChat, elements: nextMap };
+    return rows;
+  }, [timeline.turns, rowCopy, rowMenu, rowSendCode, rowReply, picturePlace, foldChat]);
   const finalTurn = timeline.turns.at(-1);
   const finalTurnRow = useMemo(
     () =>
       finalTurn === undefined ? null : (
-        <Turn key={finalTurn.id} turn={finalTurn} onCopy={rowCopy} onMenu={rowMenu} onSendCode={rowSendCode} live={liveText} place={picturePlace} fold={foldChat} />
+        <Turn
+          key={finalTurn.id}
+          turn={finalTurn}
+          onCopy={rowCopy}
+          onMenu={rowMenu}
+          onSendCode={rowSendCode}
+          onReply={rowReply}
+          live={liveText}
+          liveThinking={liveThinking}
+          place={picturePlace}
+          fold={foldChat}
+        />
       ),
-    [finalTurn, liveText, rowCopy, rowMenu, rowSendCode, picturePlace, foldChat],
+    [finalTurn, liveText, liveThinking, rowCopy, rowMenu, rowSendCode, rowReply, picturePlace, foldChat],
   );
   const plainTurnRows = useMemo(() => (finalTurnRow === null ? earlierTurnRows : [...earlierTurnRows, finalTurnRow]), [earlierTurnRows, finalTurnRow]);
   // A "Not sent" bubble stands at its place in time,
@@ -1009,9 +1374,59 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
   const earlierAnchor = useRef<{ height: number; top: number; first: string | null } | null>(null);
   const firstID = timeline.turns[0] === undefined ? null : timeline.turns[0].id;
   const lastTurn = timeline.turns.at(-1);
-  // The live row coming is a new row, as a landed reply is.
-  const endID = `${lastTurn?.id ?? ""}/${lastTurn?.items.at(-1)?.value.id ?? ""}/${pending.length}${liveText === null ? "" : "/live"}`;
+  // The live row or live thinking coming is a new row, as a landed reply is.
+  const endID = `${lastTurn?.id ?? ""}/${lastTurn?.items.at(-1)?.value.id ?? ""}/${pending.length}${liveThinking === null ? "" : "/think"}${liveText === null ? "" : "/live"}`;
   const lastEnd = useRef(endID);
+
+  // Per-pane scroll memory (40-pane LRU) and auto-load-earlier guard.
+  const restoredScrollKey = useRef<string | null>(null);
+  const hasRenderedTurns = useRef(false);
+  hasRenderedTurns.current = timeline.turns.length > 0;
+  const autoLoadInFlight = useRef(false);
+  const autoLoadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const earlierMeta = useRef({ earlier: timeline.earlier, confirmed });
+  earlierMeta.current = { earlier: timeline.earlier, confirmed };
+
+  const captureScrollPosition = useCallback((element: HTMLDivElement, pinned: boolean): RememberedScrollPosition => {
+    if (pinned) return { atBottom: true, scrollTop: element.scrollTop };
+    let anchorRowId: string | null = null;
+    let offsetInRow = 0;
+    if (typeof element.querySelectorAll === "function") {
+      const anchors = element.querySelectorAll<HTMLElement>("[data-chat-ids]");
+      for (const node of anchors) {
+        if (node.offsetTop >= element.scrollTop - 8) {
+          const ids = node.dataset.chatIds;
+          anchorRowId = ids === undefined || ids === "" ? null : (ids.split(" ")[0] ?? null);
+          offsetInRow = element.scrollTop - node.offsetTop;
+          break;
+        }
+      }
+    }
+    return { atBottom: false, scrollTop: element.scrollTop, anchorRowId, offsetInRow };
+  }, []);
+
+  const saveScrollMemory = useCallback(
+    (element: HTMLDivElement | null, pinned: boolean) => {
+      if (element === null || !hasRenderedTurns.current) return;
+      chatScrollMemory.set(key, captureScrollPosition(element, pinned));
+    },
+    [key, captureScrollPosition],
+  );
+
+  useEffect(() => {
+    if (timeline.earlier !== "loading") autoLoadInFlight.current = false;
+  }, [timeline.earlier, firstID]);
+
+  useEffect(
+    () => () => {
+      if (autoLoadTimer.current !== null) {
+        clearTimeout(autoLoadTimer.current);
+        autoLoadTimer.current = null;
+      }
+      saveScrollMemory(scroller.current, following.current);
+    },
+    [saveScrollMemory],
+  );
 
   // Where the chat was scrolled when last seen (a scroll event, a pin): a scroll event that did not go up is not you leaving the end.
   const lastTop = useRef(0);
@@ -1120,7 +1535,54 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
     [gate],
   );
 
+  const loadEarlier = useCallback(() => {
+    const element = scroller.current;
+    earlierAnchor.current = element === null ? null : { height: element.scrollHeight, top: element.scrollTop, first: firstID };
+    autoLoadInFlight.current = true;
+    void bridge.loadEarlierChat(slot);
+  }, [bridge, firstID, slot]);
+  const loadEarlierRef = useRef(loadEarlier);
+  loadEarlierRef.current = loadEarlier;
+
+  const scheduleAutoLoadEarlier = useCallback((element: HTMLDivElement) => {
+    const meta = earlierMeta.current;
+    if (
+      !shouldAutoLoadEarlier({
+        following: following.current,
+        scrollTop: element.scrollTop,
+        clientHeight: element.clientHeight,
+        scrollHeight: element.scrollHeight,
+        earlier: meta.earlier,
+        confirmed: meta.confirmed,
+        inFlight: autoLoadInFlight.current,
+      })
+    ) {
+      return;
+    }
+    if (autoLoadTimer.current !== null) return;
+    autoLoadTimer.current = setTimeout(() => {
+      autoLoadTimer.current = null;
+      const current = scroller.current;
+      if (current === null) return;
+      const latest = earlierMeta.current;
+      if (
+        shouldAutoLoadEarlier({
+          following: following.current,
+          scrollTop: current.scrollTop,
+          clientHeight: current.clientHeight,
+          scrollHeight: current.scrollHeight,
+          earlier: latest.earlier,
+          confirmed: latest.confirmed,
+          inFlight: autoLoadInFlight.current,
+        })
+      ) {
+        loadEarlierRef.current();
+      }
+    }, autoLoadEarlierDebounceMs);
+  }, []);
+
   const onScroll = useCallback(() => {
+    setCiteOverlay(null);
     const element = scroller.current;
     if (element === null) return;
     const wentUp = element.scrollTop < lastTop.current;
@@ -1132,13 +1594,18 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
     if (wentUp && !shrank) gate.movedUp();
     const atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < bottomSlack;
     const outcome = chatScrollOutcome({ following: following.current, atEnd, wentUp, shrank, own: gate.ownScroll(performance.now()) });
-    if (outcome === "stay") return;
+    if (outcome === "stay") {
+      saveScrollMemory(element, following.current);
+      if (!following.current) scheduleAutoLoadEarlier(element);
+      return;
+    }
     if (outcome === "pin") {
       // A row grew under the end you follow before the browser delivered the
       // pin's scroll event (the Working line, a picture, the box's inset): you did not scroll away; stay at the end.
       // So does any move up you did not make (scroll anchoring, a clamp after a shrink).
       pinToBottom();
       setHasNew(false);
+      saveScrollMemory(element, true);
       return;
     }
     const bottom = outcome === "follow";
@@ -1149,8 +1616,17 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
       setAtBottom(bottom);
       bridge.setChatFollowing(bottom, slot);
     }
-    if (bottom) setHasNew(false);
-  }, [bridge, slot, pinToBottom, gate]);
+    if (bottom) {
+      setHasNew(false);
+      if (autoLoadTimer.current !== null) {
+        clearTimeout(autoLoadTimer.current);
+        autoLoadTimer.current = null;
+      }
+    } else {
+      scheduleAutoLoadEarlier(element);
+    }
+    saveScrollMemory(element, bottom);
+  }, [bridge, slot, pinToBottom, gate, saveScrollMemory, scheduleAutoLoadEarlier]);
 
   // You sent from this Chat's box (a message, pictures, a / command's row): to the
   // end and following again, wherever you were, the New pill gone. Load earlier's and a reveal's place give way.
@@ -1169,11 +1645,42 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
     gate.revoke();
     bridge.setChatFollowing(true, slot);
     pinToBottom();
-  }, [sends, host.id, row.paneID, bridge, slot, pinToBottom, gate]);
+    // Persist the pinned state even before the first transcript renders on a cold return,
+    // so the one-time restore stays at the bottom when history lands.
+    chatScrollMemory.set(key, { atBottom: true, scrollTop: scroller.current?.scrollTop ?? 0 });
+  }, [sends, key, host.id, row.paneID, bridge, slot, pinToBottom, gate]);
 
   useLayoutEffect(() => {
+    if (covered) return;
     const element = scroller.current;
     if (element === null) return;
+    // Restore remembered scroll offset once when returning to a pane with rendered turns.
+    if (restoredScrollKey.current !== key && timeline.turns.length > 0) {
+      restoredScrollKey.current = key;
+      const saved = revealRequests.peek(host.id, row.paneID) === null ? chatScrollMemory.get(key) : null;
+      if (saved !== null && !saved.atBottom) {
+        following.current = false;
+        setAtBottom(false);
+        bridge.setChatFollowing(false, slot);
+        let targetTop = saved.scrollTop;
+        if (saved.anchorRowId != null && saved.anchorRowId !== "") {
+          const anchors = element.querySelectorAll<HTMLElement>("[data-chat-ids]");
+          for (const node of anchors) {
+            const ids = node.dataset.chatIds?.split(" ") ?? [];
+            if (ids.includes(saved.anchorRowId)) {
+              targetTop = node.offsetTop + (saved.offsetInRow ?? 0);
+              break;
+            }
+          }
+        }
+        const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
+        element.scrollTop = Math.max(0, Math.min(targetTop, maxTop));
+        lastTop.current = element.scrollTop;
+        lastHeight.current = element.scrollHeight;
+        lastEnd.current = endID;
+        return;
+      }
+    }
     const anchor = earlierAnchor.current;
     if (anchor !== null && anchor.first !== firstID) {
       // Earlier messages went in above: keep what was on screen where it was.
@@ -1187,31 +1694,33 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
       setHasNew(true);
     }
     lastEnd.current = endID;
-    // The live row grows as a reply is written: at the end while following.
-  }, [timeline, endID, firstID, pinToBottom, liveText]);
+    // The live row or live thinking grows as a reply is written: at the end while following.
+  }, [timeline, endID, firstID, pinToBottom, liveText, liveThinking, key, host.id, row.paneID, bridge, slot, covered]);
 
   // The box grew or shrank: the end stays where it was on screen while following (no jump).
   useLayoutEffect(() => {
-    if (following.current) pinToBottom();
-  }, [bottomInset, pinToBottom]);
+    if (!covered && following.current) pinToBottom();
+  }, [bottomInset, covered, pinToBottom]);
 
   // The bubbles that showed or changed in this render measure their folds together, before the Chat paints. While
   // this Chat's open is timed, or a send of yours, the commit's rows and bubbles are noted as drawn (speed-watches.ts:
   // a clock read around the batch that runs anyway, nothing more read or rendered).
   useLayoutEffect(() => {
+    if (covered) return;
     const opening = openTimes.waiting(key);
     if (!opening && !sendTimes.busy) {
-      foldMeasure.flush();
+      if (foldMeasure.hasPending) foldMeasure.flush();
       return;
     }
     const from = opening ? performance.now() : 0;
-    const reads = foldMeasure.flush();
+    const reads = foldMeasure.hasPending ? foldMeasure.flush() : 0;
     if (opening) openTimes.drawn(key, mine, reads, performance.now() - from);
     if (sendTimes.busy) sendTimes.drawn(key, pending, working);
-  });
+  }, [covered, key, mine, timeline, pending, working]);
 
   // Pictures and code blocks change height after they render: stay at the bottom while following.
   useEffect(() => {
+    if (covered) return;
     const target = column.current;
     if (target === null) return;
     const observer = new ResizeObserver(() => {
@@ -1219,13 +1728,7 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
     });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [pinToBottom]);
-
-  const loadEarlier = useCallback(() => {
-    const element = scroller.current;
-    earlierAnchor.current = element === null ? null : { height: element.scrollHeight, top: element.scrollTop, first: firstID };
-    void bridge.loadEarlierChat(slot);
-  }, [bridge, firstID, slot]);
+  }, [covered, pinToBottom]);
 
   // A search result or an away card opening this pane at a message (a UI command: it lets go on its own).
   // This chat's own feed is told (a tile's slot), as every other follow change.
@@ -1244,6 +1747,40 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
     loadEarlier,
     stopFollowing,
   });
+
+  // Non-mutating CSS Custom Highlight refresh whenever Find is open or rendered chat content changes.
+  useEffect(() => {
+    const target = column.current;
+    if (!findOpen || target === null || findQuery.trim() === "") {
+      if (findRangesRef.current.length > 0) {
+        clearCssHighlights();
+        findRangesRef.current = [];
+      }
+      setFindCount(0);
+      setFindIndex(-1);
+      return;
+    }
+    const ranges = collectDomMatchRanges(target, findQuery);
+    findRangesRef.current = ranges;
+    setFindCount(ranges.length);
+    if (ranges.length === 0) {
+      clearCssHighlights();
+      setFindIndex(-1);
+    } else {
+      setFindIndex((current) => {
+        const next = current >= 0 && current < ranges.length ? current : 0;
+        paintCssHighlights(ranges, next);
+        if (current < 0 || current >= ranges.length) {
+          scrollRangeIntoView(ranges[next], scroller.current);
+        }
+        return next;
+      });
+    }
+    return () => {
+      clearCssHighlights();
+      findRangesRef.current = [];
+    };
+  }, [findOpen, findQuery, timeline, liveText, liveThinking, endID, pending]);
 
   // Your sent messages and the quiet line, shown whether or not the transcript can be read.
   const sent = (
@@ -1355,7 +1892,38 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
 
   const loading = state.status === "loading" || state.status === "idle";
   return (
-    <div className="chat" onDragOver={dragOverFiles} onDrop={(event) => dropFiles(key, event)}>
+    <div className="chat" ref={chatRoot} onDragOver={dragOverFiles} onDrop={(event) => dropFiles(key, event)}>
+      <FindBar
+        open={findOpen}
+        query={findQuery}
+        matchCount={findCount}
+        currentIndex={findIndex}
+        inputRef={findInputRef}
+        onQuery={setFindQuery}
+        onNext={() => stepFind(1)}
+        onPrev={() => stepFind(-1)}
+        onClose={closeFind}
+      />
+      {citeOverlay === null ? null : (
+        <button
+          type="button"
+          className="qol-cite-btn"
+          style={{ top: citeOverlay.top, left: citeOverlay.left }}
+          data-cite-selection=""
+          onMouseDown={(event) => {
+            // Keep selection intact until click completes.
+            event.preventDefault();
+          }}
+          onClick={() => {
+            const cited = formatCitedSelection(citeOverlay.text);
+            setCiteOverlay(null);
+            window.getSelection?.()?.removeAllRanges?.();
+            insertIntoComposer(cited);
+          }}
+        >
+          Cite selection
+        </button>
+      )}
       <div className="chat-scroll" ref={scroller} onScroll={onScroll} onWheel={onWheel} onTouchMove={onTouchMove} onPointerDown={onPointerDown}>
         <div className={mine?.catchingUp === true ? "chat-col catching" : "chat-col"} ref={column}>
           {/* An early kind's empty Chat (reading, or no messages yet): its one plain line, first. */}
@@ -1367,9 +1935,12 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
           {loading && timeline.turns.length === 0 ? <div className="chat-note">Reading the transcript…</div> : null}
           {/* The conversation cleared from the box (`/clear`) while its session is still named: one quiet line in its place. */}
           {mine?.cleared !== undefined ? <div className="chat-note chat-cleared">{clearedText}</div> : null}
-          {!loading && mine?.cleared === undefined && timeline.turns.length === 0 && pending.length === 0 && liveText === null ? <div className="chat-note">No messages yet.</div> : null}
-          {turnRows}
-          {timeline.turns.length === 0 && liveText !== null ? <LiveRow text={liveText} onCopy={copy} onSendCode={sendCode} /> : null}
+          {!loading && mine?.cleared === undefined && timeline.turns.length === 0 && pending.length === 0 && liveText === null && liveThinking === null ? <div className="chat-note">No messages yet.</div> : null}
+          <ReviewInDrawer.Provider value={onReviewCommand}>{turnRows}</ReviewInDrawer.Provider>
+          {timeline.turns.length === 0 && liveThinking !== null ? (
+            <ThinkingRow thinking={{ id: "live-thinking", text: liveThinking, time: null, streaming: true }} onCopy={copy} onSendCode={sendCode} linkHost={host.id} />
+          ) : null}
+          {timeline.turns.length === 0 && liveText !== null ? <LiveRow text={liveText} onCopy={copy} onSendCode={sendCode} linkHost={host.id} /> : null}
           {sent}
           {working ? (
             <div className="working">
@@ -1396,6 +1967,7 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
             gate.revoke();
             bridge.setChatFollowing(true, slot);
             pinToBottom();
+            saveScrollMemory(scroller.current, true);
           }}
         >
           <ArrowDownIcon />
@@ -1407,4 +1979,4 @@ export function ChatView({ host, row, onShowTerminal, bottomInset = 0, tile = fa
       <PictureViewer />
     </div>
   );
-}
+}, sameChatViewProps);

@@ -625,3 +625,18 @@ describe("the page's update calls (IPC)", () => {
     expect([h.updater.downloads, h.updater.installs]).toEqual([0, 0]);
   });
 });
+
+it("exposes only catalog state, a boolean preference and a fixed refresh over IPC", async () => {
+  const { registerIpc } = await import("../src/main/ipc");
+  const { APP_ORIGIN } = await import("../src/main/protocol");
+  const event = { senderFrame: { url: APP_ORIGIN }, sender: { id: 1 } };
+  const catalog = { state: () => "bundled", setAutoRefresh: (on: boolean) => on, refreshNow: async () => "github" };
+  registerIpc({ hosts: {}, catalog } as never);
+  const call = async (channel: string, ...args: unknown[]) => registered.handles.get(channel)!(event, ...args);
+  expect(await call(IPC.catalogState)).toBe("bundled");
+  expect(await call(IPC.setCatalogAutoRefresh, false)).toBe(false);
+  expect(await call(IPC.refreshCatalogNow)).toBe("github");
+  await expect(call(IPC.catalogState, "other")).rejects.toThrow("bad request");
+  await expect(call(IPC.setCatalogAutoRefresh, "no")).rejects.toThrow("bad request");
+  await expect(call(IPC.refreshCatalogNow, "https://example.org")).rejects.toThrow("bad request");
+});

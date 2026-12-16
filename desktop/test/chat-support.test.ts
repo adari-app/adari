@@ -27,11 +27,11 @@ import type { SidebarRow } from "../src/shared/sidebar-model";
 import { absentStartCommands } from "../src/shared/start-commands";
 import { timelineOf, user } from "./support/chat-lines";
 import { HookHost, elements } from "./support/fake-hooks";
+import { slimTileProps } from "./support/pane-area";
 import { loadSettings, mountSettings, settingsBridge, sshHost } from "./support/settings-page";
 
 const { ChatEarlyBadge } = await import("../src/renderer/components/agent-kind");
 const { MainPane } = await import("../src/renderer/components/MainPane");
-const { Tile } = await import("../src/renderer/split/SplitView");
 const { NewAgentDialog } = await import("../src/renderer/components/NewAgentDialog");
 const { IntegrationsLine, integrationNotes } = await import("../src/renderer/components/integrations");
 const { ChatView } = await import("../src/renderer/chat/ChatView");
@@ -116,7 +116,7 @@ describe("one list of the kinds Chat supports, beside chatKinds", () => {
     expect(drawn.props["className"]).toBe("early-b");
     expect(drawn.props["children"]).toBe("Early");
     expect(drawn.props["title"]).toBe("Chat for GitHub Copilot is early. It can miss things; the Terminal is always exact.");
-    expect(String(drawn.props["title"])).not.toContain("—");
+    expect(String(drawn.props["title"])).not.toContain("\u2014");
     for (const kind of [...supported, ...unread, undefined]) expect(ChatEarlyBadge({ kind }), String(kind)).toBeNull();
   });
 });
@@ -151,9 +151,9 @@ describe("New agent: Antigravity CLI takes Gemini CLI's place", () => {
     expect(kinds.find((choice) => choice.kind === "agy")).toMatchObject({ title: "Antigravity CLI", detail: "Herdr starts agy" });
   });
 
-  it("a herdr-core machine's three kinds are unchanged", () => {
-    expect([...coreStartKinds]).toEqual(["claude", "codex", "grok"]);
-    expect(newAgentKinds(absentStartCommands, "hc:space-1").map((choice) => choice.kind)).toEqual(["claude", "codex", "grok", "shell"]);
+  it("a herdr-core machine offers the five agents, then a shell", () => {
+    expect([...coreStartKinds]).toEqual(["claude", "codex", "opencode", "grok", "kilo"]);
+    expect(newAgentKinds(absentStartCommands, "hc:space-1").map((choice) => choice.kind)).toEqual(["claude", "codex", "opencode", "grok", "kilo", "shell"]);
   });
 });
 
@@ -216,20 +216,7 @@ describe("a split tile's header (its Chat is an icon there)", () => {
   function tile(kind: string, isAgent = true) {
     vi.stubGlobal("window", { herdrDesktop: { sendToPane: async () => undefined }, innerHeight: 900, getSelection: () => null });
     const row = { ...paneRow(kind), isAgent } as SidebarRow;
-    const view = new HookHost(Tile as (props: object) => unknown, {
-      host: machine(kind),
-      entry: { paneId: "w1:p1", index: 0, frame: { left: 0, top: 0, width: 1, height: 1 }, row, view: "chat" },
-      focused: true,
-      focusSignal: 0,
-      fontSize: 13,
-      boxShown: false,
-      onBoxShown: () => undefined,
-      onFocus: () => undefined,
-      onView: () => undefined,
-      onZoom: () => undefined,
-      onClose: () => undefined,
-      onSplitMenu: () => undefined,
-    });
+    const view = new HookHost(MainPane as (props: object) => unknown, slimTileProps({ host: machine(kind), row, view: "chat" }));
     view.render();
     const header = elements(view.tree).find((element) => element.props["className"] === "tile-h")!;
     const result = { header: shown(header), all: shown(view.tree) };

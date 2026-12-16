@@ -49,6 +49,10 @@
 .md-act-t { font-size: 11px; }
 .md-code-b { margin: 0; padding: 8px 14px 12px; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; color: #d6d6d3; white-space: pre; overflow-x: auto; overflow-y: hidden; overflow-wrap: normal; tab-size: 4; user-select: text; }
 .md-code-b.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.md-code-b.folded { mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
+.md-code-toggle { width: 100%; height: 28px; padding: 0 14px; border: 0; border-top: 1px solid var(--line); background: transparent; color: var(--ink-3); font-family: var(--ui); font-size: 11.5px; text-align: left; cursor: pointer; user-select: none; display: flex; align-items: center; }
+.md-code-toggle:hover { background: var(--sel); color: var(--ink-2); }
+.md-code-toggle:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
 .md-code-b code { font: inherit; }
 .md-code-b::-webkit-scrollbar { height: 6px; }
 .md-code-b::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 3px; }

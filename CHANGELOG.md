@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.2.0
+
+### Halo v2 and Multi-View
+
+- In Halo v2 the sidebar groups panes under their projects and shows how long each agent has been working. Pin a pane to keep it at the top. Hold Cmd to see which rows you can jump to with Cmd+1 through Cmd+9.
+- Cmd+K opens the Command Palette. Jump to a recent pane, type part of a project or machine name, or type `>` to find a command. You can search Settings here too.
+- In the inbox, Cmd+Shift+Enter sends what's in the message box or accepts a supported approval, then takes you to the next waiting agent. You can also snooze a pane until the next reply, mark it unread or settle it. Cmd+Z undoes a recent snooze or settle.
+- Multi-View lets you see up to four panes side by side. In a split, Cmd+1 through Cmd+4 pick a tile. Double-click its header or press Cmd+Option+Enter to **Focus tile**. Press it again to bring the split back. Herdr's own zoom stays as it was.
+- Cmd+F opens the Find bar in Chat or Terminal. Cmd+Shift+F searches across conversations. Cmd+B hides the sidebar and brings it back.
+- Settings has five sections and a search box. Changes save as you go. Pick a larger interface or higher contrast in General. Extra profiles and worktree options stay folded away until you need them.
+- Adari remembers the window's size and position. While agents are working, hold Cmd+Q or press it twice to quit. If the window crashes or stops responding, Adari tries to reload it and stops after repeated crashes.
+
+### Macs and Linux servers
+
+- Add a Mac or a Linux VPS over SSH. Auto tries Herdr first, then tmux if Herdr is absent, then Plain SSH for a shell. You can also pick one yourself. Machine Doctor (**Check machine** when editing a machine) reports which tools it found.
+- Add a machine from SSH Config or Tailscale. ProxyJump uses your SSH agent for the hops. Adari asks you to check each new host key, remembers it and stops if it changes.
+- Remote commands run through a POSIX shell even when you log in with fish, Nushell, csh or tcsh. Adari can keep a remote Mac awake while its agents work.
+- Open a localhost link from a remote pane and Adari forwards the port over SSH to the machine that printed the link. To find a server by port or process, open **Listening ports** or type `>ports` in the Command Palette.
+
+### Usage and quotas
+
+- Open **Usage & Quotas** with Cmd+Shift+U. Usage Deck v3 groups accounts across machines, shows the last seven days of spend and lets you filter by machine. Hide emails also covers account nicknames and group labels.
+- Runway bars show how much of each allowance you've used and how much time has passed. The menu bar shows which limit you're likely to reach first. You can get a warning if you're on course to hit it before the reset.
+- **New agent** shows the quota left on the machine you picked. When an agent is close to its limit, you can keep it or pick a suggested alternative. If you have several profiles, you can choose which one to use.
+- Adari ships with a model and pricing catalog. It checks GitHub for updates between releases and uses each file’s ETag to skip downloading it again when it hasn’t changed. The new spend cache (v4) keeps token counts so it can apply new API prices without reading the sessions again.
+- API cost estimates count a streamed Claude Code reply once, use the one-hour rate for one-hour cache writes and account for fast mode. Codex pricing follows changes of service tier. Antigravity CLI's readings are grouped without counting the same allowance twice, and costs are rounded after adding them up.
+
+### Reviewing work
+
+- **Changes** watches the files as you work. Click the plus beside a line in a diff to leave a comment. Each pane has its own review tray. Preview the comments together, check any marked Outdated, then send them to that agent or copy the review.
+- Turn on **Worktree fan-out** in Settings › Advanced to give several agents the same job on This Mac. Each gets its own Git worktree and branch. Pick the branches and their order, check the merge in a separate worktree, then merge back. A change to the branch tips calls for a new check.
+- Type `@` in the message box to find a file. **Cite** quotes a reply or just the part you select. Copy a table as Markdown or CSV.
+- **Run** on a shell command opens a new shell with the line ready for review. Edit it, choose **Paste into shell**, then press Return in the shell to run it.
+- **Take back** checks that Claude Code gave the queued text back before restoring it to the box. Messages you've taken back no longer linger in Chat as Queued.
+
+### Pairing with iPhone and iPad
+
+- Open **Pair iPhone or iPad** on the Mac, pick machines and show a QR code for a compatible copy of Adari on iPhone or iPad. The code leaves out passwords and private keys. The Mac can also share Usage profiles and each machine's own quota and spend readings over SSH.
+- Install Mosh on This Mac with one click through Homebrew. If you include Mosh Auto (`moshAuto`) in the code, a mobile terminal connecting to this Mac can try Mosh and fall back to SSH. Other machines and Chat stay on SSH.
+
+### Chat and connection speed
+
+- On This Mac, commands that ask for a terminal now get one. `LocalClient.exec` honors the PTY request and starts the command at the requested window size.
+- Adari keeps up to eight recent chats in memory. Switching back to a cached Chat shows it on the first frame, with 0 ms spent waiting for the network. New text catches up in place. Chat remembers where you were reading.
+- Thinking appears as it arrives. Earlier steps fold up while the agent is still working. Long code blocks, tool results and finished subagents take less room.
+- On slow connections Adari compresses the relay script and large replies with gzip. It adjusts the pace of background reads and timeouts to the connection's round-trip time. Catching up on the open chat comes first.
+- Claude Code transcripts with a screenshot over 1 MB no longer get stuck reading the same line. Adari follows subagents as their own files appear. Codex can show new text from the file change notice without another trip to the machine.
+- Antigravity CLI shows live replies more reliably, reads wrapped choices on narrow screens and recognises the task count in the footer. Esc can bring an unanswered prompt back to the box.
+- Early Chat reads OpenCode V1 and V2 sessions and Kilo Code CLI sessions, including on Linux.
+
 ## 0.1.4
 
 - Type / in the message box and a menu above it lists the agent's own commands and skills: Claude Code's (including commands and skills from its switched-on plugins as well as skills behind links), Antigravity CLI's and Codex's commands. On a Codex pane, $ lists its skills, including those in the shared .agents/skills folders.

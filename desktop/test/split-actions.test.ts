@@ -3,9 +3,9 @@
 // actions (validated, refused past 4 panes, the layout read again and a
 // snapshot after), the demo's Herdr answering them with its events, New
 // agent's Where (a new tab, or a split of the focused pane, then the agent
-// started in the new pane), and the page: a tile header's zoom, close (asked
+// started in the new pane), and the page: the split menu's Zoom in Herdr, a tile header's close (asked
 // once for a working agent) and split menu, the divider sent on release only,
-// the zoomed pane's Unzoom, and a tile click never sending pane.focus.
+// the Zoomed in Herdr chip's Unzoom, and a tile click never sending pane.focus.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -33,6 +33,7 @@ import { paneBindingOf, splitPathOf, splitShapeOf, type PaneBinding } from "../s
 import { parseStartCommands } from "../src/shared/start-commands";
 import { bundledFixturesForTests } from "./support/demo-fixtures";
 import { HookHost, elements } from "./support/fake-hooks";
+import { shownPane } from "./support/pane-area";
 
 const { isNewAgentRequest } = await import("../src/main/ipc");
 const { App } = await import("../src/renderer/App");
@@ -240,7 +241,7 @@ describe("the main process's pane actions", () => {
     expect(d.accepted.at(-1)).toMatchObject({ tabId: "w7:tK", zoomed: true, focusedPaneId: "w7:p1H" });
     layout = await d.layout("w7:p1G");
     expect({ zoomed: layout.zoomed, focused: layout.focusedPaneId }).toEqual({ zoomed: true, focused: "w7:p1H" });
-    expect(decideTiles(layout, "w7:p1H")).toMatchObject({ kind: "single", reason: "zoomed", zoomed: true });
+    expect(decideTiles(layout, "w7:p1H")).toMatchObject({ kind: "tiles", herdrZoomed: true, maximizedPaneId: "w7:p1H" });
     await d.run({ type: "zoom", paneId: "w7:p1H", zoomed: false });
     expect((await d.layout("w7:p1G")).zoomed).toBe(false);
     await d.run({ type: "close", paneId: "w7:p1H" });
@@ -541,7 +542,7 @@ async function page() {
   const tile = (paneId: string) => {
     const view = new HookHost(one(app.tree, "SplitView")!.type as (props: object) => unknown, split()!);
     view.render();
-    const element = named(view.tree, "Tile").find((candidate) => (candidate.props["entry"] as { paneId: string }).paneId === paneId)!;
+    const element = named(view.tree, "MainPane").find((candidate) => (candidate.props["row"] as { paneID: string }).paneID === paneId)!;
     const rendered = new HookHost(element.type as (props: object) => unknown, element.props);
     rendered.render();
     return rendered;
@@ -564,7 +565,7 @@ async function page() {
     click: (element: Element | undefined) =>
       (element!.props["onClick"] as (event: unknown) => void)({ currentTarget: { getBoundingClientRect: () => ({ left: 400, right: 428, top: 60, bottom: 84 }) }, stopPropagation: () => undefined }),
     menu: () => one(app.tree, "ContextMenu")?.props["items"] as { label: string; disabledReason?: string | null; onSelect(): void }[] | undefined,
-    main: () => one(app.tree, "MainPane")?.props as Record<string, unknown> | undefined,
+    main: () => shownPane(app.tree)?.props as Record<string, unknown> | undefined,
   };
 }
 
@@ -577,21 +578,25 @@ function unbound(action: PaneAction): Record<string, unknown> {
 }
 
 describe("a tile's header: zoom, close, split", () => {
-  it("zoom asks Herdr to zoom that pane; the zoomed pane alone has Unzoom", async () => {
+  it("Zoom in Herdr (the split menu) asks Herdr to zoom that pane; Herdr's zoom fills the area here, the selection stays; the chip unzooms", async () => {
     const p = await page();
     p.select("w1:p1");
     p.layout(pair(), "w1:p1");
-    p.click(p.button(p.tile("w1:p2").tree, "Zoom shell"));
+    p.click(p.button(p.tile("w1:p2").tree, "Split shell"));
+    expect(p.menu()!.at(-1)!.label).toBe("Zoom in Herdr");
+    p.menu()!.at(-1)!.onSelect();
     expect(p.plain()).toEqual([["host", { type: "zoom", paneId: "w1:p2", zoomed: true }]]);
     // Bound to w1:p2 as the window shows it: its workspace, tab, terminal, no agent.
     const p2 = host.topology!.panes.find((pane) => pane.paneID === "w1:p2")!;
     expect(p.actions[0]![1].binding).toEqual({ connection: 3, incarnation: 2, epoch: 5, workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p2", terminalID: p2.terminalID, agent: null, session: null });
-    // Herdr's answer: p2 zoomed (and focused).
-    p.select("w1:p2");
-    p.layout(pair(true, "w1:p2"), "w1:p2");
-    expect(p.split()).toBeUndefined();
-    expect(p.main()?.["zoomed"]).toBe(true);
-    (p.main()!["onUnzoom"] as () => void)();
+    // Herdr's answer: p2 zoomed (and focused there). The window's selection stays on p1, which fills the area.
+    p.layout(pair(true, "w1:p2"), "w1:p1");
+    expect(one(p.app.tree, "Sidebar")!.props["selectedKey"]).toBe("host/w1:p1");
+    expect(p.split()).toMatchObject({ herdrZoomed: true, maximizedPaneId: "w1:p1", focusedPaneId: "w1:p1" });
+    // The split menu now offers the way back, and so does the chip.
+    p.click(p.button(p.tile("w1:p1").tree, "Split claude"));
+    expect(p.menu()!.at(-1)!.label).toBe("Unzoom in Herdr");
+    (p.split()!["onUnzoomInHerdr"] as () => void)();
     expect(p.plain().at(-1)).toEqual(["host", { type: "zoom", paneId: "w1:p2", zoomed: false }]);
   });
 
@@ -640,7 +645,7 @@ describe("a tile's header: zoom, close, split", () => {
     // No layout yet: the tab is not shown as Herdr has it, so nothing can be bound: no split menu, no zoom.
     (p.main()!["onSplitMenu"] as (x: number, y: number) => void)(300, 40);
     expect(p.menu()).toBeUndefined();
-    (p.main()!["onUnzoom"] as () => void)();
+    (p.split()!["onUnzoomInHerdr"] as () => void)();
     expect(p.actions).toEqual([]);
     const toast = elements(p.app.tree).find((element) => element.props["className"] === "app-toast");
     expect(text(toast)).toBe("Not unzoomed: That pane is not shown in this window.");
@@ -665,6 +670,7 @@ describe("a tile's header: zoom, close, split", () => {
       ["Split down", null],
       ["New agent to the right…", null],
       ["New agent below…", null],
+      ["Zoom in Herdr", null],
     ]);
     p.menu()![1]!.onSelect();
     expect(p.plain()).toEqual([["host", { type: "split", paneId: "w1:p2", direction: "down" }]]);
@@ -680,7 +686,7 @@ describe("a tile's header: zoom, close, split", () => {
     p.select("w1:p3");
     p.layout(workers(), "w1:p3");
     p.click(p.button(p.tile("w1:p5").tree, "Split shell"));
-    expect(p.menu()!.map((item) => item.disabledReason)).toEqual(Array(4).fill(splitRefusal(4)));
+    expect(p.menu()!.map((item) => item.disabledReason ?? null)).toEqual([...Array(4).fill(splitRefusal(4)), null]);
   });
 
   it("a one-pane tab splits from its header too", async () => {

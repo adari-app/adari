@@ -10,7 +10,7 @@
 // only its footer goes on: "Press enter to confirm or esc to cancel or o to open
 // thread". Its footer is read the same way as Codex's own. Same expected
 // results as
-// Tests/HerdrCompanionTests/CompanionCodexFormTests.swift (CompanionCodexOverlayTests).
+// CompanionCodexFormTests.swift (CompanionCodexOverlayTests).
 
 import { describe, expect, it } from "vitest";
 

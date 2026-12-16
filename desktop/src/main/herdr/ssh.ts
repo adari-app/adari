@@ -7,6 +7,7 @@
 // a PTY channel per attached pane on its own connection.
 
 import { readFileSync } from "node:fs";
+import { userInfo } from "node:os";
 
 import { Client, type ClientChannel, type ConnectConfig, type KeyboardInteractiveCallback, type Prompt } from "ssh2";
 
@@ -14,10 +15,12 @@ import type { SshAuthMethod } from "../../shared/ipc-contract";
 import { SecretStoreReadError } from "../secret-store";
 
 import {
+  attachScript,
   defaultConnectTimeoutMs,
   defaultRoundTripTimeoutMs,
   herdrNotInstalledSentinel,
   officialRequestCommand,
+  posixCommand,
   sessionSocketPath,
   typedAttachLine,
   type AttachTarget,
@@ -38,16 +41,24 @@ import { PinningHostKeyValidator, type PinningHostKeyPolicy } from "./host-key-p
 import {
   AttachReadiness,
   OrderedTerminalInput,
+  TerminalOutputBatcher,
+  TerminalResizeDebouncer,
   clampDimensions,
   classifyAttachEnding,
   describeAttachEnding,
+  execAttachCommand,
   plainLines,
   type TerminalDimensions,
 } from "./terminal";
-import { ReplyCollector, type HerdrTransport, type RoundTripOptions } from "./transport";
-import { RelayClient, relayHelloMs, relayLaunchCommand } from "./relay";
+import { parseProxyJump } from "../../shared/ssh-config-import";
+import { JumpChain, ReplyCollector, type HerdrTransport, type RoundTripOptions } from "./transport";
+import { RelayClient, relayHelloMs, relayLaunchCommand, relayMaxRetries, relayRetryDelayMs } from "./relay";
 
 export interface SshHostConfig {
+  readonly machineId?: string;
+  readonly proxyJump?: string;
+  readonly useSshAgent?: boolean;
+  readonly signal?: AbortSignal;
   readonly host: string;
   readonly port: number;
   readonly username: string;
@@ -102,10 +113,14 @@ export interface SshAuthOptions {
  * `password`, and keyboard-interactive is allowed so a Mac whose sshd asks
  * through PAM's prompt instead gets the same password (ssh2's default order:
  * none, password, then keyboard-interactive when tryKeyboard is set). A key
- * file goes as `privateKey`, with its passphrase when one is saved. Never an
- * agent. Throws a ConnectFailedError naming what is missing.
+ * file goes as `privateKey`, or the local agent supplies signatures. Throws a ConnectFailedError naming what is missing.
  */
 export function sshAuthOptions(config: SshHostConfig, readKey: (path: string) => Buffer = readFileSync): SshAuthOptions {
+  if (config.useSshAgent ?? (!config.privateKeyPath && config.auth !== "password" && Boolean(process.env.SSH_AUTH_SOCK))) {
+    const agent = process.env.SSH_AUTH_SOCK;
+    if (!agent) throw new ConnectFailedError(config.host, "SSH agent unavailable. Start the agent or choose another sign-in method.");
+    return { connect: { agent }, keyboardPassword: null, secret: null };
+  }
   let secret: string | null;
   try {
     secret = config.secret?.() ?? null;
@@ -181,7 +196,9 @@ function keyProblem(detail: string): string {
 /** Seams for the tests: the ssh2 client and the key file read. */
 export interface SshConnectSeams {
   readonly makeClient?: () => Client;
+  readonly signal?: AbortSignal;
   readonly readKey?: (path: string) => Buffer;
+  readonly localUsername?: string;
 }
 
 export interface SshOptions {
@@ -199,6 +216,10 @@ export interface SshOptions {
   readonly relayScript?: string;
   /** How long the relay has to say hello (default relayHelloMs; tests). */
   readonly relayHelloMs?: number;
+  /** Delay before retrying a failed relay launch on the same healthy SSH client (default relayRetryDelayMs). */
+  readonly relayRetryDelayMs?: number;
+  /** Maximum automatic relay startup retries per live SSH client (default relayMaxRetries). */
+  readonly relayMaxRetries?: number;
   /** The relay's launch line (default relayLaunchCommand; a herdr-core host's reads relay: relayReadsLaunchCommand). */
   readonly relayLaunch?: (session: string, script: string) => string;
 }
@@ -207,12 +228,104 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Opens one authenticated ssh2 client, mapping failures to TransportErrors. */
+/**
+ * Explicit ssh2 auth method order for a host: skips ssh2's default leading
+ * `"none"` probe (saving 1 RTT on every connect) and offers only the
+ * configured credential type.
+ */
+export function sshAuthHandler(config: Pick<SshHostConfig, "auth">): ("publickey" | "keyboard-interactive" | "password")[] {
+  return config.auth === "password" ? ["password", "keyboard-interactive"] : ["publickey"];
+}
+
+const clientDisposers = new WeakMap<Client, () => void>();
+
+/** Idempotent hard teardown for an SSH client and any enclosing ProxyJump chain. */
+export function disposeSshClient(client: Client | null | undefined): void {
+  if (!client) return;
+  const dispose = clientDisposers.get(client);
+  if (dispose !== undefined) {
+    dispose();
+    return;
+  }
+  try {
+    client.end();
+  } catch {
+    // Already closed.
+  }
+}
+
+function defaultLocalUsername(fallback: string): string {
+  try {
+    const name = userInfo().username;
+    if (name) return name;
+  } catch {
+    // Fall back to environment or target username only when OS user info is unavailable.
+  }
+  return process.env.USER || fallback;
+}
+
+/** Jump hosts use agent signatures only. Never send the destination password to a bastion. */
 export function connectSsh(
   config: SshHostConfig,
   policy: PinningHostKeyPolicy,
   timeoutMs = defaultConnectTimeoutMs,
   seams: SshConnectSeams = {},
+): Promise<Client> {
+  const signal = seams.signal ?? config.signal;
+  if (config.proxyJump === undefined && !signal) return handshake(config, policy, timeoutMs, seams);
+  return new Promise((resolve, reject) => {
+    const hops = config.proxyJump !== undefined ? parseProxyJump(config.proxyJump) : [];
+    const localUser = hops.some((hop) => hop.username === undefined)
+      ? (seams.localUsername ?? defaultLocalUsername(config.username))
+      : undefined;
+    const endpoints: SshHostConfig[] = hops.map((hop) => ({
+      ...hop, username: hop.username ?? localUser!, useSshAgent: true, authLatch: config.authLatch,
+      privateKeyPath: "", herdrSession: config.herdrSession,
+    }));
+    endpoints.push(config);
+    let stopped = false;
+    const abort = () => fail(new ConnectFailedError(config.host, "connection cancelled"));
+    const fail = (error: Error) => {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      chain.close();
+      reject(error);
+    };
+    const chain = new JumpChain(fail, () => {
+      stopped = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    });
+    const timer = setTimeout(() => fail(new ConnectTimedOutError(config.host)), timeoutMs);
+    if (signal?.aborted) { abort(); return; }
+    signal?.addEventListener("abort", abort, { once: true });
+    const open = async () => {
+      let client: Client | undefined;
+      for (const endpoint of endpoints) {
+        const sock = client && await chain.forward(client, endpoint.host, endpoint.port);
+        if (stopped) {
+          chain.close();
+          return;
+        }
+        client = await handshake(endpoint, policy, timeoutMs, seams, chain, sock, fail);
+        if (stopped) {
+          chain.close();
+          return;
+        }
+      }
+      clearTimeout(timer);
+      clientDisposers.set(client!, () => chain.close());
+      resolve(client!);
+    };
+    void open().catch(fail);
+  });
+}
+
+function handshake(
+  config: SshHostConfig, policy: PinningHostKeyPolicy, timeoutMs: number, seams: SshConnectSeams,
+  chain?: JumpChain, sock?: ClientChannel, fail?: (error: Error) => void,
 ): Promise<Client> {
   return new Promise((resolve, reject) => {
     const refused = config.authLatch?.refused ?? null;
@@ -227,7 +340,7 @@ export function connectSsh(
       reject(error);
       return;
     }
-    const validator = new PinningHostKeyValidator(config.host, config.port, policy);
+    const validator = new PinningHostKeyValidator(config.host, config.port, policy, config.machineId);
     const client = seams.makeClient?.() ?? new Client();
     let settled = false;
     const settle = (error: Error | null): void => {
@@ -237,13 +350,15 @@ export function connectSsh(
       if (error === null) {
         resolve(client);
       } else {
-        client.end();
+        if (fail) fail(error);
+        else client.end();
         reject(error);
       }
     };
-    const timer = setTimeout(() => settle(new ConnectTimedOutError(config.host)), timeoutMs);
+    const timer = chain ? undefined : setTimeout(() => settle(new ConnectTimedOutError(config.host)), timeoutMs);
     client.once("ready", () => settle(null));
     client.on("error", (error: Error & { level?: string; code?: string }) => {
+      if (settled) return;
       // A changed host key first, in today's words (host-key-pinning.ts).
       if (validator.lastRejection !== null) {
         settle(validator.lastRejection);
@@ -253,7 +368,13 @@ export function connectSsh(
       if (failure instanceof AuthenticationFailedError) config.authLatch?.refuse(failure);
       settle(failure);
     });
-    client.once("close", () => settle(new ConnectFailedError(config.host, "the connection closed")));
+    client.once("close", () => settle(validator.lastRejection ?? new ConnectFailedError(config.host, "the connection closed")));
+    chain?.hold(client);
+    const applyNoDelay = (): void => {
+      const sock = (client as unknown as { _sock?: { setNoDelay?: (noDelay?: boolean) => void } })._sock;
+      sock?.setNoDelay?.(true);
+    };
+    client.once("connect", applyNoDelay);
     if (auth.keyboardPassword !== null) client.on("keyboard-interactive", keyboardResponder(auth.keyboardPassword));
     const connectConfig: ConnectConfig = {
       host: config.host,
@@ -262,13 +383,16 @@ export function connectSsh(
       readyTimeout: timeoutMs,
       keepaliveInterval: 15_000,
       keepaliveCountMax: 2,
+      // Skip ssh2's default leading "none" auth probe; offer only the configured method(s).
+      authHandler: auth.connect.agent ? ["agent"] : sshAuthHandler(config),
+      ...(sock ? { sock } : {}),
       // No hostHash: ssh2 hands the raw wire-format key to the verifier.
       hostVerifier: validator.verify,
-      // The machine's own method only: its password, or its key file. Never an agent.
       ...auth.connect,
     };
     try {
       client.connect(connectConfig);
+      applyNoDelay();
     } catch (error) {
       // ssh2 throws here when it cannot use the key (a passphrase missing or wrong).
       settle(new ConnectFailedError(config.host, redactSecrets(keyProblem(describe(error)), [auth.secret])));
@@ -368,6 +492,85 @@ function withinBudget<T>(waiting: Promise<T>, budget: number, signal?: AbortSign
  * after the old client closed between requests, so a pane action can be bound
  * to the connection its snapshot came on.
  */
+/** Lightweight non-login POSIX probe checking for `herdr-core` on an existing command SSH client. */
+export const herdrCoreProbePresentMarker = "__HERDR_CORE_PRESENT__";
+export const herdrCoreProbeAbsentMarker = "__HERDR_CORE_ABSENT__";
+export const herdrCoreProbeCommand = posixCommand(
+  'for P in "$HOME/.local/bin/herdr-core" /opt/homebrew/bin/herdr-core /usr/local/bin/herdr-core; do [ -x "$P" ] && { echo __HERDR_CORE_PRESENT__; exit 0; }; done; C=$(command -v herdr-core 2>/dev/null || true); case "$C" in /*) [ -x "$C" ] && { echo __HERDR_CORE_PRESENT__; exit 0; } ;; esac; for P in "$HOME/.local/bin/hc" /opt/homebrew/bin/hc /usr/local/bin/hc "$(command -v hc 2>/dev/null || true)"; do case "$P" in /*) [ -x "$P" ] || continue; case "$(readlink "$P" 2>/dev/null)" in herdr-core|*/herdr-core) echo __HERDR_CORE_PRESENT__; exit 0;; esac; case "$("$P" --version </dev/null 2>/dev/null | head -n 1)" in "hc "*|"herdr-core "*) echo __HERDR_CORE_PRESENT__; exit 0;; esac ;; esac; done; echo __HERDR_CORE_ABSENT__',
+);
+
+/** True when the remote SSH server explicitly answered CHANNEL_OPEN_FAILURE (e.g. MaxSessions=1), proving the link is alive. */
+export function isRemoteChannelOpenRefusal(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const reason = (error as { reason?: unknown }).reason;
+  return typeof reason === "number" && Number.isFinite(reason) && reason > 0;
+}
+
+/** Probes an authenticated ssh2 Client with a bounded no-op exec; explicit remote CHANNEL_OPEN_FAILURE counts as alive. */
+export async function execWakeProbe(client: Client, timeoutMs: number): Promise<boolean> {
+  return (await execBoundedStdout(client, ":", timeoutMs, 512, true)) !== null;
+}
+
+/** Runs a tiny read-only command on an existing ssh2 Client with a hard deadline. Returns stdout or null on failure/timeout. */
+function execBoundedStdout(
+  client: Client,
+  command: string,
+  timeoutMs: number,
+  maxBytes = 512,
+  treatChannelRefusalAsAlive = false,
+): Promise<string | null> {
+  if (typeof client.exec !== "function") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    let channel: ClientChannel | null = null;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const finish = (value: string | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try {
+        channel?.close();
+      } catch {
+        // Best-effort close on timeout.
+      }
+      finish(null);
+    }, timeoutMs);
+    try {
+      client.exec(command, (error, ch) => {
+        if (error !== undefined || ch === undefined) {
+          finish(treatChannelRefusalAsAlive && isRemoteChannelOpenRefusal(error) ? "" : null);
+          return;
+        }
+        channel = ch;
+        if (settled) {
+          try {
+            ch.close();
+          } catch {
+            // Already timed out.
+          }
+          return;
+        }
+        ch.on("data", (chunk: Buffer) => {
+          const left = maxBytes - total;
+          if (left <= 0) return;
+          const slice = chunk.length > left ? chunk.subarray(0, left) : chunk;
+          chunks.push(slice);
+          total += slice.length;
+        });
+        ch.stderr.on("data", () => undefined);
+        ch.on("error", () => finish(null));
+        ch.on("close", () => finish(Buffer.concat(chunks).toString("utf8")));
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
 export class SshHerdrTransport implements HerdrTransport {
   private client: Promise<Client> | null = null;
   /** The held client's epoch (null: none held). */
@@ -375,16 +578,24 @@ export class SshHerdrTransport implements HerdrTransport {
   /** SSH clients opened so far. */
   private opened = 0;
   /**
-   * The held client's relay (null when the relay is off, failed, or did not say hello in 5 s:
-   * that connection uses the exec path). It belongs to its client's epoch: when it ends, the client goes too.
+   * The held client's relay (null when the relay is off, failed, or did not say hello in time:
+   * that connection uses the exec path while bounded background retries run). It belongs to its client's epoch: when it ends, the client goes too.
    */
   private relay: Promise<RelayClient | null> | null = null;
+  /** Live relay reference for synchronous RTT queries. */
+  private currentRelay: RelayClient | null = null;
   /** Settles the held client's relay start at once (null) while it is still starting. */
   private relayStop: (() => void) | null = null;
-  /** A window is on screen: the relay is pinged every 5 s (T3's liveness). */
+  /** Scheduled background retry timer for initial relay hello/exec failure. */
+  private relayRetryTimer: NodeJS.Timeout | null = null;
+  /** Cancels an in-flight background relay retry when the connection drops or closes. */
+  private relayRetryStop: (() => void) | null = null;
+  /** A window is on screen: the relay is pinged every 10 s (T3's liveness). */
   private active = true;
   /** When the held client's SSH session came up (performance.now(); null: none up), read by a connect's timing. */
   private readyAt: number | null = null;
+  /** In-flight wake probe deduplication so rapid double wake events share one check. */
+  private wakeInFlight: Promise<boolean> | null = null;
 
   constructor(
     private readonly config: SshHostConfig,
@@ -397,14 +608,101 @@ export class SshHerdrTransport implements HerdrTransport {
     return this.epoch;
   }
 
+  /**
+   * Opens a long-lived exec channel on the currently held SSH client without
+   * opening a new SSH connection. Closing the returned handle closes the
+   * channel cleanly (sending stdin EOF + channel close). Returns null when no
+   * healthy SSH client is held or the exec cannot be opened.
+   */
+  async openExecHold(command: string, onExit: () => void): Promise<{ close(): void } | null> {
+    const pending = this.client;
+    if (pending === null) return null;
+    let client: Client;
+    try {
+      client = await pending;
+    } catch {
+      return null;
+    }
+    if (this.client !== pending || typeof client.exec !== "function") return null;
+    return new Promise((resolve) => {
+      try {
+        client.exec(command, (error, channel) => {
+          if (error !== undefined || channel === undefined) {
+            resolve(null);
+            return;
+          }
+          let closed = false;
+          const finish = (): void => {
+            if (closed) return;
+            closed = true;
+            onExit();
+          };
+          channel.on("data", () => undefined);
+          channel.stderr.on("data", () => undefined);
+          channel.on("error", finish);
+          channel.on("close", finish);
+          resolve({
+            close: () => {
+              if (closed) return;
+              closed = true;
+              try {
+                channel.end();
+              } catch {
+                // Best-effort EOF.
+              }
+              try {
+                channel.close();
+              } catch {
+                // Best-effort close.
+              }
+            },
+          });
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  /**
+   * Probes whether `herdr-core` is installed on the host using the existing
+   * command SSH client (no new SSH connection, no login shell). Returns true
+   * when present, false when absent, or null when disconnected or errored.
+   */
+  async probeHerdrCorePresence(timeoutMs = 5_000): Promise<boolean | null> {
+    const pending = this.client;
+    if (pending === null) return null;
+    let client: Client;
+    try {
+      client = await pending;
+    } catch {
+      return null;
+    }
+    if (this.client !== pending) return null;
+    const stdout = await execBoundedStdout(client, herdrCoreProbeCommand, timeoutMs);
+    if (stdout === null) return null;
+    if (stdout.includes(herdrCoreProbePresentMarker)) return true;
+    if (stdout.includes(herdrCoreProbeAbsentMarker)) return false;
+    return null;
+  }
+
   /** When the held client's SSH session came up (performance.now()), or null while none is: a timing reads it. */
   connectedAt(): number | null {
     return this.readyAt;
   }
 
+  /** Smoothed ping/pong RTT in milliseconds from the active relay, or null when unmeasured. */
+  observedRttMs(): number | null {
+    return this.currentRelay !== null && this.currentRelay.up ? this.currentRelay.observedRttMs : null;
+  }
+
+  private opening?: AbortController;
+
   private connected(): Promise<Client> {
     if (this.client === null) {
-      const pending = (this.options.connect ?? connectSsh)(this.config, this.policy, this.options.connectTimeoutMs);
+      const opening = this.config.proxyJump ? new AbortController() : undefined;
+      this.opening = opening;
+      const pending = (this.options.connect ?? connectSsh)(opening ? { ...this.config, signal: opening.signal } : this.config, this.policy, this.options.connectTimeoutMs);
       this.opened += 1;
       this.client = pending;
       this.epoch = this.opened;
@@ -414,7 +712,13 @@ export class SshHerdrTransport implements HerdrTransport {
       this.readyAt = null;
       pending.then(
         (client) => {
-          if (this.client === pending) this.readyAt = performance.now();
+          if (this.client === pending) {
+            this.readyAt = performance.now();
+          } else {
+            opening?.abort();
+            disposeSshClient(client);
+            return;
+          }
           client.once("close", drop);
           client.once("end", drop);
         },
@@ -425,17 +729,21 @@ export class SshHerdrTransport implements HerdrTransport {
   }
 
   /**
-   * One exec runs the relay on the client; its hello within 5 s makes it this connection's
-   * relay, otherwise (no hello, the exec refused, no Perl) null: the exec path, tried again on the next connect.
+   * One exec runs the relay on the client; its hello within relayHelloMs makes it this connection's
+   * relay, otherwise (no hello, the exec refused, no Perl) null: the exec path runs immediately while
+   * bounded background retries (after relayRetryDelayMs, up to relayMaxRetries) attempt recovery on
+   * the same healthy SSH client.
    */
-  private startRelay(pending: Promise<Client>, script: string): Promise<RelayClient | null> {
+  private startRelay(pending: Promise<Client>, script: string, attempt = 0): Promise<RelayClient | null> {
     return new Promise<RelayClient | null>((resolve) => {
-      // The start settles once: the relay after its hello, or null (the exec path) when the
-      // hello's 5 s from the exec-open attempt pass, the exec fails, or the connection closes, ends or is let go
-      // first. A channel or a relay that comes after that is closed.
       let settled = false;
+      let connected = false;
+      let clientClosed = false;
       let starting: RelayClient | null = null;
       let timer: NodeJS.Timeout | null = null;
+      const isRetry = attempt > 0;
+      const maxRetries = this.options.relayMaxRetries ?? relayMaxRetries;
+      const retryDelayMs = this.options.relayRetryDelayMs ?? relayRetryDelayMs;
       const settle = (relay: RelayClient | null): void => {
         if (settled) {
           relay?.close("no hello");
@@ -443,16 +751,45 @@ export class SshHerdrTransport implements HerdrTransport {
         }
         settled = true;
         if (timer !== null) clearTimeout(timer);
-        if (this.relayStop === stop) this.relayStop = null;
-        if (relay === null) starting?.close("no hello");
+        if (isRetry) {
+          if (this.relayRetryStop === stop) this.relayRetryStop = null;
+        } else if (this.relayStop === stop) {
+          this.relayStop = null;
+        }
+        if (relay === null) {
+          starting?.close("no hello");
+          if (connected && !clientClosed && this.client === pending && this.currentRelay === null && attempt < maxRetries && retryDelayMs > 0) {
+            if (this.relayRetryTimer !== null) clearTimeout(this.relayRetryTimer);
+            const retryTimer = setTimeout(() => {
+              if (this.relayRetryTimer === retryTimer) this.relayRetryTimer = null;
+              if (this.client !== pending || clientClosed || this.currentRelay !== null) return;
+              void this.startRelay(pending, script, attempt + 1);
+            }, retryDelayMs);
+            retryTimer.unref?.();
+            this.relayRetryTimer = retryTimer;
+          }
+        } else if (this.client === pending) {
+          this.currentRelay = relay;
+          if (isRetry) this.relay = Promise.resolve(relay);
+        } else {
+          relay.close("closed");
+          resolve(null);
+          return;
+        }
         resolve(relay);
       };
       const stop = (): void => settle(null);
-      this.relayStop = stop;
+      if (isRetry) this.relayRetryStop = stop;
+      else this.relayStop = stop;
       pending.then((client) => {
         if (settled) return;
-        client.once("close", stop);
-        client.once("end", stop);
+        connected = true;
+        const onClientGone = (): void => {
+          clientClosed = true;
+          stop();
+        };
+        client.once("close", onClientGone);
+        client.once("end", onClientGone);
         let command: string;
         try {
           command = (this.options.relayLaunch ?? relayLaunchCommand)(this.config.herdrSession, script);
@@ -488,7 +825,10 @@ export class SshHerdrTransport implements HerdrTransport {
                 return;
               }
               // Contract rule 4: the relay ending mid-session ends its connection; the next request reconnects, relay first.
-              relay.onEnd(() => this.lose(pending));
+              relay.onEnd(() => {
+                if (this.currentRelay === relay) this.currentRelay = null;
+                this.lose(pending);
+              });
               relay.keepAlive(
                 () => this.active,
                 () => {
@@ -514,12 +854,20 @@ export class SshHerdrTransport implements HerdrTransport {
     this.readyAt = null;
     const relay = this.relay;
     const stop = this.relayStop;
+    const retryStop = this.relayRetryStop;
+    if (this.relayRetryTimer !== null) clearTimeout(this.relayRetryTimer);
+    this.relayRetryTimer = null;
+    this.relayRetryStop = null;
+    this.opening?.abort();
+    this.opening = undefined;
+    this.currentRelay = null;
     this.client = null;
     this.epoch = null;
     this.relay = null;
     this.relayStop = null;
     // A relay still starting settles now (null), so nothing waits on it.
     stop?.();
+    retryStop?.();
     void relay?.then((held) => held?.close("the connection closed"));
   }
 
@@ -528,7 +876,7 @@ export class SshHerdrTransport implements HerdrTransport {
     if (this.client !== pending) return;
     this.drop(pending);
     pending.then(
-      (client) => client.end(),
+      (client) => disposeSshClient(client),
       () => undefined,
     );
   }
@@ -556,19 +904,47 @@ export class SshHerdrTransport implements HerdrTransport {
   }
 
   /**
-   * Window focus or system wake: a ping with a 2 s deadline; no pong drops the
-   * connection and opens the next at once (relay first). Resolves true when the relay answered or none is held.
+   * Window focus or system wake: on the relay, an RTT-adaptive ping; without a
+   * relay, a bounded non-login probe on the held SSH client. Deduplicated per
+   * transport so rapid double wake events never open duplicate SSH clients.
    */
-  async wake(): Promise<boolean> {
+  wake(nonRelayTimeoutMs = 1_500): Promise<boolean> {
+    if (this.wakeInFlight !== null) return this.wakeInFlight;
+    const run = this.runWake(nonRelayTimeoutMs).finally(() => {
+      if (this.wakeInFlight === run) this.wakeInFlight = null;
+    });
+    this.wakeInFlight = run;
+    return run;
+  }
+
+  private async runWake(nonRelayTimeoutMs: number): Promise<boolean> {
     const pending = this.client;
     const relay = this.relay;
-    if (pending === null || relay === null) return true;
-    const held = await relay;
-    if (held === null || this.client !== pending) return true;
-    if (await held.wakeCheck()) return true;
+    if (pending === null) return true;
+    if (relay !== null) {
+      const held = await relay;
+      if (this.client !== pending) return true;
+      if (held !== null) {
+        if (await held.wakeCheck()) return true;
+        if (this.client === pending) {
+          this.lose(pending);
+          void this.connected().catch(() => undefined);
+        }
+        return false;
+      }
+    }
+    let client: Client;
+    try {
+      client = await pending;
+    } catch {
+      return false;
+    }
+    if (this.client !== pending) return true;
+    if (typeof client.exec !== "function") return true;
+    if (await execWakeProbe(client, nonRelayTimeoutMs)) return true;
     if (this.client === pending) {
       this.lose(pending);
-      void this.connected().catch(() => undefined);
+      if (this.active && this.client === null) void this.connected().catch(() => undefined);
     }
     return false;
   }
@@ -588,7 +964,7 @@ export class SshHerdrTransport implements HerdrTransport {
       if (this.client !== pending) return;
       this.drop(pending);
       pending.then(
-        (client) => client.end(),
+        (client) => disposeSshClient(client),
         () => undefined,
       );
     };
@@ -600,7 +976,10 @@ export class SshHerdrTransport implements HerdrTransport {
       // On the relay a request is one write and one reply; its deadline fails it alone (contract rule 2).
       // Its deadline and signal run while the relay still starts too (bounded by its hello's 5 s,
       // settled when the connection goes); a deadline passing there fails it unwritten.
-      await pending.catch(() => undefined);
+      if (this.config.proxyJump) signal?.addEventListener("abort", cancel, { once: true });
+      try { await pending.catch(() => undefined); }
+      finally { signal?.removeEventListener("abort", cancel); }
+      signal?.throwIfAborted();
       began = Date.now();
       const relay = await withinBudget(relayed, budget, signal);
       if (relay !== null && relay.up) {
@@ -623,7 +1002,7 @@ export class SshHerdrTransport implements HerdrTransport {
         timer = setTimeout(() => {
           if (this.client === pending) {
             this.drop(pending);
-            client.end();
+            disposeSshClient(client);
           }
           // The command was handed to SSH: it may have reached Herdr, and ending the client cannot
           // recall it, so its result is unknown (never "not taken").
@@ -644,15 +1023,23 @@ export class SshHerdrTransport implements HerdrTransport {
     const pending = this.client;
     const relay = this.relay;
     const stop = this.relayStop;
+    const retryStop = this.relayRetryStop;
+    if (this.relayRetryTimer !== null) clearTimeout(this.relayRetryTimer);
+    this.relayRetryTimer = null;
+    this.relayRetryStop = null;
+    this.opening?.abort();
+    this.opening = undefined;
+    this.currentRelay = null;
     this.client = null;
     this.epoch = null;
     this.readyAt = null;
     this.relay = null;
     this.relayStop = null;
     stop?.();
+    retryStop?.();
     void relay?.then((held) => held?.close("closed"));
     pending?.then(
-      (client) => client.end(),
+      (client) => disposeSshClient(client),
       () => undefined,
     );
   }
@@ -674,24 +1061,39 @@ export function attachTargetFor(pane: { paneID: string; terminalID: string; agen
 
 const startupProbeLimit = 8_192;
 const endingProbeLimit = 1_024;
+const activeSshTerminals = new Set<SshTerminalSession>();
+
+/** Probes every live SSH terminal after system wake/focus and drops any dead socket immediately. */
+export async function wakeSshTerminals(timeoutMs = 1_500): Promise<void> {
+  await Promise.all([...activeSshTerminals].map((session) => session.wake(timeoutMs)));
+}
+
+export interface SshTerminalSessionOptions {
+  readonly outputBatchWindowMs?: number;
+  readonly resizeDebounceMs?: number;
+}
 
 /**
- * One attached pane: its own SSH connection, a PTY (xterm-256color), the
- * quoted `herdr ... attach` line written before any user key can reach the
- * login shell (printable ASCII only, checked before connecting: see
- * typedAttachLine), then bytes both ways. Keys typed before Herdr's first frame are
- * dropped in order (see OrderedTerminalInput).
+ * One attached pane: its own SSH connection, a PTY (`pty-req + exec` with
+ * minimal PATH so login-shell startup is skipped) with `xterm-256color`,
+ * validated before connecting (`typedAttachLine`), batched stdout delivery,
+ * and debounced resize notifications. Keys typed before Herdr's first frame
+ * are dropped in order (see OrderedTerminalInput).
  */
 export class SshTerminalSession {
   private client: Client | null = null;
   private channel: ClientChannel | null = null;
   private readonly readiness = new AttachReadiness();
   private readonly input = new OrderedTerminalInput();
+  private readonly outputBatcher: TerminalOutputBatcher;
+  private readonly resizeDebouncer: TerminalResizeDebouncer;
   private dimensions: TerminalDimensions;
   private startupProbe = Buffer.alloc(0);
   private endingProbe = Buffer.alloc(0);
   private exitCode: number | null = null;
   private closed = false;
+  private wakeInFlight = false;
+  private wakeError: string | null = null;
 
   constructor(
     private readonly config: SshHostConfig,
@@ -701,44 +1103,91 @@ export class SshTerminalSession {
     private readonly sink: TerminalSink,
     /** Opens the SSH client (a seam for the boundary tests; the app always uses connectSsh). */
     private readonly connect: (config: SshHostConfig, policy: PinningHostKeyPolicy) => Promise<Client> = connectSsh,
+    options: SshTerminalSessionOptions = {},
   ) {
     this.dimensions = clampDimensions(size.cols, size.rows);
+    this.outputBatcher = new TerminalOutputBatcher((merged) => {
+      if (!this.closed) this.sink.data(merged);
+    }, options.outputBatchWindowMs);
+    this.resizeDebouncer = new TerminalResizeDebouncer(
+      (next) => {
+        if (!this.closed) this.channel?.setWindow(next.rows, next.cols, 0, 0);
+      },
+      options.resizeDebounceMs,
+      this.dimensions,
+    );
   }
 
+  private readonly opening = new AbortController();
+  private cancelPendingExec: ((error: Error) => void) | null = null;
+
   async start(): Promise<void> {
-    // Checked before connecting; exactly these bytes are typed.
-    const line = typedAttachLine(this.target, this.config.herdrSession);
-    const client = await this.connect(this.config, this.policy);
+    // Checked before connecting; rejects control characters / unsafe targets early.
+    typedAttachLine(this.target, this.config.herdrSession);
+    const command = execAttachCommand(attachScript(this.target, this.config.herdrSession));
     if (this.closed) {
-      client.end();
+      throw new TransportError("Terminal attach was cancelled.");
+    }
+    const client = await this.connect(this.config.proxyJump ? { ...this.config, signal: this.opening.signal } : this.config, this.policy);
+    if (this.closed) {
+      this.opening.abort();
+      disposeSshClient(client);
       return;
     }
     this.client = client;
+    activeSshTerminals.add(this);
     client.once("close", () => this.finish());
     await new Promise<void>((resolve, reject) => {
-      client.shell(
-        { term: "xterm-256color", cols: this.dimensions.cols, rows: this.dimensions.rows, width: 0, height: 0 },
-        (error, channel) => {
-          if (error) {
-            reject(new TransportError(`PTY request failed: ${error.message}`));
-            return;
-          }
-          channel.write(line);
-          this.channel = channel;
-          const onOutput = (chunk: Buffer): void => {
-            this.recordProbes(chunk);
-            if (this.readiness.record(chunk)) this.drain();
-            this.sink.data(new Uint8Array(chunk));
-          };
-          channel.on("data", onOutput);
-          channel.stderr.on("data", onOutput);
-          channel.on("exit", (code: number | null) => {
-            this.exitCode = code;
-          });
-          channel.on("close", () => this.finish());
-          resolve();
-        },
-      );
+      if (this.closed) {
+        reject(new TransportError("Terminal attach was cancelled."));
+        return;
+      }
+      let settled = false;
+      const settle = (err?: Error): void => {
+        if (settled) return;
+        settled = true;
+        this.cancelPendingExec = null;
+        if (err) reject(err);
+        else resolve();
+      };
+      this.cancelPendingExec = (err) => settle(err);
+      const onClientClose = (): void => settle(new TransportError("SSH connection closed before PTY opened."));
+      client.once("close", onClientClose);
+      try {
+        client.exec(
+          command,
+          { pty: { term: "xterm-256color", cols: this.dimensions.cols, rows: this.dimensions.rows, width: 0, height: 0 } },
+          (error, channel) => {
+            client.removeListener("close", onClientClose);
+            if (error) {
+              settle(new TransportError(`PTY exec failed: ${error.message}`));
+              return;
+            }
+            if (this.closed || settled) {
+              try { channel.close(); } catch { /* Already closed. */ }
+              try { channel.destroy?.(); } catch { /* Already closed. */ }
+              settle(new TransportError("Terminal attach was cancelled."));
+              return;
+            }
+            this.channel = channel;
+            const onOutput = (chunk: Buffer): void => {
+              this.recordProbes(chunk);
+              if (this.readiness.record(chunk)) this.drain();
+              this.outputBatcher.push(chunk);
+            };
+            channel.on("data", onOutput);
+            channel.stderr.on("data", onOutput);
+            channel.on("exit", (code: number | null) => {
+              this.exitCode = code;
+            });
+            channel.on("close", () => this.finish());
+            settle();
+          },
+        );
+      } catch (error) {
+        client.removeListener("close", onClientClose);
+        settle(new TransportError(`PTY exec failed: ${error instanceof Error ? error.message : String(error)}`));
+      }
     });
   }
 
@@ -773,10 +1222,35 @@ export class SshTerminalSession {
 
   resize(cols: number, rows: number): void {
     this.dimensions = clampDimensions(cols, rows);
-    this.channel?.setWindow(this.dimensions.rows, this.dimensions.cols, 0, 0);
+    if (this.channel !== null) {
+      this.resizeDebouncer.schedule(this.dimensions);
+    }
+  }
+
+  /**
+   * Probes the terminal's SSH connection on wake/focus. Healthy sessions stay
+   * open; a half-open post-sleep socket that fails to answer within `timeoutMs`
+   * is dropped immediately instead of stalling 30–45 s for keepalive timeout.
+   */
+  async wake(timeoutMs = 1_500): Promise<boolean> {
+    if (this.closed || this.wakeInFlight) return true;
+    const client = this.client;
+    if (client === null || typeof client.exec !== "function") return true;
+    this.wakeInFlight = true;
+    try {
+      if (await execWakeProbe(client, timeoutMs)) return true;
+      if (!this.closed && this.client === client) {
+        this.wakeError = "The SSH connection stopped answering after wake.";
+        this.finish();
+      }
+      return false;
+    } finally {
+      this.wakeInFlight = false;
+    }
   }
 
   private endingReason(): string | null {
+    if (this.wakeError !== null) return this.wakeError;
     const ending = classifyAttachEnding(this.endingProbe.toString("utf8"));
     if (ending !== null) return describeAttachEnding(ending);
     const printedMissing = plainLines(this.startupProbe.toString("utf8")).includes(herdrNotInstalledSentinel);
@@ -789,22 +1263,43 @@ export class SshTerminalSession {
 
   private finish(): void {
     if (this.closed) return;
+    // Flush any pending output chunks before marking closed and notifying exit.
+    this.outputBatcher.flush();
+    this.resizeDebouncer.dispose();
     this.closed = true;
+    this.opening.abort();
+    const cancelPending = this.cancelPendingExec;
+    this.cancelPendingExec = null;
+    cancelPending?.(new TransportError("Terminal attach was cancelled."));
+    activeSshTerminals.delete(this);
     this.input.clear();
     const reason = this.endingReason();
     this.channel = null;
-    this.client?.end();
+    const client = this.client;
     this.client = null;
+    disposeSshClient(client);
     this.sink.exit(reason);
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.opening.abort();
+    const cancelPending = this.cancelPendingExec;
+    this.cancelPendingExec = null;
+    cancelPending?.(new TransportError("Terminal attach was cancelled."));
+    this.outputBatcher.dispose();
+    this.resizeDebouncer.dispose();
+    activeSshTerminals.delete(this);
     this.input.clear();
-    this.channel?.close();
+    try {
+      this.channel?.close();
+    } catch {
+      // Already closed.
+    }
     this.channel = null;
-    this.client?.end();
+    const client = this.client;
     this.client = null;
+    disposeSshClient(client);
   }
 }

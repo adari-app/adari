@@ -6,7 +6,7 @@
 // description wrapped onto rows under it joins its option), the footer
 // `enter to submit | esc to cancel`. Two or more fields, message-only, boolean
 // and text forms, and a clipped top stay unmatched (Answer in Terminal).
-// Same expected results as Tests/HerdrCompanionTests/CompanionCodexFormTests.swift.
+// Same expected results as CompanionCodexFormTests.swift.
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";

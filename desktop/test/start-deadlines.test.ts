@@ -115,7 +115,7 @@ describe("the busy retry keeps one 15 s deadline", () => {
       return Promise.reject(busy());
     };
     await expect(run(herdr, clock)).rejects.toThrow(newAgentTexts.busy("Mac mini", "Codex"));
-    expect(herdr.times("agent.start")).toEqual([0, 250, 500]);
+    expect(herdr.times("agent.start")).toEqual([0, 50, 150]);
     expect(herdr.calls.at(-1)?.method).toBe("pane.close");
   });
 
@@ -125,7 +125,8 @@ describe("the busy retry keeps one 15 s deadline", () => {
     herdr.starts = () => Promise.reject(busy());
     await expect(run(herdr, clock)).rejects.toThrow("15 seconds");
     const times = herdr.times("agent.start");
-    expect(times).toHaveLength(61);
+    // The retry delay ramps from 50 to 100 to 200 ms, with a final shortened wait.
+    expect(times).toEqual([0, 50, ...Array.from({ length: 75 }, (_, i) => 150 + 200 * i), 15_000]);
     expect(times.at(-1)).toBe(paneBusyTimeoutMs);
     expect(times.every((at) => at <= paneBusyTimeoutMs)).toBe(true);
   });

@@ -184,16 +184,17 @@ export class TerminalDrawers {
     if (state.height !== next) this.put(hostId, paneId, { ...state, height: next });
   }
 
-  /** A shell made for the pane's drawer: kept after the others, and shown. */
-  addShell(hostId: string, paneId: string, shellId: string, nowMs: number): void {
+  /** A shell made for the pane's drawer: kept after the others, and shown unless `activate` is false. */
+  addShell(hostId: string, paneId: string, shellId: string, nowMs: number, activate = true): void {
     if (shellId === paneId) return;
     const state = this.state(hostId, paneId);
     if (state.shells.some((shell) => shell.paneId === shellId)) {
-      this.select(hostId, paneId, shellId);
+      if (activate) this.select(hostId, paneId, shellId);
       return;
     }
     const shells = [...state.shells, { paneId: shellId, addedAtMs: nowMs }].slice(-drawerShellsCapacity);
-    this.put(hostId, paneId, { ...state, shells, active: shellId });
+    const active = activate || state.active === null || !shells.some((shell) => shell.paneId === state.active) ? shellId : state.active;
+    this.put(hostId, paneId, { ...state, shells, active });
   }
 
   /** A shell closed (or gone): out of the drawer; the one beside it is shown. The last one closes the drawer. True when it was the last. */

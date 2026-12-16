@@ -251,14 +251,17 @@ describe("what is said at once, as before (never asked into again)", () => {
   });
 });
 
-describe("a send's check asks once (a retry is only ever the sidebar's)", () => {
-  it("a send's fresh snapshot that times out fails at its 10 s deadline, never asked again", async () => {
+describe("a send's check retries once on a live session", () => {
+  it("a send's fresh snapshot that times out twice fails after the retry deadline", async () => {
     const m = machine((ask) => (ask === 1 ? fast : "lost"));
     await vi.advanceTimersByTimeAsync(1_000);
     const check = m.registry.fresh("h");
     await vi.advanceTimersByTimeAsync(10_000);
+    expect(m.asks).toEqual([0, 1_000, 11_000]);
+    expect(m.registry.list()[0]!.state).toBe("connected");
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(await check).toBe(false);
-    expect(m.asks).toEqual([0, 1_000]);
+    expect(m.registry.list()[0]!.state).toBe("offline");
     m.registry.close();
   });
 });

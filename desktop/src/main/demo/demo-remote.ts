@@ -11,6 +11,7 @@ import { OutputCollector, throwIfCancelled } from "../../shared/remote-command";
 import { notARepositoryMarker } from "../../shared/away/readers";
 import { isCatalogAgent } from "../../shared/model-catalog";
 import { agyOverrideMarkers } from "../agy-compact-override";
+import { usageProbeMarkers } from "../../shared/usage-quota";
 import { listMarkers } from "../model-catalogs";
 import { demoModelLists } from "./demo-model-lists";
 
@@ -63,6 +64,48 @@ export class DemoRemote implements RemoteCommandRunner {
     } else if (intent.kind === "agy-compact-override") {
       const marks = agyOverrideMarkers(intent.token);
       collector.append(encoder.encode(`\n${marks.begin}\n${this.agyCompactOverride ?? ""}\n${marks.end}\n`));
+    } else if (intent.kind === "usage-probe") {
+      const marks = usageProbeMarkers(intent.token);
+      const resetFiveHour = new Date((this.startSeconds + 2 * 3_600 + 15 * 60) * 1_000).toISOString();
+      const resetWeekly = new Date((this.startSeconds + 5 * 86_400 + 4 * 3_600) * 1_000).toISOString();
+      const demoJson = JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Gemini Models",
+                buckets: [
+                  { id: "gemini-weekly", name: "Weekly Limit", window: "weekly", remaining_fraction: 0.82, reset_time: resetWeekly },
+                  { id: "gemini-5h", name: "Five Hour Limit", window: "5h", remaining_fraction: 0.48, reset_time: resetFiveHour },
+                ],
+              },
+              {
+                name: "Claude and GPT models",
+                buckets: [
+                  { id: "claude-gpt-weekly", name: "Weekly Limit", window: "weekly", remaining_fraction: 1.0, reset_time: "1970-01-01T00:00:00Z" },
+                ],
+              },
+            ],
+          },
+        },
+      });
+      const framed = [
+        "",
+        marks.begin,
+        `${marks.agyMode} json`,
+        `${marks.agyExit} 0`,
+        demoJson,
+        marks.versions,
+        "herdr=herdr 0.9.5",
+        "claude=2.1.322 (Claude Code)",
+        "codex=codex-cli 0.167.0",
+        "agy=1.5.22",
+        marks.end,
+        "",
+      ].join("\n");
+      collector.append(encoder.encode(framed));
     } else if (intent.kind === "model-list") {
       // The agent's list as the remote script prints it (between its markers); none: missing.
       const list = isCatalogAgent(intent.agent) ? demoModelLists[intent.agent] : null;

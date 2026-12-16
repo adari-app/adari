@@ -14,6 +14,8 @@
 
 import type { ChatTimeline } from "./model";
 
+type TimelineItem = ChatTimeline["turns"][number]["items"][number];
+
 /** The one quiet line in the timeline's place while a pane's conversation is cleared. */
 export const clearedText = "Conversation cleared. Your next message starts a new one.";
 
@@ -32,34 +34,45 @@ export interface ClearedMark {
   readonly last: { readonly id: string; readonly value: string } | null;
 }
 
-/** The feed's rows, oldest first: each item's id and what it holds now. */
-function rowsOf(timeline: ChatTimeline): { readonly id: string; readonly value: string }[] {
-  return timeline.turns.flatMap((turn) => turn.items.map((item) => ({ id: item.value.id, value: JSON.stringify(item) })));
+/** Per-item serialized fingerprint cache so repeated checks on an unchanged last item are O(1) with zero JSON.stringify. */
+const itemFingerprints = new WeakMap<TimelineItem, string>();
+
+function fingerprintOf(item: TimelineItem): string {
+  let cached = itemFingerprints.get(item);
+  if (cached === undefined) {
+    cached = JSON.stringify(item);
+    itemFingerprints.set(item, cached);
+  }
+  return cached;
+}
+
+/** The feed's newest item in O(1) (walking backwards over trailing empty turns at most). */
+function lastItemOf(timeline: ChatTimeline): TimelineItem | null {
+  for (let t = timeline.turns.length - 1; t >= 0; t -= 1) {
+    const items = timeline.turns[t]!.items;
+    if (items.length > 0) return items[items.length - 1]!;
+  }
+  return null;
 }
 
 /** The mark of a live feed at the clear. */
 export function clearedMark(timeline: ChatTimeline): ClearedMark {
-  return { last: rowsOf(timeline).at(-1) ?? null };
+  const last = lastItemOf(timeline);
+  return { last: last === null ? null : { id: last.value.id, value: fingerprintOf(last) } };
 }
 
 /**
  * The conversation went on past `mark` in this live feed: a row after the mark's row, the mark's row changed (a late
  * tail written into it), any row when the feed was empty at the clear, or rows with the mark's row not among them (not
  * told apart: shown). Rows up to the mark, more of them or fewer (history loading, a read from the start), are not.
+ * O(1): only the newest item can equal the mark without newer rows following it.
  */
 export function goesOnAfter(timeline: ChatTimeline, mark: ClearedMark): boolean {
-  const rows = rowsOf(timeline);
-  if (rows.length === 0) return false;
+  const last = lastItemOf(timeline);
+  if (last === null) return false;
   if (mark.last === null) return true;
-  let at = -1;
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    if (rows[index]!.id === mark.last.id) {
-      at = index;
-      break;
-    }
-  }
-  if (at < 0) return true;
-  return at < rows.length - 1 || rows[at]!.value !== mark.last.value;
+  if (last.value.id !== mark.last.id) return true;
+  return fingerprintOf(last) !== mark.last.value;
 }
 
 interface Cleared {

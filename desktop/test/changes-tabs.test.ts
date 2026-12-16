@@ -15,6 +15,7 @@ import { changesToggled, coveredAfter, shownTab } from "../src/shared/changes/ta
 import type { AppCommand, HostView, MainTab } from "../src/shared/ipc-contract";
 import { isViewCommand, nextFontSize, type ViewCommand } from "../src/shared/view-commands";
 import { HookHost, elements } from "./support/fake-hooks";
+import { shownPane } from "./support/pane-area";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -152,7 +153,7 @@ async function window_() {
   app.render();
   await flush();
   cleanup = () => app.unmount();
-  const main = () => byName(app.tree, "MainPane");
+  const main = () => shownPane(app.tree);
   return {
     app,
     main,
@@ -277,7 +278,7 @@ describe("Chat | Terminal | Changes", () => {
     await flush();
     expect(w.main()?.props["row"]).toMatchObject({ paneID: "w1:p1" });
     expect(w.tab()).toBe("chat");
-    expect(byName(w.app.tree, "MainPane")).toBeDefined();
+    expect(shownPane(w.app.tree)).toBeDefined();
   });
 
   it("takes the captures' commands: the screen shown or not, and Changes as a tab", async () => {

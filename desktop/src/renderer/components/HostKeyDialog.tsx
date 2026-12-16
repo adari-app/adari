@@ -16,6 +16,7 @@ import { useEscapeOwner } from "./escape-owners";
 
 export interface HostKeyDialogProps {
   readonly hostId: string;
+  readonly jump?: boolean;
   /** The machine as the sidebar names it. */
   readonly name: string;
   readonly question: HostKeyQuestion;
@@ -34,7 +35,7 @@ function endpoint(question: HostKeyQuestion): string {
   return question.port === 22 ? host : `${host}:${question.port}`;
 }
 
-export function HostKeyDialog({ hostId, name, question, onAnswered }: HostKeyDialogProps) {
+export function HostKeyDialog({ hostId, name, question, onAnswered, jump = false }: HostKeyDialogProps) {
   useEscapeOwner();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,6 +60,7 @@ export function HostKeyDialog({ hostId, name, question, onAnswered }: HostKeyDia
   const trust = (): void => answer(() => window.herdrDesktop.trustHostKey(hostId, question.id, question.fingerprint));
   const cancel = (): void => answer(() => window.herdrDesktop.cancelHostKey(hostId, question.id));
   const where = endpoint(question);
+  const title = jump ? "Trust this jump host?" : "Trust this Mac?";
 
   return (
     <>
@@ -66,7 +68,7 @@ export function HostKeyDialog({ hostId, name, question, onAnswered }: HostKeyDia
       <div
         className="dlg hostkey"
         role="alertdialog"
-        aria-label="Trust this Mac?"
+        aria-label={title}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             event.preventDefault();
@@ -74,23 +76,23 @@ export function HostKeyDialog({ hostId, name, question, onAnswered }: HostKeyDia
           }
         }}
       >
-        <div className="dt">Trust this Mac?</div>
+        <div className="dt">{title}</div>
         <div className="hk-body">
-          This is the first connection to {name} from this computer. Nothing has been sent to it. Trust it only if the
-          fingerprint below matches the one the Mac shows.
+          {jump ? `To reach ${name}, verify the fingerprint on the jump host ${where} before continuing.` :
+            `This is the first connection to ${name} from this computer. Nothing has been sent to it. Trust it only if the fingerprint below matches the one the Mac shows.`}
         </div>
         <dl className="hk-facts">
-          <dt>Mac</dt>
+          <dt>{jump ? "Jump host" : "Mac"}</dt>
           <dd>
-            {name}
-            {where === name ? null : <span className="mono hk-host">{where}</span>}
+            {jump ? where : name}
+            {jump || where === name ? null : <span className="mono hk-host">{where}</span>}
           </dd>
           <dt>Key type</dt>
           <dd className="mono">{question.typeLabel}</dd>
           <dt>Fingerprint</dt>
           <dd className="mono hk-fp">{question.fingerprint}</dd>
         </dl>
-        <div className="hk-check-label">To check, run this on the Mac:</div>
+        <div className="hk-check-label">To check, run this on the {jump ? "jump host" : "Mac"}:</div>
         <div className="mono hk-check">{question.check}</div>
         <div className="df">
           <span className={error === null ? "note" : "note err"}>{error ?? ""}</span>

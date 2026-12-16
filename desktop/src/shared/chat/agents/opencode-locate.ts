@@ -22,6 +22,9 @@
 //
 // This file imports nothing but types from locator.ts (locator.ts registers these functions).
 
+import { portableEncodedPosixCommand } from "../../backends/shell";
+import { quoteWord as quote } from "../../model-choices";
+import { quoteSeatDirectory } from "../../start-commands";
 import type { AgentSessionLike, ChatSession, GrokPeerPane, TranscriptLookup, TranscriptSessionRef } from "../locator";
 
 /** The two agents this reader serves (Herdr's kinds). */
@@ -58,12 +61,17 @@ const usableAbsolute = (value: string): boolean =>
   !hasControl(value) &&
   !value.split("/").some((part) => part === "." || part === "..");
 
-/** The agent whose database `path` is: absolute, ending `/.local/share/<app>/<app>.db`; null for any other path. */
+/**
+ * The agent whose database `path` is: absolute, no control chars or `.`/`..`,
+ * basename `opencode.db` or `kilo.db` inside its matching parent folder (`opencode` / `kilo`)
+ * under at least one parent directory (e.g. `~/.local/share/<app>/<app>.db` or `$XDG_DATA_HOME/<app>/<app>.db`);
+ * null for any other path.
+ */
 export function openCodeDatabaseFormat(path: string): OpenCodeFormat | null {
   if (!usableAbsolute(path)) return null;
   const parts = path.split("/");
   const n = parts.length;
-  if (n < 5 || parts[n - 3] !== "share" || parts[n - 4] !== ".local") return null;
+  if (n < 4 || parts.slice(1).some((part) => part === "")) return null;
   for (const format of openCodeFormats) {
     const names = openCodeDatabases[format];
     if (parts[n - 1] === names.file && parts[n - 2] === names.folder) return format;
@@ -158,15 +166,32 @@ export function openCodeSessionFromArgv(argv: readonly string[], kind: OpenCodeF
 
 // MARK: - finding the session (one /bin/sh command, read only)
 
-const quote = (value: string): string => "'" + value.split("'").join("'\"'\"'") + "'";
-
 /** A SQL string literal (single quotes doubled); only checked values reach it. */
 const sqlText = (value: string): string => "'" + value.split("'").join("''") + "'";
 
-/** The database a `$HOME` command names, every literal part quoted. */
-const databaseWord = (format: OpenCodeFormat): string => {
+/** Portable sqlite3 resolution across macOS and Linux (PATH, /usr/bin, /usr/local/bin). */
+export const openCodeSqliteResolve =
+  'sq=$(command -v sqlite3 2>/dev/null || ([ -x /usr/bin/sqlite3 ] && echo /usr/bin/sqlite3) || ([ -x /usr/local/bin/sqlite3 ] && echo /usr/local/bin/sqlite3))';
+
+/** The database assignment using `$XDG_DATA_HOME` when absolute, else `$HOME/.local/share`, validated before probing or invoking sqlite3. */
+const databaseLoop = (format: OpenCodeFormat, roots: readonly string[]): string => {
   const names = openCodeDatabases[format];
-  return '"$HOME"/' + quote(".local") + "/" + quote("share") + "/" + quote(names.folder) + "/" + quote(names.file);
+  return (
+    'case "${XDG_DATA_HOME:-}" in /*) b=$XDG_DATA_HOME;; *) b="${HOME:-}"; while [ "${b%/}" != "$b" ]; do b=${b%/}; done; [ -n "$b" ] || exit 0; b="$b"/' +
+    quote(".local") +
+    "/" +
+    quote("share") +
+    ";; esac; " +
+    "for b in " + [...roots.map(quoteSeatDirectory), '"$b"'].join(" ") + "; do " +
+    'while [ "${b%/}" != "$b" ]; do b=${b%/}; done; ' +
+    'case "$b" in /*) ;; *) continue;; esac; ' +
+    'case "$b" in *//*|*/./*|*/../*|*/.|*/..) continue;; esac; ' +
+    "[ \"$(LC_ALL=C printf '%s' \"$b\" | LC_ALL=C tr -cd '\\001-\\037\\177'; printf x)\" = \"x\" ] || continue; " +
+    'd="$b"/' +
+    quote(names.folder) +
+    "/" +
+    quote(names.file)
+  );
 };
 
 /**
@@ -180,46 +205,60 @@ export function openCodeFolderSQL(folder: string, exclude: readonly string[], ta
   return `select '${prefix}'||id from ${table} where directory=${sqlText(trimmedFolder(folder))} and parent_id is null${skip} order by time_updated desc, id desc limit 1;`;
 }
 
-/** The read-only sqlite3 runner the folder command defines (`q <sql>`): `mode=ro`, else `mode=ro&immutable=1`. */
+/** The read-only sqlite3 runner the folder command defines (`q <sql>`): isolates live WAL+SHM reads in a private temp copy, else `mode=ro&immutable=1`. */
 const queryFunction =
-  'q() { r=1; if [ ! -f "$d-wal" ] || [ -f "$d-shm" ]; then /usr/bin/sqlite3 -init /dev/null -readonly -batch "file:$d?mode=ro" "$1" 2>/dev/null && r=0; fi; ' +
-  'if [ "$r" != 0 ]; then /usr/bin/sqlite3 -init /dev/null -readonly -batch "file:$d?mode=ro&immutable=1" "$1" 2>/dev/null; fi; }; ';
+  'q() { r=1; if [ -f "$d-wal" ] && [ -f "$d-shm" ]; then ' +
+  't=$(mktemp -d 2>/dev/null); if [ -n "$t" ]; then ' +
+  "trap 'rm -f \"$t\"/db \"$t\"/db-wal \"$t\"/db-shm;rmdir \"$t\" 2>/dev/null||true' EXIT HUP INT TERM; " +
+  "tu=$(printf '%s\\n' \"$t/db\" | sed -e 's/%/%25/g' -e 's/?/%3F/g' -e 's/#/%23/g'); " +
+  'for _a in 1 2; do [ -n "$t" ]&&rm -f "$t"/db "$t"/db-wal "$t"/db-shm; ' +
+  'cp "$d" "$t/db" 2>/dev/null || break; ' +
+  '[ -f "$d-wal" ] && (cp "$d-wal" "$t/db-wal" 2>/dev/null || true); ' +
+  'if [ -f "$t/db-wal" ]; then o=$("$sq" -init /dev/null -readonly -batch "file:$tu?mode=ro" "$1" 2>/dev/null) && { [ -n "$o" ] && printf \'%s\\n\' "$o"; r=0; break; }; ' +
+  'else o=$("$sq" -init /dev/null -readonly -batch "file:$tu?mode=ro&immutable=1" "$1" 2>/dev/null) && { [ -n "$o" ] && printf \'%s\\n\' "$o"; r=0; break; }; fi; done; ' +
+  '[ -n "$t" ]&&rm -f "$t"/db "$t"/db-wal "$t"/db-shm; rmdir "$t" 2>/dev/null || true; trap - EXIT HUP INT TERM; fi; fi; ' +
+  'if [ "$r" != 0 ]; then "$sq" -init /dev/null -readonly -batch "file:$u?mode=ro&immutable=1" "$1" 2>/dev/null; fi; }; ';
 
 /**
  * One `/bin/sh` command that prints the session's view path, or nothing; always exits 0.
  * - id: the agent's database when it is a regular file, then `/<id>` (the view finds the session in it);
- * - folder: sqlite3 read only (`mode=ro`, or `mode=ro&immutable=1` when a -wal is there without its
- *   -shm or the first open fails: never a file made in the agent's folder, as cursor-store.ts) asks
- *   V2's table, then V1's, for the folder's newest root session, and prints its view path. A `$HOME`
- *   holding `?`, `#` or `%` (it would not read as a URI) finds none.
+ * - folder: sqlite3 read only (`mode=ro` only when both -wal and -shm already exist, else `mode=ro&immutable=1`
+ *   so no -wal or -shm sidecar file is ever created in the agent's folder) asks V2's table, then V1's,
+ *   for the folder's newest root session, and prints its view path. `%`, `?`, `#` in the path are URI-encoded.
  * Null for a path lookup or anything not valid.
  */
-export function openCodeLocateCommand(ref: TranscriptSessionRef): string | null {
+export function openCodeLocateCommand(ref: TranscriptSessionRef, roots: readonly string[] = []): string | null {
   if (!isOpenCodeFormat(ref.format)) return null;
   const checked = openCodeSessionRef(ref.format, ref.lookup);
   if (checked === null) return null;
   const lookup = checked.lookup;
-  const database = databaseWord(ref.format);
+  const assign = databaseLoop(ref.format, roots);
   if (lookup.kind === "path") return null;
-  if (lookup.kind === "id") {
-    const script = "d=" + database + '; [ -f "$d" ] && printf ' + quote("%s/%s\\n") + ' "$d" ' + quote(lookup.id) + "; exit 0";
+  if (lookup.kind === "id" && !roots.length) {
+    const script = assign + '; [ -f "$d" ] && printf ' + quote("%s/%s\\n") + ' "$d" ' + quote(lookup.id) + "; done; exit 0";
     return "/bin/sh -c " + quote(script);
   }
-  const exclude = lookup.exclude ?? [];
-  const ask = (table: "session_v2" | "session"): string => "q " + quote(openCodeFolderSQL(lookup.folder, exclude, table)) + " | /usr/bin/head -n 1";
+  // With multiple stores, a database that exists may not contain this session.
+  const ask = (table: "session_v2" | "session"): string => {
+    const sql = lookup.kind === "id"
+      ? `select id from ${table} where id=${sqlText(lookup.id)} limit 1;`
+      : openCodeFolderSQL(lookup.folder, lookup.exclude ?? [], table);
+    return "q " + quote(sql) + " | head -n 1";
+  };
   const script =
-    "d=" +
-    database +
-    '; [ -f "$d" ] || exit 0; case "$d" in *[?#%]*) exit 0;; esac; ' +
+    assign +
+    "; [ -f \"$d\" ] || continue; u=$(printf '%s\\n' \"$d\" | sed -e 's/%/%25/g' -e 's/?/%3F/g' -e 's/#/%23/g'); " +
+    openCodeSqliteResolve +
+    '; [ -n "$sq" ] || exit 0; ' +
     queryFunction +
     "s=$(" +
     ask("session_v2") +
     '); [ -n "$s" ] || s=$(' +
     ask("session") +
-    '); [ -n "$s" ] && printf ' +
+    '); [ -n "$s" ] || continue; printf ' +
     quote("%s/%s\\n") +
-    ' "$d" "${s#v? }"; exit 0';
-  return "/bin/sh -c " + quote(script);
+    ' "$d" "${s#v? }"; break; done; exit 0';
+  return roots.length > 0 ? portableEncodedPosixCommand(script) : "/bin/sh -c " + quote(script);
 }
 
 /** The view path the command printed, when it is this agent's and the session asked for (an id) or not excluded (a folder). */

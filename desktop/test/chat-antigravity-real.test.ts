@@ -50,9 +50,9 @@ const generic = (index: number, content: string): string =>
 describe("agy 1.5.13's real transcript, turn by turn", () => {
   const built = timeline(real);
 
-  it("five turns: each user request and the final answers, nothing of the metadata, the system reminders or the thinking", () => {
+  it("five turns: each user request, thinking, and final answers, nothing of the metadata or system reminders", () => {
     expect(built.turns).toHaveLength(5);
-    expect(shown(built).filter((item) => !item.startsWith("tool:"))).toEqual([
+    expect(shown(built).filter((item) => !item.startsWith("tool:") && !item.startsWith("thinking:"))).toEqual([
       "user:Read notes.txt in this folder and tell me its second line in one short sentence.",
       `agent:The second line of [notes.txt](file://${work}/notes.txt#L2) is \`beta\`.`,
       "user:Do three things in this folder: run ls -la, append the line delta to notes.txt, then create hello.py that prints hi and run it with python3. Answer in two short sentences.",
@@ -63,7 +63,8 @@ describe("agy 1.5.13's real transcript, turn by turn", () => {
       `agent:Updated the first line of [notes.txt](file://${work}/notes.txt#L1) from \`alpha\` to \`ALPHA\`.`,
     ]);
     const all = JSON.stringify(built);
-    for (const hidden of ["Initial plan is to execute", "ADDITIONAL_METADATA", "SYSTEM_MESSAGE", "Reminder: work efficiently", "Model Selection"]) expect(all).not.toContain(hidden);
+    expect(all).toContain("Initial plan is to execute");
+    for (const hidden of ["ADDITIONAL_METADATA", "SYSTEM_MESSAGE", "Reminder: work efficiently", "Model Selection"]) expect(all).not.toContain(hidden);
     expect(built.turns.map((turn) => turn.isFinished)).toEqual([true, true, true, true, true]);
   });
 

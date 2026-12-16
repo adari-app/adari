@@ -7,9 +7,10 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { app, autoUpdater, BrowserWindow, clipboard, dialog, powerMonitor, safeStorage, session, shell, webContents, type WebContents } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, powerMonitor, safeStorage, screen, session, shell, webContents, type WebContents } from "electron";
 
-import { IPC, type AddHostRequest, type AppInfo, type EditHostRequest, type HostView } from "../shared/ipc-contract";
+import { discoverMachines } from "./ssh-discovery";
+import { IPC, type AddHostRequest, type AppInfo, type EditHostRequest, type HostView, type LinkContext, type PortForwardNotice } from "../shared/ipc-contract";
 import { developmentIcon } from "./app-icon";
 import { followFocus, registerAwayIpc } from "./away/ipc";
 import { AwayService } from "./away/service";
@@ -22,17 +23,22 @@ import { followWindowSight } from "./window-sight";
 import { ChatService } from "./chat/service";
 import { LiveReads } from "./chat/live-reads";
 import { PaneReadGate } from "../shared/chat/live-reader";
-import { HerdrMachineBackend } from "./herdr/core-host";
+import { AdaptiveMachineBackend } from "./backends";
 import { defaultSessionName } from "./herdr/commands";
 import { FilePinStore, PinningHostKeyPolicy } from "./herdr/host-key-pinning";
-import { AuthLatch } from "./herdr/ssh";
+import { AuthLatch, connectSsh } from "./herdr/ssh";
+import { PortForwardManager, sshForwardClient } from "./herdr/port-forward";
+import { routeLink } from "./link-router";
 import { detachedSpawn, findGhostty, GhosttyActions, ghosttyLocal, systemProbe } from "./ghostty";
-import { HostStore, SavedHosts, type SavedHost } from "./host-store";
-import { HostRegistry, type HostDescriptor } from "./hosts";
+import { HostStore, SavedHosts, isCosmeticHostEdit, type SavedHost } from "./host-store";
+import { HostRegistry, hostSnapshotFingerprint, type HostChangeMeta, type HostDescriptor } from "./hosts";
+import { RemoteKeepAwakeController } from "./keep-awake";
 import { diskCacheFiles, LaunchCache } from "./launch-cache";
 import { registerIpc } from "./ipc";
+import { collectLocalPairingAddresses, createMoshInstallService } from "./mosh-install";
 import { saveStartCommandOf, startCommandsOf } from "./start-commands";
 import { commandFor, updateCommandKey } from "../shared/start-commands";
+import { CatalogService } from "./catalog-service";
 import { FileCatalogStore, LocalCatalogRunner, ModelCatalogs, RemoteCatalogRunner, type CatalogRunner } from "./model-catalogs";
 import { AgyCompactOverrides, LocalAgyOverrideReader, RemoteAgyOverrideReader } from "./agy-compact-override";
 import { readInteractiveEnvironment } from "./herdr/local";
@@ -42,7 +48,7 @@ import { copySpeedTimings, feedbackDetails, openFeedbackIssue, speedLogs } from 
 import type { FeedbackDetails, FeedbackKind } from "../shared/feedback";
 import { hasInstrumentFlag, parseLaunchOptions } from "./launch-options";
 import { installApplicationMenu } from "./menu";
-import { registerAppProtocol, registerSchemePrivileges } from "./protocol";
+import { APP_URL, registerAppProtocol, registerSchemePrivileges } from "./protocol";
 import { switchOffChromiumReporting } from "./chromium-switches";
 import { SecretStore, type SecretCipher } from "./secret-store";
 import { TerminalSessions } from "./terminals";
@@ -52,7 +58,10 @@ import { describeManualCheck, type installQuestion } from "../shared/updates";
 import { electronClipboardSource, readClipboardFiles } from "./uploads/clipboard-files";
 import { countAnswerMs, draftsNameUpload, FileSweepLog, UploadService } from "./uploads/service";
 import { buildCommit } from "./build-info";
-import { createMainWindow } from "./window";
+import { createMainWindow, DEFAULT_WINDOW } from "./window";
+import { clampWindowBounds, fileWindowStateStore, shouldPersistWindowBounds, trackWindowState } from "./window-state";
+import { countWorkingPanes, QuitGuard } from "./quit-guard";
+import { CrashRecoveryGuard } from "./crash-recovery";
 import { DraftStore, MemoryDraftFiles, fileDrafts } from "./drafts";
 import { draftsAnswered, registerDraftsIpc } from "./drafts-ipc";
 import type { DraftsChangedEvent } from "../shared/drafts";
@@ -61,11 +70,23 @@ import { fileIntegrationSettings, IntegrationService, memoryIntegrationSettings 
 import { StartScreenService } from "./start-screens";
 import { PromptService } from "./prompt/prompts";
 import { pickFolderOnThisMac } from "./folder-pick";
-import { fileNotifySettings, memoryNotifySettings, NeedsNotifier, RecordedNotifyPort } from "./needs-notifier";
+import { fileNotifySettings, fileUsageAlertStore, memoryNotifySettings, memoryUsageAlertStore, NeedsNotifier, RecordedNotifyPort } from "./needs-notifier";
 import { electronNotifyPort } from "./needs-notify-electron";
 import { registerNotifyIpc } from "./needs-notify-ipc";
 import { bringForward, StayOpen, staysOpenWhenClosed } from "./stay-open";
 import { SidebarSharedService } from "./sidebar-shared";
+import { buildMenuBarUsageSummary, pickRunwayAlerts, type UsageDeckSnapshot } from "../shared/usage-quota";
+import { defaultPeerHostPaths, UsagePeerHostServer } from "./usage-peer-host";
+import {
+  fileUsageSettings,
+  fsCodexExtraProfileReader,
+  memoryUsageSettings,
+  spawnAgyProfileProber,
+  spawnClaudeHeadlessProber,
+  spawnCodexLiveProber,
+  UsageService,
+} from "./usage-service";
+import { UsageSpendScanner } from "./usage-spend";
 import { addThisMac, isBuiltInHost, thisMacAvailable, thisMacDescriptor, thisMacId, ThisMacBackend } from "./this-mac";
 // The This Mac fixture (captures 99-100): its code comes through dev() like the demo; only its type here.
 import type { ThisMacFixture } from "./this-mac-fixture";
@@ -256,9 +277,29 @@ void app.whenReady().then(() => {
   // Each machine's workspace order and folds, shared with the iPhone and iPad app through `~/.adari/sidebar.json` on
   // the machine (sidebar-shared.ts). Off in a demo, capture or probe run: none reads or writes a machine's file.
   let sharedSidebar: SidebarSharedService | null = null;
+  let keepAwake: RemoteKeepAwakeController | null = null;
+  let hostsPushQueued = false;
+  let lastHostsWindowId: number | null = null;
+  let lastHostsKey = "";
+  const pushHostsToWindow = (): void => {
+    if (hostsPushQueued) return;
+    hostsPushQueued = true;
+    queueMicrotask(() => {
+      hostsPushQueued = false;
+      if (mainWindow === null || mainWindow.isDestroyed()) return;
+      const hosts = registry.list();
+      const windowId = mainWindow.webContents.id;
+      const key = hostSnapshotFingerprint(hosts);
+      if (windowId === lastHostsWindowId && key === lastHostsKey) return;
+      lastHostsWindowId = windowId;
+      lastHostsKey = key;
+      mainWindow.webContents.send(IPC.hostsChanged, hosts);
+    });
+  };
   const registry = new HostRegistry(
-    (hosts: HostView[]) => {
-      if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.hostsChanged, hosts);
+    (hosts: HostView[], meta?: HostChangeMeta) => {
+      pushHostsToWindow();
+      if (meta?.metadataOnly) return;
       chat?.refresh();
       uploads?.hostsChanged(hosts);
       away?.hostsChanged();
@@ -268,6 +309,7 @@ void app.whenReady().then(() => {
       integrations?.hostsChanged();
       startScreens?.hostsChanged();
       sharedSidebar?.hostsChanged(hosts);
+      keepAwake?.observeHosts(hosts);
       const moved = draftsAnswered(drafts, hosts);
       if (moved !== null) notifyDrafts(moved);
     },
@@ -277,6 +319,13 @@ void app.whenReady().then(() => {
       snapshot: (hostId, topology) => {
         if (launchCache !== null && savedMachine(hostId)) launchCache.noteTopology(hostId, topology);
         sharedSidebar?.snapshot(hostId);
+      },
+      // Time-based recovery ticks (due transcript retries and update checks) still run on quiet
+      // hosts even when an identical HostView snapshot suppressed UI IPC emission.
+      delivered: (_hostId, _hosts, emitted) => {
+        if (emitted) return;
+        chat?.refresh();
+        updateMarks?.hostsChanged();
       },
       // Each machine's connection timed (speed-record.ts), logged and the last 20 kept beside the others.
       speed,
@@ -294,6 +343,12 @@ void app.whenReady().then(() => {
     });
   }
   const sharedSidebarWrites = sharedSidebar;
+  if (!options.demo && !hasInstrumentFlag(process.argv)) {
+    keepAwake = new RemoteKeepAwakeController({
+      startHold: (hostId, command, onExit) =>
+        registry.backend(hostId)?.openKeepAwake?.(command, onExit) ?? Promise.resolve(null),
+    });
+  }
   // The panes with a read out, shared by the card's reads and Chat's live reads (never two of a pane at once).
   const paneReads = new PaneReadGate();
   // Each pane's Terminal input, counted for the chips' picks and for the card's answers.
@@ -351,7 +406,13 @@ void app.whenReady().then(() => {
   // The shown tab's split panes, kept live (layouts.ts).
   const layouts = new LayoutService(registry, IPC.layoutUpdate);
   layout = layouts;
-  const changes = new ChangesService(registry);
+  const changes = new ChangesService(registry, {
+    notifyUpdated: (ownerId, event) => {
+      if (mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.webContents.id === ownerId) {
+        mainWindow.webContents.send(IPC.changesUpdated, event);
+      }
+    },
+  });
   // When the user last looked at each machine: kept in the app's data folder; a demo's looks are not kept.
   const awayService = new AwayService({
     hosts: registry,
@@ -381,6 +442,7 @@ void app.whenReady().then(() => {
   // the page's Needs you rows. A demo, capture or probe run only records them (nothing shown, the Dock untouched) and
   // keeps its switches in memory.
   const notifyLog = (line: string): void => console.log(`notify: ${line}`);
+  let triggerMenuBarUsageRefresh: (() => void) | null = null;
   const notifyPort =
     options.demo || hasInstrumentFlag(process.argv)
       ? new RecordedNotifyPort(notifyLog)
@@ -389,21 +451,31 @@ void app.whenReady().then(() => {
           window: () => mainWindow,
           select: (target, hostId, paneId) => void commands.send(target.webContents, { type: "select-pane", hostId, paneId }).catch(() => undefined),
           openSettings: (target) => void commands.send(target.webContents, { type: "settings", open: true }).catch(() => undefined),
+          openUsage: (target) => void commands.send(target.webContents, { type: "usage", open: true }).catch(() => undefined),
+          refreshUsage: () => triggerMenuBarUsageRefresh?.(),
           log: notifyLog,
         });
-  const notifier = new NeedsNotifier(notifyPort, options.demo ? memoryNotifySettings() : fileNotifySettings(path.join(userData, "notify-settings.json"), notifyLog));
+  const notifier = new NeedsNotifier(
+    notifyPort,
+    options.demo ? memoryNotifySettings() : fileNotifySettings(path.join(userData, "notify-settings.json"), notifyLog),
+    Date.now,
+    options.demo ? memoryUsageAlertStore() : fileUsageAlertStore(path.join(userData, "usage-alerts.json"), notifyLog),
+  );
   registerNotifyIpc(notifier, notifyLog);
   notifier.start();
   app.on("before-quit", () => notifier.stop());
 
   // Each machine's sign-in latch: a new one with each backend, reset by Try again.
   const latches = new Map<string, AuthLatch>();
-  // A saved machine runs the Herdr TUI, herdr-core, or both, found as the iPhone app finds them (the TUI
-  // first; `hc connect` on its own SSH client after): one sidebar entry (core-host.ts).
-  const backendFor = (host: SavedHost): HerdrMachineBackend => {
+  // A saved machine runs Herdr (TUI or herdr-core) when present, and automatically
+  // falls back to tmux or a plain SSH shell when Herdr is absent (adaptive-backend.ts).
+  const backendFor = (host: SavedHost): AdaptiveMachineBackend => {
     const latch = new AuthLatch();
     latches.set(host.id, latch);
-    return new HerdrMachineBackend(book.connectConfig(host, latch), policy);
+    return new AdaptiveMachineBackend(book.connectConfig(host, latch), policy, {
+      hostLabel: host.name,
+      ...(host.backendPreference === undefined ? {} : { preference: host.backendPreference }),
+    });
   };
   // This Mac, built in and first, reached with no SSH (macOS). Never in a demo or capture
   // run: those show their fixtures only (a capture places its own fake-herdr This Mac, below).
@@ -457,8 +529,10 @@ void app.whenReady().then(() => {
     capture: options.captureDir !== null || options.showcaseCaptureDir !== null,
     updates: { enabled: updateRun.enabled, feedUrl: updateRun.feedUrl },
     passwordStorage: book.passwordsAvailable(),
+    sshAgentAvailable: Boolean(process.env.SSH_AUTH_SOCK),
     // Settings' version line.
     commit: buildCommit,
+    ...(!options.demo && process.platform === "darwin" ? { thisMacAddresses: collectLocalPairingAddresses() } : {}),
   };
 
   // The model-lists capture (202): the demo machine standing in for This Mac while that capture runs (null otherwise).
@@ -489,7 +563,21 @@ void app.whenReady().then(() => {
       if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.agyCompactOverrideChanged, { hostId, view });
     },
   });
+  const liveUsageEnabled = !options.demo && !hasInstrumentFlag(process.argv);
+  const mirrorDir = liveUsageEnabled && process.platform === "darwin"
+    ? path.join(os.homedir(), ".adari") : undefined;
+  const catalog = mirrorDir ? new CatalogService({
+    userData, mirrorDir,
+    changed: (state) => {
+      if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.catalogChanged, state);
+    },
+    activated: (pricing, models) => {
+      modelCatalogs.setCatalog(models);
+      usageService.repriceCachedTotals(pricing);
+    },
+  }) : undefined;
   const modelCatalogs = new ModelCatalogs({
+    mirrorDir, models: catalog?.models,
     machine: (hostId, agent) => {
       const host = registry.list().find((candidate) => candidate.id === hostId);
       const backend = registry.backend(hostId);
@@ -520,6 +608,36 @@ void app.whenReady().then(() => {
     if (options.captureDir === null && options.showcaseCaptureDir === null) void shell.openExternal(url);
     else console.log(`open-link (capture run, not opened): ${url}`);
   };
+  // Another machine's localhost, reached from this Mac: one forward per (machine, port) on a dedicated SSH client
+  // per machine, opened with the machine's own config and sign-in latch (port-forward.ts). This Mac's and a demo
+  // machine's links open as they are (link-router.ts), so a demo or capture run never forwards.
+  const portForwards = new PortForwardManager({
+    openClient: async (hostId, signal) => {
+      const saved = book.list().find((candidate) => candidate.id === hostId);
+      if (saved === undefined) throw new Error("this machine is no longer saved");
+      const base = book.connectConfig(saved, latches.get(hostId) ?? new AuthLatch());
+      const connectConfig = signal !== undefined ? { ...base, signal } : base;
+      return sshForwardClient(await connectSsh(connectConfig, policy));
+    },
+    hostLabel: (hostId) => registry.name(hostId) ?? hostId,
+  });
+  app.on("before-quit", () => portForwards.stopAll());
+  const notifyPortForward = (notice: PortForwardNotice): void => {
+    if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.portForwardNotice, notice);
+  };
+  // A clicked link with the machine whose screen showed it (link-router.ts): another machine's localhost through a
+  // forward, anything else as it is.
+  const openLinkFor = (url: string, context: LinkContext): void => {
+    void routeLink(url, context, {
+      host: (hostId) => {
+        const host = registry.list().find((candidate) => candidate.id === hostId);
+        return host === undefined ? null : { kind: host.kind, name: host.name };
+      },
+      ensureForward: (hostId, remotePort) => portForwards.ensure(hostId, remotePort),
+      openExternal: openOutsideLink,
+      notify: notifyPortForward,
+    });
+  };
   // Report a Problem… and Send Feedback… (the Help menu, Settings › About): a new GitHub issue of the update feed's
   // repository with this build's four details, through the same opener; nothing sent, nothing kept.
   const currentDetails = (): FeedbackDetails =>
@@ -540,10 +658,87 @@ void app.whenReady().then(() => {
     openFeedbackIssue(kind, details, openOutsideLink, prompts.refusals.list(), speed.feedback());
   };
 
+  const usageLog = (line: string): void => console.warn(`usage: ${line}`);
+  // The menu bar's Usage lines (tightest runway first, Hide emails and hidden accounts honoured) and, on a fresh
+  // reading, the threshold alerts (off unless Usage › Notify when a window will cap is on).
+  const publishUsageToMenuBar = (snap: UsageDeckSnapshot, fresh: boolean): void => {
+    const prefs = usageService.prefs();
+    const nowMs = Date.now();
+    notifier.setUsageSummary(buildMenuBarUsageSummary(snap, nowMs, prefs));
+    if (fresh) notifier.usageAlerts(pickRunwayAlerts(snap, prefs, nowMs));
+  };
+  const peerPaths = liveUsageEnabled ? defaultPeerHostPaths() : null;
+  const usageSpendScanner = !liveUsageEnabled
+    ? undefined
+    : new UsageSpendScanner({
+        cacheFile: path.join(userData, "usage-history-cache.json"),
+        pricing: catalog?.pricing,
+        log: usageLog,
+      });
+  const usageService = new UsageService({
+    pricing: catalog?.pricing,
+    hosts: registry,
+    settings: options.demo ? memoryUsageSettings() : fileUsageSettings(path.join(userData, "usage-settings.json"), usageLog),
+    ...(!liveUsageEnabled
+      ? {}
+      : {
+          snapshotCacheFile: path.join(userData, "usage-last-snapshot.json"),
+          peerSnapshotPath: peerPaths?.snapshotPath ?? null,
+          claudeProber: spawnClaudeHeadlessProber(),
+          codexLiveProber: spawnCodexLiveProber(),
+          agyProber: spawnAgyProfileProber(),
+          codexExtraReader: fsCodexExtraProfileReader(),
+          onDeckUpdated: (snap, fresh = true) => {
+            publishUsageToMenuBar(snap, fresh);
+            if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.usageUpdated, snap);
+          },
+        }),
+    ...(usageSpendScanner === undefined ? {} : { spendScanner: usageSpendScanner }),
+    redact,
+    log: usageLog,
+  });
+  if (liveUsageEnabled) {
+    const initialUsage = usageService.cachedSnapshot();
+    notifier.setUsageSummary(initialUsage !== null ? buildMenuBarUsageSummary(initialUsage, Date.now(), usageService.prefs()) : null);
+    // The runway counts down between refreshes: the menu bar's lines are made again each minute from the kept
+    // snapshot (the notifier sets the menu only when its words changed).
+    const menuBarTick = setInterval(() => {
+      const kept = usageService.cachedSnapshot();
+      if (kept !== null) publishUsageToMenuBar(kept, false);
+    }, 60_000);
+    menuBarTick.unref();
+    app.on("before-quit", () => clearInterval(menuBarTick));
+    triggerMenuBarUsageRefresh = () => {
+      const hasConnected = registry.list().some((host) => host.state === "connected");
+      if (hasConnected) {
+        void usageService.snapshot({ force: true }).catch(() => undefined);
+      } else {
+        void usageService.refreshLocalHost({ force: true }).catch(() => undefined);
+      }
+    };
+  }
+  const usagePeerServer =
+    liveUsageEnabled && peerPaths !== null && process.platform !== "win32"
+      ? new UsagePeerHostServer({
+          socketPath: peerPaths.socketPath,
+          getSnapshot: () => usageService.peerSnapshot(),
+          onRefresh: () => usageService.refreshLocalHost({ force: true }),
+          log: usageLog,
+        })
+      : null;
+
+  const moshInstall =
+    options.demo || process.platform !== "darwin"
+      ? undefined
+      : createMoshInstallService({ localAddresses: collectLocalPairingAddresses });
+
   registerIpc({
     info,
+    ...(moshInstall === undefined ? {} : { mosh: moshInstall }),
     prompts,
     speed,
+    usage: usageService,
+    catalog,
     ...(sharedSidebarWrites === null ? {} : { sharedSidebar: sharedSidebarWrites }),
     // A picture message past its Return, kept in drafts.json until the transcript settles it; a reloaded page learns
     // main's check's outcome by drafts-changed.
@@ -583,6 +778,7 @@ void app.whenReady().then(() => {
     cancelUpload: (uploadId) => uploadService.cancel(uploadId),
     discardAttachment: (hostId, path) => uploadService.discard(hostId, path),
     clipboardFiles: () => readClipboardFiles(electronClipboardSource(clipboard)),
+    discoverMachines: options.demo ? undefined : (source) => discoverMachines(source, book.list()),
     addHost(request: AddHostRequest) {
       if (options.demo) throw new Error("Demo mode shows its demo machines only.");
       const host = book.add(request);
@@ -591,7 +787,24 @@ void app.whenReady().then(() => {
     },
     updateHost(request: EditHostRequest) {
       if (options.demo) throw new Error("Demo mode shows its demo machines only.");
+      const previous = book.list().find((candidate) => candidate.id === request.id);
+      const nextHost = request.host.trim();
+      if (
+        previous &&
+        nextHost !== "" &&
+        Number.isInteger(request.port) &&
+        request.port >= 1 &&
+        request.port <= 65535 &&
+        (previous.host !== nextHost || previous.port !== request.port)
+      ) {
+        policy.prepareRouteChange(previous.id, previous.host, previous.port, nextHost, request.port);
+      }
       const host = book.update(request);
+      if (previous !== undefined && isCosmeticHostEdit(previous, host) && registry.updateDescriptor(sshDescriptor(host))) {
+        return registry.list();
+      }
+      // New credentials, address, session, or backend preference: its forwards end and backend rebuilds.
+      portForwards.stopHost(host.id);
       registry.replace(sshDescriptor(host), backendFor(host));
       return registry.list();
     },
@@ -601,6 +814,8 @@ void app.whenReady().then(() => {
       // The machine and its saved password go together.
       if (!options.demo) book.remove(hostId);
       latches.delete(hostId);
+      // Its port forwards end.
+      portForwards.stopHost(hostId);
       // Its launch cache goes with it.
       launchCache?.forget(hostId);
       // Its drafts and kept drafts go with it.
@@ -618,7 +833,7 @@ void app.whenReady().then(() => {
     // (the registry checks the question's id and the fingerprint shown), through the pin file's one
     // compare-and-pin; an answer to a question no longer open does nothing.
     async trustHostKey(hostId: string, questionId: string, fingerprint: string) {
-      await registry.trustHostKey(hostId, questionId, fingerprint, (key) => policy.trustNewKey(key.host, key.port, key.fingerprint));
+      await registry.trustHostKey(hostId, questionId, fingerprint, (key) => policy.trustNewKey(key.host, key.port, key.fingerprint, key.machineId));
       return registry.list();
     },
     async cancelHostKey(hostId: string, questionId: string) {
@@ -652,9 +867,11 @@ void app.whenReady().then(() => {
     checkForUpdates: async () => describeManualCheck(await updates.check("manual")),
     // About's Open-source licenses: the THIRD_PARTY_NOTICES.md this build ships, in the Mac's viewer.
     openLicenses: () => openShippedLicenses({ appPath: app.getAppPath(), userData: app.getPath("userData"), open: (file) => shell.openPath(file) }),
-    // A link in Chat or the Terminal (ipc.ts checked it is http or https), in the default browser; a
-    // capture run never opens one (it only says which).
-    openLink: openOutsideLink,
+    // A link in Chat or the Terminal (ipc.ts checked it is http or https), in the default browser, another
+    // machine's localhost through a forward; a capture run never opens one (it only says which).
+    openLink: openLinkFor,
+    stopPortForward: (hostId, remotePort) => portForwards.stop(hostId, remotePort),
+    listPortForwards: () => portForwards.list(),
     // About's Report a problem and Send feedback (the Help menu's same two, below).
     openFeedback,
     // Settings' Copy speed timings: every kept record's line to the clipboard (a capture run's copy writes nothing).
@@ -667,14 +884,37 @@ void app.whenReady().then(() => {
       requestInstall: () => updates.requestInstall(),
       setAutomatic: (on) => updates.setAutomatic(on),
     },
+    setWindowTitle: (owner, title) => {
+      const target = BrowserWindow.fromWebContents(owner);
+      if (target !== null && !target.isDestroyed()) target.setTitle(title);
+    },
+    reloadWindow: (owner) => {
+      const target = BrowserWindow.fromWebContents(owner);
+      if (target !== null && !target.isDestroyed()) target.webContents.reload();
+    },
   });
+
+  const instrumentRun = hasInstrumentFlag(process.argv) || options.demo;
+  const quitGuard = new QuitGuard((state) => {
+    if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.quitGuardState, state);
+  });
+  const requestGuardedQuit = (): void => {
+    if (instrumentRun) {
+      app.quit();
+      return;
+    }
+    const working = countWorkingPanes(registry.list());
+    if (quitGuard.requestQuit(working) === "quit") app.quit();
+  };
 
   installApplicationMenu({
     updatesEnabled: updateRun.enabled,
     // Help › Report a Problem… and Send Feedback…: the browser comes forward, Adari's window is not touched.
     openFeedback,
     checkForUpdates: () => void checkFromMenu(updates),
+    requestQuit: requestGuardedQuit,
     viewCommand: (command) => {
+      if (command === "open-away") awayService.open();
       const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
       if (target !== null && !target.isDestroyed()) target.webContents.send(IPC.viewCommand, command);
     },
@@ -688,16 +928,37 @@ void app.whenReady().then(() => {
   const icon = developmentIcon(app.getAppPath(), app.isPackaged, process.platform);
   if (icon.dock !== null) app.dock?.setIcon(icon.dock);
   const showcaseCapture = options.showcaseCaptureDir;
+  const persistWindowBounds = shouldPersistWindowBounds({
+    instrumentRun,
+    showcaseCapture,
+    windowSize: options.windowSize,
+  });
+  const windowStateStore = persistWindowBounds ? fileWindowStateStore(path.join(userData, "window-state.json")) : null;
+  const restoredBounds =
+    windowStateStore === null
+      ? null
+      : clampWindowBounds(
+          windowStateStore.load(),
+          [screen.getPrimaryDisplay().workArea, ...screen.getAllDisplays().map((display) => display.workArea)],
+          DEFAULT_WINDOW,
+        );
   const window = createMainWindow({
+    // A link the app did not route (a window.open): a localhost one has no machine, so it is not opened.
+    openLink: (url) => openLinkFor(url, {}),
     // The showcase shots: 1600 x 900 points drawn at 2x on any display (a 3200 x 1800 window at zoom 2, showcase-capture.ts).
     ...(showcaseCapture !== null
       ? { width: dev().showcaseWindow.width * dev().showcaseWindow.scale, height: dev().showcaseWindow.height * dev().showcaseWindow.scale, largerThanScreen: true }
-      : options.windowSize),
+      : options.windowSize !== null
+        ? options.windowSize
+        : restoredBounds !== null
+          ? restoredBounds
+          : {}),
     showInactive:
       options.captureDir !== null || options.lookProbeDir !== null || options.flickerProbeDir !== null || options.probeFile !== null || showcaseCapture !== null,
     ...(icon.window === null ? {} : { icon: icon.window }),
   });
   mainWindow = window;
+  const trackedWindowState = windowStateStore === null ? null : trackWindowState(window, windowStateStore);
   stayOpen.attach(window);
   // The window in front: the notifications shown close (the sidebar has them).
   window.on("focus", () => notifier.focused());
@@ -713,12 +974,56 @@ void app.whenReady().then(() => {
   // A capture run's window never has focus: its visit starts with the captures.
   if (options.captureDir === null && showcaseCapture === null) followFocus(window, awayService);
   const contents = window.webContents;
-  contents.on("render-process-gone", () => {
+  // Support holding Cmd+Q down to confirm quit while the quit guard overlay is armed.
+  contents.on("before-input-event", (_event, input) => {
+    if (input.type !== "keyDown" || input.key.toLowerCase() !== "q") return;
+    const mod = process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
+    if (!mod || input.alt || input.shift) return;
+    if (input.isAutoRepeat && quitGuard.isArmed()) {
+      const decision = quitGuard.handleHoldRepeat(countWorkingPanes(registry.list()));
+      if (decision === "quit") app.quit();
+    }
+  });
+  const crashRecovery = new CrashRecoveryGuard();
+  let pendingRecoveryNotice: { readonly reason: string; readonly atMs: number } | null = null;
+  const triggerRecoveryReload = (reason: string): void => {
+    if (stayOpen.isQuitting() || window.isDestroyed() || instrumentRun) return;
+    if (!crashRecovery.allowReload(reason)) {
+      console.error(`renderer recovery: reload loop cap reached (${reason})`);
+      return;
+    }
+    pendingRecoveryNotice = { reason, atMs: Date.now() };
+    console.warn(`renderer recovery: reloading window after ${reason}`);
+    void window.loadURL(APP_URL).catch(() => undefined);
+  };
+  contents.on("did-finish-load", () => {
+    if (pendingRecoveryNotice !== null && !window.isDestroyed()) {
+      const notice = pendingRecoveryNotice;
+      pendingRecoveryNotice = null;
+      contents.send(IPC.recoveryNotice, notice);
+    }
+  });
+  contents.on("render-process-gone", (_event, details) => {
     terminals.closeAll(contents);
     chats.close(contents);
     changes.close(contents);
     searchService.close(contents);
     layouts.close(contents);
+    triggerRecoveryReload(details.reason);
+  });
+  let unresponsiveTimer: ReturnType<typeof setTimeout> | null = null;
+  window.on("unresponsive", () => {
+    if (unresponsiveTimer !== null || stayOpen.isQuitting() || instrumentRun) return;
+    unresponsiveTimer = setTimeout(() => {
+      unresponsiveTimer = null;
+      if (!window.isDestroyed()) triggerRecoveryReload("unresponsive");
+    }, 5_000);
+  });
+  window.on("responsive", () => {
+    if (unresponsiveTimer !== null) {
+      clearTimeout(unresponsiveTimer);
+      unresponsiveTimer = null;
+    }
   });
   contents.on("did-start-navigation", (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
@@ -742,24 +1047,51 @@ void app.whenReady().then(() => {
     // The relays are pinged every 5 s only while the window is on screen.
     registry.liveness(paused ? "hidden" : "visible");
   });
-  // Focus or wake: a 2 s ping on each relay; no pong reconnects at once.
+  // Focus, system resume, or screen unlock: wake and reconnect all enabled hosts in parallel (deduplicated per host).
   window.on("focus", () => registry.liveness("wake"));
-  powerMonitor.on("resume", () => registry.liveness("wake"));
+  powerMonitor.on("resume", () => {
+    void registry.reconnectAllOnWake();
+  });
+  powerMonitor.on("unlock-screen", () => {
+    void registry.reconnectAllOnWake();
+  });
   window.on("closed", () => {
+    if (unresponsiveTimer !== null) {
+      clearTimeout(unresponsiveTimer);
+      unresponsiveTimer = null;
+    }
+    trackedWindowState?.dispose();
+    quitGuard.disarm();
     stopSight();
     mainWindow = null;
   });
 
+  catalog?.start();
   registry.start(refreshIntervalMs);
   prompts.start();
   startScreenService.start();
   launchCache?.start();
+  if (liveUsageEnabled) {
+    void usagePeerServer?.start();
+    if (process.platform === "darwin") {
+      usageService.startBackgroundRefresh();
+    } else {
+      usageService.startAutoRefresh((snap) => {
+        if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.usageUpdated, snap);
+      });
+    }
+  }
   app.on("before-quit", () => {
+    trackedWindowState?.flush();
+    quitGuard.disarm();
     // No more automatic checks.
     updates.stop();
+    catalog?.stop();
+    usageService.stopBackgroundRefresh();
+    void usagePeerServer?.close();
     // The launch cache: what changed since the last 10 s write, written now.
     launchCache?.stop();
-    launchCache?.flush(true);
+    launchCache?.flushSync();
     prompts.stop();
     startScreenService.stop();
     sharedSidebarWrites?.close();
@@ -770,8 +1102,10 @@ void app.whenReady().then(() => {
     chats.closeAll();
     changes.closeAll();
     awayService.close();
+    uploadService.close();
     searchService.closeAll();
     layouts.closeAll();
+    keepAwake?.close();
     registry.close();
   });
 

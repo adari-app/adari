@@ -161,8 +161,8 @@ describe("the screen", () => {
       // Tool rows in progress, after collapsed ones.
       ["\u{276F} run the tests", "", "  Read 2 files", "", "\u{23FA} Running 1 shell command\u{2026}"],
       // An MCP call.
-      ["\u{276F} build it", "", "\u{23FA} xcode - BuildProject (MCP)(scheme: \"HerdrCompanion\")"],
-      ["\u{276F} build it", "", "\u{23FA} mcp__xcode__BuildProject (MCP)(scheme: \"HerdrCompanion\")"],
+      ["\u{276F} build it", "", "\u{23FA} xcode - BuildProject (MCP)(scheme: \"ExampleProject\")"],
+      ["\u{276F} build it", "", "\u{23FA} mcp__xcode__BuildProject (MCP)(scheme: \"ExampleProject\")"],
       // A described command, its output under it.
       ["\u{276F} capture it", "", "\u{23FA} Capturing Claude TUI screen text fixtures", "  \u{23BF}  $ mkdir -p fixtures"],
       // Collapsed rows only.
@@ -1032,5 +1032,149 @@ describe("when the row starts and ends", () => {
     expect(merge.row(before)).toBe("The feed reads on");
     expect(copy.row(before)).toBe("The feed reads on at once");
     expect(copy.equals(merge)).toBe(false);
+  });
+});
+
+describe("agy live screen echo guards", () => {
+  function agyScreen(body: string[], width = 64): string {
+    const r = rule(width);
+    return [...body, r, "> ", r, "  esc to cancel                 auto \u{00B7} Gemini 4 Neon \u{00B7} high"].join("\n");
+  }
+
+  it("never echoes media attachment or fold chrome lines as assistant reply text", () => {
+    const variants = [
+      "  \u{25B8} \u{1F4CE} 1 media attached (file, 395 KB, image/png) (ctrl+o to expand)",
+      "  \u{25BE} \u{1F4CE} 2 media attached (file, 120 KB, image/jpeg)",
+      "  \u{1F4CE} 1 media attached (file, 395 KB, image/png)",
+      "  \u{23BF}  +14 lines (ctrl+o to expand)",
+      "  \u{2026} +12 lines (ctrl+o to expand)",
+      "  Read 4 files (ctrl+o to expand)",
+    ];
+    for (const chrome of variants) {
+      const text = agyScreen([
+        "\u{25CF} Read 1 file, ran 2 commands",
+        "\u{25CB} Thought for 3.2s (HTTP 500 error while querying API...)",
+        chrome,
+      ]);
+      expect(ChatLiveScreen.block(text, "agy"), chrome).toEqual(liveBlock("", false, "agy", "HTTP 500 error while querying API"));
+    }
+  });
+
+  it("returns structured thinking only and never scrapes raw terminal prose after multiline user prompt", () => {
+    const text = agyScreen([
+      "> Check why the status badge looks clipped",
+      "  on narrow panes when a long branch name is shown",
+      "  \u{25B8} \u{1F4CE} 1 media attached (file, 395 KB, image/png) (ctrl+o to expand)",
+      "",
+      "\u{25CB} Thought for 2.4s (Inspecting header layout)",
+      "  The status badge needs flex-shrink: 0 so it never clips.",
+      "  | Col A | Col B |",
+      "  |-------|-------|",
+      "",
+      "\u{283F}  Generating...",
+    ]);
+    expect(ChatLiveScreen.block(text, "agy")).toEqual(
+      liveBlock("", false, "agy", "Inspecting header layout"),
+    );
+  });
+
+  it("preserves structured thinking while suppressing raw prose and queued follow-ups", () => {
+    const withQueuedAttachment = agyScreen([
+      "> Fix the timeout handling",
+      "\u{25CB} Thought for 1.9s (Tracing retry loop)",
+      "  Updated the retry backoff to cap at 5 seconds.",
+      "",
+      "  \u{25B8} \u{1F4CE} 1 media attached (file, 395 KB, image/png) (ctrl+o to expand)",
+      "  Please also verify the screenshot",
+      "\u{283F}  Generating...",
+    ]);
+    expect(ChatLiveScreen.block(withQueuedAttachment, "agy")).toEqual(
+      liveBlock("", false, "agy", "Tracing retry loop"),
+    );
+
+    const withIndentedQueuedPrompt = agyScreen([
+      "> Fix the timeout handling",
+      "\u{25CB} Thought for 1.9s (Tracing retry loop)",
+      "  Updated the retry backoff to cap at 5 seconds.",
+      "",
+      "  > queued follow-up check",
+      "    with a second wrapped line",
+      "  Press up to edit queued messages",
+      "\u{283F}  Generating...",
+    ]);
+    expect(ChatLiveScreen.block(withIndentedQueuedPrompt, "agy")).toEqual(
+      liveBlock("", false, "agy", "Tracing retry loop"),
+    );
+  });
+
+  it("does not wipe active turn thinking when an unindented queued prompt sits below Thought or Tool", () => {
+    const thinkingOnly = agyScreen([
+      "> Earlier turn prompt",
+      "\u{25CB} Thought for 1.0s (Old thought)",
+      "  Old reply.",
+      "",
+      "> Active turn prompt",
+      "\u{25CF} Read 1 file, ran 2 commands",
+      "\u{25CB} Thought for 3.2s (HTTP 500 error in backend)",
+      "> Queued follow-up question",
+      "  with extra detail",
+      "  \u{25B8} \u{1F4CE} 1 media attached (file, 395 KB, image/png) (ctrl+o to expand)",
+    ]);
+    expect(ChatLiveScreen.block(thinkingOnly, "agy")).toEqual(liveBlock("", false, "agy", "HTTP 500 error in backend"));
+
+    const withReplyAndQueuedHintBeforeSpinner = agyScreen([
+      "> Active turn prompt",
+      "\u{25CB} Thought for 2.1s (Checking tests)",
+      "  All unit tests pass now.",
+      "Queued:",
+      "> Follow up after this finishes",
+      "  Press up to edit queued messages",
+      "\u{283F}  Generating...",
+    ]);
+    expect(ChatLiveScreen.block(withReplyAndQueuedHintBeforeSpinner, "agy")).toEqual(
+      liveBlock("", false, "agy", "Checking tests"),
+    );
+  });
+
+  it("never leaks scrolled-off user prompt continuations or raw mid-stream reply lines without thinking", () => {
+    const beforeSpinnerWorking = agyScreen([
+      "  scrolled-off line 1 of a long user message",
+      "  scrolled-off line 2 of a long user message",
+      rule(64),
+      "  scrolled-off line 3 after a pasted divider",
+      "",
+      "\u{280B} Working...",
+    ]);
+    expect(ChatLiveScreen.block(beforeSpinnerWorking, "agy")).toBeNull();
+
+    const beforeSpinnerThinking = agyScreen([
+      "  scrolled-off line 1 of a long user message",
+      "  scrolled-off line 2 of a long user message",
+      "",
+      "\u{280B} Thinking...",
+    ]);
+    expect(ChatLiveScreen.block(beforeSpinnerThinking, "agy")).toEqual(liveBlock("", false, "agy", "Thinking..."));
+
+    const beforeToolAndThought = agyScreen([
+      "  scrolled-off line 1 of a long user message",
+      "  \u{25B8} \u{1F4CE} 1 media attached (file, 395 KB, image/png) (ctrl+o to expand)",
+      "",
+      "\u{25CF} Read 1 file, ran 2 commands",
+      "\u{25CB} Thought for 2.8s (Checking scrolled context)",
+      "  \u{25B8} \u{1F4CE} 1 media attached (file, 395 KB, image/png) (ctrl+o to expand)",
+    ]);
+    expect(ChatLiveScreen.block(beforeToolAndThought, "agy")).toEqual(liveBlock("", false, "agy", "Checking scrolled context"));
+
+    const beforeToolAndReply = agyScreen([
+      "  scrolled-off line 1 of a long user message",
+      "  scrolled-off line 2 of a long user message",
+      "",
+      "\u{25CF} Ran (npm test)",
+      "  4 tests passed",
+      "",
+      "  Everything passed cleanly.",
+      "\u{283F}  Generating...",
+    ]);
+    expect(ChatLiveScreen.block(beforeToolAndReply, "agy")).toBeNull();
   });
 });

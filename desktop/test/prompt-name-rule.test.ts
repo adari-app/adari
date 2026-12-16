@@ -9,7 +9,7 @@
 //
 // The rule's shape is a recorded sample of a named Claude Code 2.1.325
 // pane (119 cells: `─` × 88, a space, `invoice-export-cleanup-tests`, a space,
-// one `─`). The Swift twin: Tests/HerdrCompanionTests/CompanionNameRuleTests.swift.
+// one `─`). The Swift twin: CompanionNameRuleTests.swift.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -20,7 +20,7 @@ import { answerPrompt, type PaneIO } from "../src/shared/prompt/answerer";
 import { matchPrompt, needsTallRead, readingCut, readingMatch, type PromptMatch, type PromptReading } from "../src/shared/prompt/matcher";
 import { promptLike } from "../src/shared/prompt/quiet";
 import { A, C, F, G, L, lastLines } from "./support/prompt-fixtures";
-import { repoRoot } from "./support/swift-fixtures";
+import { mobileTests, repoRoot } from "./support/swift-fixtures";
 import { heredoc, tail, tallBash, yesAlwaysNo, yesNo } from "./support/tall-prompts";
 
 const pane = "w1:p1";
@@ -73,17 +73,17 @@ function matched(text: string, kind: string | null = "claude"): PromptMatch {
 /** The question dialog at `width`, built from the recorded one (A.sample). */
 function askDialog(width: number): string {
   return [
-    "● The pricing notes cover the Mac app only.",
+    "● The matrix notes cover the CLI tool only.",
     "",
     plainRule(width),
-    " ☐ Q95",
+    " ☐ Q01",
     "",
-    "Q95: what should Z research next for the earning talk?",
+    "Q01: which check should we run before cutting the tag?",
     "",
-    "❯ 1. Teams and T3 gaps (Recommended)",
-    "     What teams pay for in this category.",
-    "  2. Phone pricing only",
-    "     Moshi and the SSH apps in detail.",
+    "❯ 1. CLI and API tests (Recommended)",
+    "     Run the full CLI and snapshot suite.",
+    "  2. Lint and type only",
+    "     Check types and lint rules today.",
     "  3. Type something.",
     plainRule(width),
     "  4. Chat about this",
@@ -373,7 +373,7 @@ describe("the answer: the option's own key, only while the fingerprint holds; th
       expect(await answerPrompt(io.io, match.options[1]!, match)).toEqual({ type: "sent" });
       expect(io.sent).toEqual([["2"]]);
     }
-    const io = new Pane([ask("pt-dec-seeds").replace("Phone pricing only", "Phone pricing first"), idle]);
+    const io = new Pane([ask("pt-dec-seeds").replace("Lint and type only", "Lint and type next"), idle]);
     expect((await answerPrompt(io.io, match.options[1]!, match)).type).toBe("changed");
     expect(io.sent).toEqual([]);
   });
@@ -392,7 +392,7 @@ interface Vector {
 }
 
 const vectors = (
-  JSON.parse(readFileSync(path.join(repoRoot, "Tests/HerdrCompanionTests/Fixtures/NameRule/name-rule-vectors.json"), "utf8")) as {
+  JSON.parse(readFileSync(path.join(repoRoot, mobileTests, "Fixtures/NameRule/name-rule-vectors.json"), "utf8")) as {
     vectors: Vector[];
   }
 ).vectors;

@@ -1,7 +1,4 @@
-/* Chat at T3 Code's reading bar (apps/web/src/components/chat: the 720 px
-   lane, 14/22.75 body at 90% ink, your bubble radius 16 padding 12, quiet tool
-   rows, the "Worked for" row with a hairline) in mac-v1's palette, dark. Only
-   the reply's own bold is bold. */
+/* Chat uses a centered reading lane with quiet tool rows. */
 
 .chat { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 .chat::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 24px; background: linear-gradient(var(--bg-main), transparent); z-index: 2; pointer-events: none; }
@@ -36,7 +33,8 @@
 .earlier { display: flex; justify-content: center; align-items: center; gap: 10px; margin: 0 0 16px; }
 .earlier.note { color: var(--ink-4); font-size: 12px; }
 
-.turn { margin: 0; }
+.turn { margin: 0; content-visibility: auto; contain-intrinsic-size: auto 120px; }
+.turn:has(.msg-a.live) { content-visibility: visible; }
 .msg-u { display: flex; flex-direction: column; align-items: flex-end; margin: 20px 0 16px; }
 .turn:first-child > .msg-u:first-child { margin-top: 4px; }
 .msg-u + .msg-u { margin-top: -12px; }
@@ -105,7 +103,9 @@
 .tr .chev { margin-left: 6px; }
 .tr .tg2 + .chev, .tr .cnt + .chev, .tr .more + .chev { margin-left: auto; }
 .trw.bad .i { color: var(--danger-text); }
-.tblock { margin: 2px 0 8px 28px; background: var(--bg-code); border-radius: 8px; padding: 10px 14px; font-family: var(--mono); font-size: 12px; line-height: 18px; color: var(--ink-3); white-space: pre; overflow-x: auto; user-select: text; cursor: text; }
+.tblock { margin: 2px 0 8px 28px; background: var(--bg-code); border-radius: 8px; padding: 10px 14px; font-family: var(--mono); font-size: 12px; line-height: 18px; color: var(--ink-3); white-space: pre; overflow-x: auto; overflow-y: auto; max-height: 240px; user-select: text; cursor: text; }
+.tblock.expanded, .tblock.cmd-out { max-height: none; overflow-y: visible; }
+.detail-more { margin: -2px 0 8px 28px; }
 .tblock .cmd { color: var(--ink-2); }
 .tblock .cmd .pr { color: var(--ink-4); }
 .tblock .out.err { color: var(--del); }
@@ -123,7 +123,8 @@
 .dcard .dh { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--ink-2); }
 .dcard .dh .p { font-family: var(--mono); font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .dcard .dh .r { margin-left: auto; flex: none; }
-.dcard .db { padding: 6px 0; overflow-x: auto; user-select: text; cursor: text; }
+.dcard .db { padding: 6px 0; overflow-x: auto; overflow-y: auto; max-height: 240px; user-select: text; cursor: text; }
+.dcard .db.expanded { max-height: none; overflow-y: visible; }
 .dl { display: flex; font-family: var(--mono); font-size: 12px; line-height: 19px; white-space: pre; color: var(--ink-3); min-width: max-content; }
 .dl .sg { width: 26px; flex: none; text-align: center; }
 .dl .tx { padding-right: 12px; }
@@ -133,13 +134,14 @@
 .dl.d .sg { color: var(--del); }
 .dl.f { color: var(--ink-2); padding-top: 4px; }
 .dl.gap { color: var(--ink-4); padding-left: 26px; }
-.plan { margin: 2px 0 8px 28px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.plan { margin: 2px 0 8px 28px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink-2); max-height: 240px; overflow-y: auto; }
+.plan.expanded { max-height: none; overflow-y: visible; }
 .plan .step { display: flex; align-items: center; gap: 8px; }
 .plan .step .box { width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--line-3); display: inline-flex; align-items: center; justify-content: center; font-size: 10px; color: var(--ink); flex: none; }
 .plan .step.completed { color: var(--ink-4); text-decoration: line-through; }
 .plan .step.inProgress { color: var(--ink); }
 
-.spin { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 1.6px solid rgba(255,255,255,0.13); border-top-color: var(--working); border-right-color: var(--working); animation: spin 1s linear infinite; flex: none; }
+.spin { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 1.6px solid rgba(255,255,255,0.13); border-top-color: var(--working); border-right-color: var(--working); animation: spin 1s linear infinite; flex: none; will-change: transform; }
 .capturing .spin { animation: none; transform: rotate(-20deg); }
 /* The running turn's quiet row: "Working for 2m 18s" (T3's turn header words), no capsule. */
 .working { display: flex; align-items: center; gap: 9px; height: 24px; margin: 12px 0 0; padding: 0 4px; color: var(--ink-3); font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -150,7 +152,7 @@
 .chat-new { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 3; height: 28px; padding: 0 12px 0 10px; border-radius: 14px; display: inline-flex; align-items: center; gap: 6px; background: var(--bg-raise-2); border: 1px solid var(--line-2); color: var(--ink); font-size: 12.5px; box-shadow: 0 6px 20px rgba(0,0,0,0.45); }
 
 /* context menu */
-.ctx { position: fixed; z-index: 30; min-width: 180px; max-width: 320px; padding: 5px; background: color-mix(in srgb, var(--bg-raise-2) 98%, transparent); border: 1px solid var(--line-2); border-radius: 9px; box-shadow: 0 14px 40px rgba(0,0,0,0.55); }
+.ctx { position: fixed; z-index: 30; min-width: 180px; max-width: 320px; padding: 5px; background: var(--bg-raise-2); border: 1px solid var(--line-2); border-radius: 9px; box-shadow: 0 14px 40px rgba(0,0,0,0.55); }
 .ctx-i { width: 100%; display: flex; align-items: center; gap: 12px; padding: 5px 10px; border-radius: 5px; font-size: 13px; color: var(--ink); text-align: left; }
 .ctx-i:hover:not(.off) { background: var(--accent); color: var(--accent-ink); }
 .ctx-i .l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -162,6 +164,7 @@
 /* The turn's subagents, one row; another session's message, folded. */
 .subagents { margin: 2px 0; }
 .sub-head .v { color: var(--ink-2); }
+.sub-head .chev { margin-left: auto; }
 .sub-list { margin-left: 11px; padding-left: 10px; border-left: 1px solid var(--line); }
 .trw.sub .v { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .trw.sub .tg2 { color: var(--ink-4); flex: none; }
@@ -175,7 +178,7 @@
 .agent-msg .tr .tg2 { color: var(--ink-4); }
 /* The reply as it is written (ChatView's LiveRow): the reply's look, a dot breathing in the margin, no height of its own. */
 .msg-a.live { position: relative; }
-.msg-a.live .live-dot { position: absolute; left: -10px; top: calc((var(--lh-chat) - 6px) / 2); width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); animation: live-breathe 0.8s ease-in-out infinite alternate; }
+.msg-a.live .live-dot { position: absolute; left: -10px; top: calc((var(--lh-chat) - 6px) / 2); width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); animation: live-breathe 0.8s ease-in-out infinite alternate; will-change: opacity; }
 @keyframes live-breathe { from { opacity: 1; } to { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .msg-a.live .live-dot { animation: none; } }
 /* Chat's no-session state when Herdr's integration for the agent is missing or old. */
@@ -186,3 +189,52 @@
 /* Its added sentence and Retry when the machine's list was not read on this connection. */
 .chat-int-unread { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 520px; }
 .int-msgs { font-family: var(--mono); font-size: 11.5px; line-height: 16px; color: var(--ink-3); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Halo cards keep the same reading lane as the chat and floating composer. */
+.ncard[data-needs-card] {
+  position: relative;
+  padding: 12px 14px 12px 16px;
+  gap: 10px;
+  background: var(--s1);
+  border-radius: 12px;
+  border-color: color-mix(in srgb, var(--ny) 30%, transparent);
+}
+.ncard::before {
+  content: ""; position: absolute; inset: 12px auto 12px -1px;
+  width: 2px; border-radius: 1px; background: var(--ny); pointer-events: none;
+}
+.ncard .nc-h { align-items: center; }
+.ncard .nc-t { font-size: 13px; color: var(--ink-1); flex-shrink: 1; overflow-wrap: anywhere; }
+.ncard .nc-action { color: var(--ink-2); flex: none; }
+.ncard .nc-target { color: var(--ink-2); background: none; padding: 0; }
+.ncard .nc-screen { margin-left: auto; flex: none; }
+.ncard .nc-q { font-size: 13px; line-height: 19px; }
+.ncard .nc-diff { background: var(--s0); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--l1); }
+.ncard .nc-diff .dl.added { background: var(--add-row); }
+.ncard .nc-diff .dl.removed { background: var(--del-row); }
+.ncard .nc-opts { gap: 2px; }
+.ncard .nc-opts.row { height: auto; padding: 0; background: none; white-space: normal; }
+.ncard .nc-opt, .ncard .nc-custom {
+  min-height: 34px; background: transparent; border: 1px solid transparent;
+  border-radius: 8px; padding: 6px 10px 6px 8px; text-align: left; overflow-wrap: anywhere;
+}
+.ncard .nc-opt:not(.on):hover, .ncard .nc-custom:hover { background: var(--s3); }
+.ncard .nc-opt.on { background: var(--accent-soft); color: var(--ink-1); border-color: var(--accent-line); }
+.ncard .nc-opt .k, .ncard .nc-custom .k { border-radius: 4px; background: var(--s2); box-shadow: inset 0 0 0 1px var(--l2); }
+.ncard .nc-opt.on .k { background: transparent; color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.nc-recommended { font-size: 11.5px; color: var(--ink-3); margin-left: auto; }
+.ncard .nc-opt:has(.d, .nc-recommended) { grid-template-columns: 20px minmax(0, 1fr) auto; }
+.ncard .nc-opt .d { grid-column: 2 / -1; }
+.ncard .nc-custom { display: flex; gap: 10px; align-items: center; color: var(--ink-2); }
+.ncard .nc-custom .k { width: 20px; text-align: center; font: 11.5px/20px var(--mono); }
+.ncard .nc-custom[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent-line); }
+.nc-answer { display: flex; gap: 8px; flex-wrap: wrap; }
+.nc-answer input {
+  flex: 1; min-width: min(220px, 100%); background: var(--s0); padding: 6px 8px;
+  border-radius: 7px; border: 1px solid var(--l2); user-select: text;
+}
+.nc-answer input:focus { outline: 1px solid var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ncard > .nc-hint { padding-top: 8px; border-top: 1px solid var(--l1); font-size: 11.5px; }
+@media (prefers-reduced-motion: reduce) {
+  .ncard .spin, .cmp .stop-spin { animation: none; }
+}

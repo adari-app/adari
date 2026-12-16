@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ChatTimelineBuilder } from "../src/shared/chat/builder";
-import { ChatFeed, liveFailureLimit, type ChatFeedUpdate, type TranscriptFileReader } from "../src/shared/chat/feed";
+import { ChatFeed, type ChatFeedUpdate, type TranscriptFileReader } from "../src/shared/chat/feed";
 import { maxLineBytes } from "../src/shared/chat/follower";
 import type { TranscriptSessionRef } from "../src/shared/chat/locator";
 import { emptyTimeline, timelineItemCount, turnToolCalls, turnUserMessage, userMessage, type ChatTimeline } from "../src/shared/chat/model";
@@ -237,7 +237,7 @@ describe("a long line never traps a load", () => {
 });
 
 describe("a load that ends late changes nothing", () => {
-  /** A read of earlier messages is held; the size polls fail three times, so the feed ends; then the read is let go. */
+  /** A read of earlier messages is held; the file vanishes so the feed ends (notFound); then the read is let go. */
   it("a late load never revives an ended feed", async () => {
     const reader = new FakeTranscriptReader();
     const feed = await liveFeed(text(claudeLines(1_100, 4_400)), { reader });
@@ -246,17 +246,17 @@ describe("a load that ends late changes nothing", () => {
     reader.holdReads(true);
     const loading = feed.loadEarlier();
     expect(await eventually(() => reader.readsWaiting > 0)).toBe(true);
-    reader.failNextSizes(liveFailureLimit);
-    expect(await eventually(() => feed.state.status === "unavailable" && feed.state.reason === "unreadable")).toBe(true);
+    reader.remove(claudePath);
+    expect(await eventually(() => feed.state.status === "unavailable" && feed.state.reason === "notFound")).toBe(true);
     await sleep(50);
     const publishedBefore = updates.length;
     reader.holdReads(false);
     await loading;
-    expect(feed.state).toEqual({ status: "unavailable", reason: "unreadable" });
+    expect(feed.state).toEqual({ status: "unavailable", reason: "notFound" });
     expect(feed.timeline).toEqual(emptyTimeline);
     await sleep(50);
     expect(updates.length, "nothing published after the end").toBe(publishedBefore);
-    expect(updates.at(-1)?.state).toEqual({ status: "unavailable", reason: "unreadable" });
+    expect(updates.at(-1)?.state).toEqual({ status: "unavailable", reason: "notFound" });
     unsubscribe();
     feed.stop();
   }, 30_000);

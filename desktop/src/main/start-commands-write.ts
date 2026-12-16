@@ -37,12 +37,18 @@
 // every other step as above.
 
 import {
+  hasSeatMetadata,
+  hasSecretProperty,
+  isSecretKey,
   legacyStartCommandsRelativePath,
   maximumStartCommandsBytes,
   parseStartCommands,
+  parseSeat,
+  secretAssignmentRefusal,
   startCommandSaveRefusal,
   startCommandsDisplayPath,
   startCommandsRelativePath,
+  stockCommandFor,
   updateCommandSaveRefusal,
   updateKindOfKey,
   type AgentStartCommands,
@@ -239,8 +245,28 @@ export async function saveStartCommand(files: StartCommandsFileAccess, kind: str
   const next: Record<string, unknown> = {};
   let placed = false;
   for (const [key, value] of Object.entries(keys)) {
+    const structured = value !== null && typeof value === "object" && !Array.isArray(value);
+    const seat = structured ? parseSeat(value) : null;
+    const inlineSecret =
+      key !== kind &&
+      ((typeof value === "string" && secretAssignmentRefusal(value) !== null) ||
+        (structured &&
+          typeof (value as Record<string, unknown>).command === "string" &&
+          secretAssignmentRefusal((value as Record<string, unknown>).command as string) !== null));
+    if (
+      isSecretKey(key) ||
+      hasSecretProperty(value) ||
+      inlineSecret ||
+      (structured && ("env" in value || "seatTag" in value) && seat === null)
+    ) {
+      throw new StartCommandSaveError("Remove unsupported seat settings from agents.json before saving.");
+    }
     if (key === kind) {
-      if (command !== "") next[key] = command;
+      if (command !== "") {
+        next[key] = seat !== null ? { ...(value as Record<string, unknown>), command } : command;
+      } else if (seat !== null && hasSeatMetadata(seat)) {
+        next[key] = { ...(value as Record<string, unknown>), command: stockCommandFor(kind) };
+      }
       placed = true;
     } else {
       Object.defineProperty(next, key, { value, enumerable: true, writable: true, configurable: true });

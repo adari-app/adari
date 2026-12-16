@@ -3,7 +3,8 @@
 // one reply line. The demo transport and the SSH transport both implement it,
 // so the same HerdrClient and the same decoders serve both.
 
-import { maxDiagnosticBytes, maxResponseLineBytes, socketMissingSentinel } from "./commands";
+import type { Client, ClientChannel } from "ssh2";
+import { maxDiagnosticBytes, maxResponseLineBytes, socketMissingSentinel, socketPermissionDeniedSentinel } from "./commands";
 import { ClosedBeforeResponseError, RemoteSocketFailedError, ResponseTooLargeError, type TransportError } from "./errors";
 
 /** One request's own deadline (agent.prompt's), instead of the transport's default. */
@@ -33,17 +34,22 @@ export interface HerdrTransport {
 
 /** The detail of a socket that is not there (the sentinel): This Mac reads it as Herdr not running there. */
 export const socketMissingDetail = "the session is not running or the socket path is wrong";
+export const socketPermissionDeniedDetail = "permission denied accessing the Herdr socket";
 
-/** CitadelTransport.classifySocketFailure: the sentinel, else the remote diagnostic, else the exit code. */
+/** CitadelTransport.classifySocketFailure: permission denied, missing sentinel, else remote diagnostic or exit code. */
 export function classifySocketFailure(stderr: string, exitCode: number, remoteSocketPath: string): TransportError {
+  if (stderr.includes(socketPermissionDeniedSentinel)) {
+    return new RemoteSocketFailedError(remoteSocketPath, socketPermissionDeniedDetail, false);
+  }
+  const missing = stderr.includes(socketMissingSentinel);
   let detail: string;
-  if (stderr.includes(socketMissingSentinel)) {
+  if (missing) {
     detail = socketMissingDetail;
   } else {
     const trimmed = stderr.trim();
     detail = trimmed === "" ? `remote command exited ${exitCode}` : trimmed;
   }
-  return new RemoteSocketFailedError(remoteSocketPath, detail);
+  return new RemoteSocketFailedError(remoteSocketPath, detail, missing);
 }
 
 const newline = 0x0a;
@@ -104,5 +110,95 @@ export class ReplyCollector {
     if (remainder !== null) return remainder;
     if (this.stderr !== "") throw classifySocketFailure(this.stderr, 0, this.remoteSocketPath);
     throw new ClosedBeforeResponseError();
+  }
+}
+
+function hardCloseClient(client: Client): void {
+  // Destroy before end: ssh2.destroy checks writability and skips a half-closed socket.
+  try { client.destroy?.(); } catch { /* Already closed. */ }
+  try { (client as unknown as { _sock?: { destroy?: () => void } })._sock?.destroy?.(); } catch { /* Already closed. */ }
+  try { client.end(); } catch { /* Continue closing its parents. */ }
+}
+
+/** One owner for every client and direct-tcpip stream, including a late forward reply. */
+export class JumpChain {
+  private closed = false;
+  private readonly clients: Client[] = [];
+  private readonly streams: ClientChannel[] = [];
+  private readonly pendingForwards = new Set<(error: Error) => void>();
+
+  constructor(
+    private readonly fail: (error: Error) => void,
+    private readonly onClose?: () => void,
+  ) {}
+
+  hold(client: Client): void {
+    if (this.closed) {
+      hardCloseClient(client);
+      return;
+    }
+    this.clients.push(client);
+    const lost = () => this.fail(new Error("SSH jump connection closed."));
+    client.on("error", lost);
+    client.once("close", lost);
+    client.once("end", lost);
+  }
+
+  forward(client: Client, host: string, port: number): Promise<ClientChannel> {
+    return new Promise((resolve, reject) => {
+      if (this.closed) {
+        reject(new Error("SSH jump connection closed."));
+        return;
+      }
+      let settled = false;
+      const settleReject = (error: Error): void => {
+        if (settled) return;
+        settled = true;
+        this.pendingForwards.delete(settleReject);
+        reject(error);
+      };
+      this.pendingForwards.add(settleReject);
+      try {
+        client.forwardOut("127.0.0.1", 0, host, port, (error, stream) => {
+          this.pendingForwards.delete(settleReject);
+          if (error) {
+            settleReject(new Error("The jump host refused the tunnel."));
+            return;
+          }
+          if (this.closed || settled) {
+            try { stream.destroy(); } catch { /* Already closed. */ }
+            try { stream.close?.(); } catch { /* Already closed. */ }
+            settleReject(new Error("SSH jump connection closed."));
+            return;
+          }
+          settled = true;
+          this.streams.push(stream);
+          const lost = () => this.fail(new Error("SSH tunnel closed."));
+          stream.on("error", lost);
+          stream.once("close", lost);
+          // ssh2.end() half-closes its sock. Do not wait for a silent peer's EOF.
+          stream.once("finish", lost);
+          resolve(stream);
+        });
+      } catch {
+        settleReject(new Error("The jump host refused the tunnel."));
+      }
+    });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    const pending = [...this.pendingForwards];
+    this.pendingForwards.clear();
+    for (const reject of pending) reject(new Error("SSH jump connection closed."));
+    for (const stream of this.streams) {
+      try { stream.destroy(); } catch { /* Already closed. */ }
+      try { stream.close?.(); } catch { /* Already closed. */ }
+    }
+    for (const client of [...this.clients].reverse()) {
+      hardCloseClient(client);
+    }
+    this.onClose?.();
   }
 }

@@ -30,7 +30,7 @@
 //
 // The same rules as Sources/HerdrKit/ApprovalModes.swift.
 
-import { claudeBoxRules } from "./claude-box";
+import { claudeBoxRules, claudeInputScreen } from "./claude-box";
 
 /** The agents with a Permissions chip. */
 export type ModeAgent = "claude" | "codex" | "grok" | "cursor" | "agy";
@@ -135,7 +135,8 @@ export function claudeModeOfRow(row: string): string | null {
 /** Claude Code's prompt mark and what follows it (a space, or a no-break space as 2.1.318 draws it). */
 const claudePrompt = /^\u{276F}(?:[ \u{00A0}](.*))?$/u;
 
-/** Claude Code's dimmed suggestion in an empty box (`Try "how does … work?"`). */
+/** Claude Code's queue hint and dimmed suggestion in an empty box. */
+export const queuedHint = "Press up to edit queued messages";
 const claudeSuggestion = /^Try "[^"]*"$/;
 
 /** The bottom of a Claude Code screen: its box (empty: nothing, or its suggestion) and the footer's mode (null: none that reads). */
@@ -147,7 +148,7 @@ export interface ClaudeModeScreen {
 
 /** Claude Code's box between its last two rules and the mode row under it; null when no box is at the bottom (or its last rule carries a label). */
 export function readClaudeModeScreen(screen: string): ClaudeModeScreen | null {
-  const lines = screen.split("\n").map((line) => line.replace(/\s+$/u, ""));
+  const lines = claudeInputScreen(screen).split("\n").map((line) => line.replace(/\s+$/u, ""));
   // Its rules (claude-box.ts): the bottom one dashes only, the top one may carry the session's name (2.1.319).
   const rules = claudeBoxRules(lines.map((line) => line.trim()));
   if (rules === null) return null;
@@ -159,7 +160,7 @@ export function readClaudeModeScreen(screen: string): ClaudeModeScreen | null {
   const rest = box.slice(1).filter((line) => line.trim() !== "");
   const head = (first[1] ?? "").trim();
   const draft = [head, ...rest.map((line) => line.trim())].filter((part) => part !== "").join("\n");
-  const empty = rest.length === 0 && (head === "" || claudeSuggestion.test(head));
+  const empty = rest.length === 0 && (head === "" || head === queuedHint || claudeSuggestion.test(head));
   // The footer's rows under the box: the mode row is its last (an update or tip row may stand after it).
   const rows = lines.slice(bottom + 1).filter((line) => line.trim() !== "");
   let found: string | null = null;

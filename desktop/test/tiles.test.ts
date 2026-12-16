@@ -4,8 +4,10 @@
 // compact composer; the focused tile takes the keys; ⌘1–⌘4 focus a tile in
 // Herdr's order and ⌃⌘ arrows move focus to the neighbouring tile; clicking a
 // tile focuses it here only (pane.focus is inferred, so nothing is sent).
-// A zoomed tab, a one-pane tab and a tab past 4 panes show one pane. Chat
-// runs one feed per tile (ChatService slots), each pane's newest update kept.
+// A one-pane tab shows its pane alone in the same pane area; Herdr's zoom
+// fills the area with the selected tile (the selection never moves); past 4
+// panes, 4 tiles and the overflow strip. Chat runs one feed per tile
+// (ChatService slots), each pane's newest update kept.
 // The real App, SplitView and tiles run on the small hooks host.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,10 +21,11 @@ import { decodeSessionTopology } from "../src/main/herdr/wire";
 import { tileShortcut } from "../src/shared/app-keys";
 import type { ChatUpdateEvent, HostView, LayoutUpdateEvent } from "../src/shared/ipc-contract";
 import { emptyTimeline } from "../src/shared/chat/model";
-import { decideTiles, neighbourTile, tooManyNote, type PaneLayout } from "../src/shared/pane-layout";
+import { decideTiles, neighbourTile, type PaneLayout } from "../src/shared/pane-layout";
 import { eventually } from "./support/chat-lines";
 import { bundledFixturesForTests } from "./support/demo-fixtures";
 import { HookHost, elements } from "./support/fake-hooks";
+import { shownPane } from "./support/pane-area";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -56,6 +59,8 @@ const panes = [
   { id: "w1:p3", tab: "w1:t1" },
   { id: "w1:p4", tab: "w1:t1" },
   { id: "w1:p5", tab: "w1:t2", agent: "claude" },
+  // A fifth pane of w1:t1, shown only by the five-panes layout (the four-panes one leaves it out).
+  { id: "w1:p9", tab: "w1:t1" },
 ];
 
 const host: HostView = {
@@ -151,8 +156,14 @@ interface TileEntryProps {
   row: { paneID: string; isAgent: boolean } | null;
 }
 interface SplitProps {
-  tiles: TileEntryProps[];
+  tiles: (TileEntryProps & { covered?: boolean })[];
   focusedPaneId: string;
+  lone: object | null;
+  maximizedPaneId: string | null;
+  herdrZoomed: boolean;
+  overflow: { paneId: string }[];
+  onUnzoomInHerdr(): void;
+  onToggleMaximize(paneId: string): void;
   focusSignal: number;
   onFocus(paneId: string, keys: boolean): void;
   onView(paneId: string, view: string): void;
@@ -230,7 +241,7 @@ async function window_(platform: "darwin" | "linux" = "darwin") {
     layout: (layout: PaneLayout | null, paneId = "w1:p1", error: string | null = null) =>
       layoutListener!({ hostId: "host", paneId, tabId: layout?.tabId ?? null, layout, error }),
     split,
-    main: () => one(app.tree, "MainPane")?.props as { row: { paneID: string }; note?: string | null; zoomed?: boolean } | undefined,
+    main: () => shownPane(app.tree)?.props as { row: { paneID: string }; tab?: string } | undefined,
     sidebar: () => one(app.tree, "Sidebar")!.props as { selectedKey: string | null; shownKeys?: ReadonlySet<string> },
     key: (key: Key) => {
       const event = {
@@ -253,12 +264,12 @@ describe("selecting a pane shows its tab's tiles", () => {
     const w = await window_();
     w.select("w1:p1");
     expect(w.watched.at(-1)).toEqual(["host", "w1:p1"]);
-    // Until the layout comes, the pane alone.
+    // Until the layout comes, the pane alone (the same pane area, one tile with the pane's full header).
     expect(w.main()?.row.paneID).toBe("w1:p1");
+    expect(w.split()?.lone).not.toBeNull();
     w.layout(fourPanes());
     const split = w.split()!;
-    expect(split).toBeDefined();
-    expect(w.main()).toBeUndefined();
+    expect(split.lone).toBeNull();
     expect(split.tiles.map((tile) => tile.paneId)).toEqual(["w1:p1", "w1:p2", "w1:p3", "w1:p4"]);
     expect(split.tiles.map((tile) => tile.index)).toEqual([0, 1, 2, 3]);
     expect(split.focusedPaneId).toBe("w1:p1");
@@ -266,34 +277,36 @@ describe("selecting a pane shows its tab's tiles", () => {
     expect(Array.from(w.sidebar().shownKeys ?? []).sort()).toEqual(["host/w1:p1", "host/w1:p2", "host/w1:p3", "host/w1:p4"]);
   });
 
-  it("a tab Herdr zoomed shows its zoomed pane: selection, sidebar marks, view and reader follow it, also a zoom from Herdr's TUI", async () => {
+  it("a tab Herdr zoomed: the selected tile fills the area with the chip; the selection never snaps to Herdr's zoomed pane, also a zoom from Herdr's TUI", async () => {
     const w = await window_();
     w.select("w1:p1");
     w.layout(fourPanes());
     expect(w.split()?.tiles).toHaveLength(4);
-    // Herdr's TUI zooms w1:p3 (a shell): the layout update says so.
+    // Herdr's TUI zooms w1:p3 (a shell): the layout update says so. The selection stays on w1:p1, which fills the area.
     w.layout(fourPanes({ zoomed: true, focused: "w1:p3" }));
-    expect(w.split()).toBeUndefined();
-    expect(w.main()?.row.paneID).toBe("w1:p3");
-    expect(w.main()?.zoomed).toBe(true);
-    expect(w.sidebar().selectedKey).toBe("host/w1:p3");
-    expect(Array.from(w.sidebar().shownKeys ?? [])).toEqual(["host/w1:p3"]);
-    // The window now watches the zoomed pane, and its view is the shell's (Terminal).
-    expect(w.watched.at(-1)).toEqual(["host", "w1:p3"]);
-    expect((w.main() as unknown as { tab: string }).tab).toBe("terminal");
-    // Selecting another pane of the zoomed tab still shows the zoomed one.
+    expect(w.split()).toMatchObject({ herdrZoomed: true, maximizedPaneId: "w1:p1", focusedPaneId: "w1:p1" });
+    expect(w.sidebar().selectedKey).toBe("host/w1:p1");
+    // Every tile stays mounted; the others are covered, and only the shown one is marked on screen.
+    expect(w.split()!.tiles.map((tile) => [tile.paneId, tile.covered === true])).toEqual([
+      ["w1:p1", false],
+      ["w1:p2", true],
+      ["w1:p3", true],
+      ["w1:p4", true],
+    ]);
+    expect(Array.from(w.sidebar().shownKeys ?? [])).toEqual(["host/w1:p1"]);
+    expect(w.watched.at(-1)).toEqual(["host", "w1:p1"]);
+    // Selecting another pane of the zoomed tab: it is shown (it fills the area), nothing snaps back.
     w.select("w1:p2");
-    w.layout(fourPanes({ zoomed: true, focused: "w1:p3" }), "w1:p2");
-    expect(w.main()?.row.paneID).toBe("w1:p3");
-    expect(w.sidebar().selectedKey).toBe("host/w1:p3");
-    // Unzoom asks Herdr about the zoomed pane.
-    (one(w.app.tree, "MainPane")!.props["onUnzoom"] as () => void)();
+    expect(w.sidebar().selectedKey).toBe("host/w1:p2");
+    expect(w.split()).toMatchObject({ maximizedPaneId: "w1:p2", focusedPaneId: "w1:p2" });
+    // The chip's Unzoom asks Herdr about the pane Herdr zoomed.
+    w.split()!.onUnzoomInHerdr();
     await Promise.resolve();
     expect(w.sent.filter((line) => line.startsWith("paneAction")).at(-1)).toContain('"type":"zoom","paneId":"w1:p3","zoomed":false');
-    // Herdr unzooms: the tiles come back with the zoomed pane focused.
-    w.layout(fourPanes({ focused: "w1:p3" }), "w1:p3");
-    expect(w.split()?.tiles).toHaveLength(4);
-    expect(w.split()?.focusedPaneId).toBe("w1:p3");
+    // Herdr unzooms: the split, the selection where it was.
+    w.layout(fourPanes({ focused: "w1:p3" }), "w1:p2");
+    expect(w.split()).toMatchObject({ herdrZoomed: false, maximizedPaneId: null, focusedPaneId: "w1:p2" });
+    expect(w.split()!.tiles.every((tile) => tile.covered !== true)).toBe(true);
   });
 
   it("selecting another pane of the shown tab keeps the tiles and moves the focus", async () => {
@@ -306,33 +319,32 @@ describe("selecting a pane shows its tab's tiles", () => {
     expect(w.sidebar().shownKeys?.size).toBe(4);
   });
 
-  it("shows one pane for a one-pane tab, a zoomed tab and a tab past 4 panes (with the quiet line)", async () => {
+  it("shows a one-pane tab's pane alone; past 4 panes, 4 tiles and the overflow strip that brings the others in", async () => {
     const w = await window_();
     w.select("w1:p5");
     w.layout({ ...fourPanes(), tabId: "w1:t2", panes: [{ paneId: "w1:p5", rect: area, focused: true }], splits: [], focusedPaneId: "w1:p5" }, "w1:p5");
-    expect(w.split()).toBeUndefined();
+    expect(w.split()?.lone).not.toBeNull();
     expect(w.main()?.row.paneID).toBe("w1:p5");
-    expect(w.main()?.note ?? null).toBeNull();
     expect(Array.from(w.sidebar().shownKeys ?? [])).toEqual(["host/w1:p5"]);
 
     w.select("w1:p2");
-    w.layout(fourPanes({ zoomed: true, focused: "w1:p2" }), "w1:p2");
-    expect(w.split()).toBeUndefined();
-    expect(w.main()?.row.paneID).toBe("w1:p2");
-    expect(w.main()?.zoomed).toBe(true);
-
     w.layout(fivePanes(), "w1:p2");
-    expect(w.split()).toBeUndefined();
-    expect(w.main()?.row.paneID).toBe("w1:p2");
-    expect(w.main()?.note).toBe(tooManyNote(5));
-    expect(w.main()?.note).toBe("This tab has 5 panes; Adari shows up to 4. Zoom or close one in Herdr.");
+    const split = w.split()!;
+    expect(split.lone).toBeNull();
+    expect(split.tiles.map((tile) => tile.paneId)).toEqual(["w1:p1", "w1:p2", "w1:p3", "w1:p4"]);
+    expect(split.overflow.map((entry) => entry.paneId)).toEqual(["w1:p9"]);
+    // The strip's pane comes into the focused tile's place (w1:p2's), and is selected.
+    (w.split() as unknown as { onOverflow(paneId: string): void }).onOverflow("w1:p9");
+    expect(w.sidebar().selectedKey).toBe("host/w1:p9");
+    expect(w.split()!.tiles.map((tile) => tile.paneId)).toEqual(["w1:p1", "w1:p3", "w1:p4", "w1:p9"]);
+    expect(w.split()!.overflow.map((entry) => entry.paneId)).toEqual(["w1:p2"]);
   });
 
   it("ignores a layout of another tab (a pane of another tab was selected since)", async () => {
     const w = await window_();
     w.select("w1:p5");
     w.layout(fourPanes());
-    expect(w.split()).toBeUndefined();
+    expect(w.split()?.lone).not.toBeNull();
     expect(w.main()?.row.paneID).toBe("w1:p5");
   });
 });
@@ -362,8 +374,8 @@ describe("each tile is a full pane view", () => {
     w.layout(fourPanes());
     const view = new HookHost(SplitView as (props: object) => unknown, one(w.app.tree, "SplitView")!.props);
     view.render();
-    const tiles = named(view.tree, "Tile");
-    expect(tiles.map((tile) => tile.props["focused"])).toEqual([true, false, false, false]);
+    const tiles = named(view.tree, "MainPane");
+    expect(tiles.map((tile) => (tile.props["tile"] as { focused: boolean }).focused)).toEqual([true, false, false, false]);
     const tileOf = (index: number) => {
       const host_ = new HookHost(tiles[index]!.type as (props: object) => unknown, tiles[index]!.props);
       host_.render();
@@ -381,9 +393,9 @@ describe("each tile is a full pane view", () => {
     const terminal = tileOf(2);
     expect(one(terminal.tree, "TerminalTab")?.props["autoFocus"]).toBe(false);
     expect(one(terminal.tree, "Composer")).toBeUndefined();
-    // The slim header: the number and the name; a shell's tile has no switch and no drawer button.
+    // The slim header: the number and the name; a shell's tile has no switch and no drawer button, only Focus tile.
     const header = elements(terminal.tree).filter((element) => element.props["aria-pressed"] !== undefined);
-    expect(header).toEqual([]);
+    expect(header.map((button) => [button.props["aria-label"], button.props["aria-pressed"]])).toEqual([[expect.stringMatching(/^Focus tile /), false]]);
     // An agent's tile (w1:p2 is Codex's): Chat, the agent's own screen (named for it), Changes, and its drawer button.
     const agentHeader = elements(tileOf(1).tree).filter((element) => element.props["aria-pressed"] !== undefined);
     expect(agentHeader.map((button) => [button.props["aria-label"], button.props["aria-pressed"]])).toEqual([
@@ -391,6 +403,7 @@ describe("each tile is a full pane view", () => {
       ["Codex", false],
       ["Changes", false],
       [expect.stringMatching(/^Terminal drawer for /), false],
+      [expect.stringMatching(/^Focus tile /), false],
     ]);
     view.unmount();
   });
@@ -441,11 +454,17 @@ describe("keys that move between tiles", () => {
     expect(w.sidebar().selectedKey).toBe("host/w1:p4");
   });
 
-  it("leaves ⌘1–⌘4 alone while one pane shows", async () => {
+  it("uses ⌘1–⌘3 for a lone agent pane's tabs and leaves ⌘4 and tile arrows alone while one pane shows", async () => {
     const w = await window_();
     w.select("w1:p5");
     const two = w.key({ key: "2", metaKey: true });
-    expect(two.preventDefault).not.toHaveBeenCalled();
+    expect(two.preventDefault).toHaveBeenCalled();
+    expect(w.sidebar().selectedKey).toBe("host/w1:p5");
+    expect(w.main()?.tab).toBe("terminal");
+    const four = w.key({ key: "4", metaKey: true });
+    expect(four.preventDefault).not.toHaveBeenCalled();
+    const arrow = w.key({ key: "ArrowRight", metaKey: true, ctrlKey: true });
+    expect(arrow.preventDefault).not.toHaveBeenCalled();
     expect(w.sidebar().selectedKey).toBe("host/w1:p5");
   });
 

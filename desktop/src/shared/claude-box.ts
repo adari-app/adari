@@ -45,3 +45,101 @@ export function claudeBoxRules(lines: readonly string[]): { readonly top: number
   for (let index = bottom - 1; index >= 0; index -= 1) if (isClaudeTopRule(lines[index]!)) return { top: index, bottom };
   return null;
 }
+
+/** One drawn character of a styled row: the character, and whether it was dim or shown inverted (the caret). */
+interface StyledCell {
+  readonly char: string;
+  readonly dim: boolean;
+  readonly inverse: boolean;
+}
+
+/**
+ * A styled read's rows, each character with the style it was drawn in; every escape sequence itself left out.
+ * Dim carries across a row's end, as on the terminal: it ends only at SGR 22 or 0 or a full reset (ESC c), so a
+ * dim suggestion wrapped onto the next row reads dim there too. Inverted (the caret) is read row by row.
+ */
+export function styledRows(styled: string): StyledCell[][] {
+  const rows: StyledCell[][] = [];
+  let cells: StyledCell[] = [];
+  let dim = false;
+  let inverse = false;
+  for (let index = 0; index < styled.length; ) {
+    const char = styled[index]!;
+    if (char === "\n") {
+      // A CR right before the row's end is no character of it.
+      if (cells.at(-1)?.char === "\r") cells.pop();
+      rows.push(cells);
+      cells = [];
+      inverse = false;
+      index += 1;
+      continue;
+    }
+    if (char !== "\u001b") {
+      const point = styled.codePointAt(index)!;
+      const whole = String.fromCodePoint(point);
+      cells.push({ char: whole, dim, inverse });
+      index += whole.length;
+      continue;
+    }
+    const kind = styled[index + 1];
+    if (kind === "[") {
+      // A CSI sequence: parameters, then one final byte in @ to ~.
+      let end = index + 2;
+      while (end < styled.length && !/[@-~]/u.test(styled[end]!)) end += 1;
+      if (styled[end] === "m") {
+        // Parameters part at `;`. One with `:` is a single code with its sub-parameters (38:2::r:g:b, 4:3):
+        // its numbers after the first are never codes of their own.
+        const params = styled.slice(index + 2, end).split(";");
+        for (let at = 0; at < params.length; at += 1) {
+          const param = params[at]!;
+          const head = param.split(":")[0]!;
+          const code = head === "" ? 0 : Number(head);
+          if (code === 38 || code === 48 || code === 58) {
+            // A colour: its own numbers (38;5;n, 38;2;r;g;b, and the same for 48 and 58) are not codes either.
+            if (!param.includes(":")) {
+              if (params[at + 1] === "5") at += 2;
+              else if (params[at + 1] === "2") at += 4;
+            }
+          } else if (code === 0) {
+            dim = false;
+            inverse = false;
+          } else if (code === 2) dim = true;
+          else if (code === 22) dim = false;
+          else if (code === 7) inverse = true;
+          else if (code === 27) inverse = false;
+        }
+      }
+      index = end + 1;
+    } else if (kind === "]") {
+      // An OSC sequence, to BEL or ESC backslash.
+      let end = index + 2;
+      while (end < styled.length && styled[end] !== "\u0007" && !(styled[end] === "\u001b" && styled[end + 1] === "\\")) end += 1;
+      index = styled[end] === "\u0007" ? end + 1 : end + 2;
+    } else {
+      // ESC c, a full reset: every style ends.
+      if (kind === "c") {
+        dim = false;
+        inverse = false;
+      }
+      index += 2;
+    }
+  }
+  if (cells.at(-1)?.char === "\r") cells.pop();
+  rows.push(cells);
+  return rows;
+}
+
+/** Keep the frame and footer intact. Only dim cells inside the box are Claude's suggestions or status hints.
+ * Plain text beside a draft, even the words of a hint, could be Terminal typing and must stay. */
+export function claudeInputScreen(screen: string): string {
+  if (!screen.includes("\u001b")) return screen;
+  const rows = styledRows(screen);
+  const plain = rows.map((cells) => cells.map((cell) => cell.char).join(""));
+  const rules = claudeBoxRules(plain.map((line) => line.trim()));
+  if (rules !== null) {
+    for (let i = rules.top + 1; i < rules.bottom; i += 1) {
+      plain[i] = rows[i]!.map((cell) => cell.dim && !cell.inverse && cell.char !== "❯" ? " " : cell.char).join("");
+    }
+  }
+  return plain.join("\n");
+}

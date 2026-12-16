@@ -270,7 +270,8 @@ describe("the 20 s exit limit holds against a late snapshot", () => {
   });
 
   it("a shell shown in time still gets the resume", async () => {
-    const m = fakeMachine(agentState(), { leavesAfter: 19 });
+    // Four fast polls in the first second, then one per second through 19 s.
+    const m = fakeMachine(agentState(), { leavesAfter: 22 });
     expect(await restartAgent(m.site, "w1:p1", bindingFor(agentState()))).toBeNull();
     expect(m.elapsed()).toBe(19_000);
   });

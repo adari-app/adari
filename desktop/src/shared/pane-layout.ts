@@ -6,10 +6,12 @@
 // and ratio, panes as leaves, in Herdr's own arrangement, every tile's place a
 // fraction of the main area (cells to fractions, so 23 of 45 rows stays 23/45).
 //
-// What the main area shows for the selected pane: its tab's tiles (2 to 4
-// panes) with that pane focused; one pane alone for a one-pane tab, a tab
-// Herdr has zoomed (the zoomed pane alone, as Herdr shows it), or a tab with
-// more than 4 panes (with a quiet line saying so). Pure: no Herdr calls here.
+// What the main area shows for the selected pane: its tab's tiles with that
+// pane focused, one tree for one pane or many, so a pane's Chat and terminal
+// stay the same view whatever the tab does. A tile can fill the area (Focus
+// tile, this window's own; or Herdr's zoom, shown the same way): the others
+// stay where they were, covered. Past 4 panes, 4 show and the rest wait in
+// the overflow strip. Pure: no Herdr calls here.
 
 /** A rectangle in terminal cells, as Herdr reports it. */
 export interface CellRect {
@@ -83,7 +85,12 @@ export interface Frame {
 /** One pane's tile. */
 export interface Tile {
   readonly paneId: string;
+  /** Where it shows: its place in the split, or the whole area when it fills it. */
   readonly frame: Frame;
+  /** Its place in the split, filling the area or not (moving between tiles reads these). */
+  readonly place: Frame;
+  /** Another tile fills the area: this one stays mounted where it was, hidden and inert. */
+  readonly covered: boolean;
   /** Its place in Herdr's order (0 for ⌘1). */
   readonly index: number;
 }
@@ -105,10 +112,8 @@ export interface Divider {
 /** The most panes the main area shows at once (Herdr's workers tabs hold four). */
 export const maxTiles = 4;
 
-/** The quiet line for a tab with more panes than the main area shows. */
-export function tooManyNote(count: number): string {
-  return `This tab has ${count} panes; Adari shows up to ${maxTiles}. Zoom or close one in Herdr.`;
-}
+/** The whole main area. */
+export const wholeArea: Frame = { left: 0, top: 0, width: 1, height: 1 };
 
 const isDirection = (value: string): value is SplitDirection => value === "right" || value === "down";
 
@@ -216,7 +221,7 @@ export function tileFrames(root: TileNode, overrides: ReadonlyMap<string, number
   const dividers: Divider[] = [];
   const walk = (node: TileNode, frame: Frame): void => {
     if (node.type === "pane") {
-      tiles.push({ paneId: node.paneId, frame, index: tiles.length });
+      tiles.push({ paneId: node.paneId, frame, place: frame, covered: false, index: tiles.length });
       return;
     }
     const at = overrides.get(node.id) ?? node.fraction;
@@ -238,60 +243,129 @@ export function tileFrames(root: TileNode, overrides: ReadonlyMap<string, number
   return { tiles, dividers };
 }
 
-/** Why the main area shows one pane. */
-export type SingleReason = "noLayout" | "notInLayout" | "onePane" | "zoomed" | "tooMany";
+/** Why the main area shows one pane alone (no layout yet, a pane the layout does not list, a one-pane tab). */
+export type SingleReason = "noLayout" | "notInLayout" | "onePane";
 
 export type TileDecision =
   | {
       readonly kind: "single";
-      /** The pane shown: the selected one, or the tab's zoomed pane when Herdr has one (it can differ from the selection). */
+      /** The pane shown: the selected one. */
       readonly paneId: string;
       readonly reason: SingleReason;
-      /** Herdr has this tab zoomed (on this pane). */
-      readonly zoomed: boolean;
       /** The tab's panes as the layout lists them (0 without a layout). */
       readonly paneCount: number;
-      /** The quiet line (more than 4 panes), else null. */
-      readonly note: string | null;
     }
   | {
       readonly kind: "tiles";
       readonly focusedPaneId: string;
       readonly root: TileNode;
+      /** The tiles shown (at most 4), in Herdr's order; a covered one is mounted but hidden. */
       readonly tiles: readonly Tile[];
+      /** None while a tile fills the area, or past 4 panes (the tree shown is not Herdr's then). */
       readonly dividers: readonly Divider[];
       readonly paneCount: number;
+      /** The tile filling the area (Focus tile, or Herdr's zoom shown so), else null. */
+      readonly maximizedPaneId: string | null;
+      /** Herdr has the tab zoomed (on `herdrZoomedPaneId` when it names a pane it lists). */
+      readonly herdrZoomed: boolean;
+      readonly herdrZoomedPaneId: string | null;
+      /** Past 4 panes: the tab's other panes, in Herdr's order (the overflow strip). */
+      readonly overflow: readonly string[];
     };
 
 /**
- * What the main area shows for `paneId` given its tab's layout (null: not
- * read yet, or refused). A zoomed tab shows what Herdr shows: its zoomed pane
- * (the layout's focused_pane_id), whichever of its panes was selected (the
- * App moves the selection to it); a zoomed layout naming no pane it lists
- * shows the selected pane, still zoomed so Unzoom is offered.
+ * The tile that fills the area, from what this window keeps for the tab
+ * (`kept`: undefined, nothing kept; null, the split asked for; a pane id,
+ * Focus tile asked for on it): the selected pane while one is kept that the
+ * tab still lists (moving the selection moves the Focus tile, never the
+ * selection back), else the selected pane while Herdr has the tab zoomed (its
+ * zoom shown the same way, and the selection still wins), else none.
  */
-export function decideTiles(layout: PaneLayout | null, paneId: string, overrides?: ReadonlyMap<string, number>): TileDecision {
-  const single = (reason: SingleReason, zoomed = false, note: string | null = null, shown = paneId): TileDecision => ({
-    kind: "single",
-    paneId: shown,
-    reason,
-    zoomed,
-    paneCount: layout?.panes.length ?? 0,
-    note,
-  });
+export function maximizedTile(layout: PaneLayout | null, paneId: string, kept: string | null | undefined): string | null {
+  if (layout === null || layout.panes.length < 2 || !layout.panes.some((pane) => pane.paneId === paneId)) return null;
+  if (kept === null) return null;
+  if (kept !== undefined && layout.panes.some((pane) => pane.paneId === kept)) return paneId;
+  return layout.zoomed ? paneId : null;
+}
+
+/** A tree with only the panes in `keep` (a split left with one side becomes that side), or null when none is left. */
+export function pruneTree(node: TileNode, keep: ReadonlySet<string>): TileNode | null {
+  if (node.type === "pane") return keep.has(node.paneId) ? node : null;
+  const first = pruneTree(node.first, keep);
+  const second = pruneTree(node.second, keep);
+  if (first === null) return second;
+  if (second === null) return first;
+  return first === node.first && second === node.second ? node : { ...node, first, second };
+}
+
+/**
+ * The 4 panes shown of a tab past 4: the ones shown before that the tab
+ * still lists, each in its place, the rest filled in Herdr's order; the
+ * selected pane always among them, taking the place of `replacing` (the pane
+ * focused before) when it was not, else the last place. In Herdr's order.
+ */
+export function overflowSlots(order: readonly string[], before: readonly string[], selected: string, replacing: string | null = null): string[] {
+  const listed = new Set(order);
+  const slots = before.filter((paneId, index) => listed.has(paneId) && before.indexOf(paneId) === index).slice(0, maxTiles);
+  for (const paneId of order) {
+    if (slots.length >= maxTiles) break;
+    if (!slots.includes(paneId)) slots.push(paneId);
+  }
+  if (listed.has(selected) && !slots.includes(selected)) {
+    const at = replacing === null ? -1 : slots.indexOf(replacing);
+    slots[at >= 0 ? at : slots.length - 1] = selected;
+  }
+  const shown = new Set(slots);
+  return order.filter((paneId) => shown.has(paneId));
+}
+
+export interface TileOptions {
+  /** A split's new fraction (a divider being dragged or held). */
+  readonly overrides?: ReadonlyMap<string, number>;
+  /** What this window keeps for the tab's Focus tile (maximizedTile's `kept`). */
+  readonly maximized?: string | null;
+  /** Past 4 panes: the 4 shown before (overflowSlots keeps them in place). */
+  readonly slots?: readonly string[];
+  /** Past 4 panes: the pane focused before, whose place a pane brought in from the strip takes. */
+  readonly replacing?: string | null;
+}
+
+/**
+ * What the main area shows for `paneId` given its tab's layout (null: not
+ * read yet, or refused): the tab's tiles with the selected pane focused,
+ * whether Herdr has the tab zoomed or not (the selection is never moved to
+ * Herdr's zoomed pane); one pane alone when the tab has one, or before its
+ * layout is known.
+ */
+export function decideTiles(layout: PaneLayout | null, paneId: string, options: TileOptions = {}): TileDecision {
+  const single = (reason: SingleReason): TileDecision => ({ kind: "single", paneId, reason, paneCount: layout?.panes.length ?? 0 });
   if (layout === null) return single("noLayout");
   if (!layout.panes.some((pane) => pane.paneId === paneId)) return single("notInLayout");
-  if (layout.zoomed) {
-    const focused = layout.focusedPaneId;
-    const zoomedPane = focused !== null && layout.panes.some((pane) => pane.paneId === focused) ? focused : paneId;
-    return single("zoomed", true, null, zoomedPane);
-  }
   if (layout.panes.length === 1) return single("onePane");
-  if (layout.panes.length > maxTiles) return single("tooMany", false, tooManyNote(layout.panes.length));
-  const root = tileTree(layout);
-  if (root === null) return single("noLayout");
-  const { tiles, dividers } = tileFrames(root, overrides);
-  return { kind: "tiles", focusedPaneId: paneId, root, tiles, dividers, paneCount: layout.panes.length };
+  const full = tileTree(layout);
+  if (full === null) return single("noLayout");
+  const order = layout.panes.map((pane) => pane.paneId);
+  const past = layout.panes.length > maxTiles;
+  const shown = past ? new Set(overflowSlots(order, options.slots ?? [], paneId, options.replacing ?? null)) : null;
+  const root = shown === null ? full : (pruneTree(full, shown) ?? full);
+  const { tiles: placed, dividers } = tileFrames(root, past ? new Map() : options.overrides);
+  const maximizedPaneId = maximizedTile(layout, paneId, options.maximized);
+  const tiles = placed.map((tile): Tile =>
+    maximizedPaneId === null ? tile : tile.paneId === maximizedPaneId ? { ...tile, frame: wholeArea } : { ...tile, covered: true },
+  );
+  const zoomedOn = layout.focusedPaneId !== null && order.includes(layout.focusedPaneId) ? layout.focusedPaneId : null;
+  return {
+    kind: "tiles",
+    focusedPaneId: paneId,
+    root,
+    tiles,
+    dividers: maximizedPaneId !== null || past ? [] : dividers,
+    paneCount: layout.panes.length,
+    maximizedPaneId,
+    herdrZoomed: layout.zoomed,
+    herdrZoomedPaneId: layout.zoomed ? zoomedOn : null,
+    overflow: shown === null ? [] : order.filter((id) => !shown.has(id)),
+  };
 }
 
 /** Why a split is refused (the tab already shows the most tiles), or null. */
@@ -399,17 +473,18 @@ const near = 1e-6;
 /**
  * The tile focus moves to from `paneId` in `direction`, or null: the nearest
  * tile beyond that edge that shares some of its span; of those, the one
- * sharing the most, then the first in Herdr's order.
+ * sharing the most, then the first in Herdr's order. Read off each tile's
+ * place in the split, so it works the same while one fills the area.
  */
 export function neighbourTile(tiles: readonly Tile[], paneId: string, direction: FocusDirection): string | null {
   const from = tiles.find((tile) => tile.paneId === paneId);
   if (from === undefined) return null;
-  const a = from.frame;
+  const a = from.place;
   const across = direction === "left" || direction === "right";
   let best: { tile: Tile; gap: number; shared: number } | null = null;
   for (const tile of tiles) {
     if (tile === from) continue;
-    const b = tile.frame;
+    const b = tile.place;
     let gap: number;
     if (direction === "right") gap = b.left - (a.left + a.width);
     else if (direction === "left") gap = a.left - (b.left + b.width);

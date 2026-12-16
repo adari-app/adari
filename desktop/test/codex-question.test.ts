@@ -2,9 +2,9 @@
 // codex-rs/tui/src/bottom_pane/request_user_input/) and its "Implement this
 // plan?" list after a plan (chatwidget/plan_implementation.rs) as the Needs
 // card, on a Codex pane only. The eight recorded screens and the screens built
-// from their rows are the files in Tests/HerdrCompanionTests/Fixtures/
+// from their rows are the files in Fixtures/
 // CodexQuestion; their expected readings are that folder's codex-0.171.0-question-expected.json, the
-// one table this file and Tests/HerdrCompanionTests/CompanionCodexQuestionTests.swift
+// one table this file and CompanionCodexQuestionTests.swift
 // both check.
 
 import { createElement } from "react";
@@ -358,9 +358,9 @@ describe("the card rendered", () => {
     needsCards.receive([shown(CQ.long1of2)]);
     const html = render();
     expect(html).toContain('data-needs-card="asks"');
-    expect(html).toContain('<span class="nc-t">Codex asks</span>');
+    expect(html).toContain('<span class="nc-t">Codex needs you</span>');
     expect(html).toContain('<div class="nc-progress">Question 1 of 2</div><div class="nc-q">Which name should the tiny note file have?</div>');
-    expect(html).toContain('<span class="k">1</span><span class="l wrap">note (Recommended)</span><span class="d">Use the simple base name “note” to make the file easy to recognize as a small, general-purpose note.');
+    expect(html).toContain('<span class="k">1</span><span class="l wrap">note</span><span class="nc-recommended">Recommended</span><span class="d">Use the simple base name “note” to make the file easy to recognize as a small, general-purpose note.');
     expect([...html.matchAll(/data-key="(\d)"/gu)].map((found) => found[1])).toEqual(["1", "2", "3"]);
     expect(html).not.toContain("None of the above</span>");
     expect(html).toContain('<div class="nc-flow">Your answer moves Codex on to question 2.</div>');

@@ -183,6 +183,13 @@ describe("status and agent kind", () => {
     expect(kind("zsh", ["zsh"], "claude"), "the program's own 7501 app").toBe("claude");
   });
 
+  it.each(["opencode", "kilo"])("recognises %s and its explicit session", kind => {
+    const id = "ses_12345678";
+    const pane = terminal(fixture("t1", { foreground: FakeCore.foreground(kind, [kind, "--session", id], "/") }));
+    expect(CoreAgentKind.detect(pane)).toBe(kind);
+    expect(CoreAgentKind.session(pane, kind)).toEqual({ source: "herdr:" + kind, agent: kind, kind: "id", value: id });
+  });
+
   it("an argv session is Chat's session", () => {
     const id = "0b9d1f3a-1111-4222-8333-944455556666";
     const claude = terminal(fixture("t1", { foreground: FakeCore.foreground("claude", ["claude", "--resume", id], "/") }));

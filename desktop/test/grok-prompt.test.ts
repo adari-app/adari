@@ -6,7 +6,7 @@
 // closed the frame); no Enter, no other key after it, ever. Any part of Grok's
 // frame is prompt-like on a Grok pane only; Claude, Codex and Cursor panes go
 // quiet and clear by their own rules.
-// Same expected results as Tests/HerdrCompanionTests/CompanionGrokPromptTests.swift.
+// Same expected results as CompanionGrokPromptTests.swift.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";

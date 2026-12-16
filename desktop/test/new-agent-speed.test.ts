@@ -69,6 +69,23 @@ async function world(options: Parameters<typeof newAgentWorld>[3] = {}, more: Re
 
 const tab = (kind: string, more: Record<string, unknown> = {}) => ({ workspaceId: "w1", folder: "/fixture", kind, ...more });
 const at = (log: readonly string[], method: string): number => log.findIndex((line) => line.startsWith(`${method} `));
+/** Drops each pre-creation initial `agent.list {}` that 34da24eb sent before knownAgents skipped it. */
+function withoutInitialList(log: readonly string[]): string[] {
+  const creations = log.filter((line) => line.startsWith("tab.create ") || line.startsWith("pane.split ")).length;
+  let skipped = 0;
+  let seenCreations = 0;
+  return log.filter((line) => {
+    if (line.startsWith("tab.create ") || line.startsWith("pane.split ")) {
+      seenCreations += 1;
+      return true;
+    }
+    if (line === "agent.list {}" && skipped < creations && seenCreations < creations) {
+      skipped += 1;
+      return false;
+    }
+    return true;
+  });
+}
 type Seen = import("./support/new-agent-world").ProgressSeen;
 const panes = (w: { progress: readonly Seen[] }): Seen[] => w.progress.filter((said) => said.payload["type"] === "pane");
 const steps = (w: { progress: readonly { payload: Record<string, unknown> }[] }) => w.progress.filter((said) => said.payload["type"] === "step").map((said) => said.payload["words"]);
@@ -79,8 +96,8 @@ describe("what goes to the machine is what 34da24eb sent", () => {
     const result = await scenario.run(w, w.start);
     const recorded = main[name]!;
     expect(result).toEqual(recorded.result);
-    // Every run, the typed start with its integration out of date too, byte for byte 34da24eb's.
-    expect(w.log).toEqual(recorded.log);
+    // Every run matches 34da24eb except the redundant initial agent.list skipped via knownAgents.
+    expect(w.log).toEqual(withoutInitialList(recorded.log));
   });
 
   it("a typed start's integration step comes before its tab, as on 34da24eb: no shell exists to type into while it runs", async () => {
@@ -93,7 +110,7 @@ describe("what goes to the machine is what 34da24eb sent", () => {
     expect(steps(w).at(-1)).toBe("Updating Herdr's Claude Code integration on Mac mini…");
     w.release();
     await run;
-    expect(w.log).toEqual(main["a typed start, integration outdated"]!.log);
+    expect(w.log).toEqual(withoutInitialList(main["a typed start, integration outdated"]!.log));
     expect(at(w.log, "integration.install")).toBeLessThan(at(w.log, "tab.create"));
     expect(panes(w)[0]!.logIndex).toBe(at(w.log, "tab.create") + 1);
   });
@@ -116,8 +133,8 @@ describe("the pane shows as soon as it exists", () => {
     expect(pane[0]!.logIndex).toBe(at(w.log, "tab.create") + 1);
     expect(pane[0]!.logIndex).toBeLessThanOrEqual(at(w.log, "agent.start"));
     expect(pane[0]!.logIndex).toBeLessThanOrEqual(w.log.indexOf("session.snapshot {}"));
-    // By the clock: the agents.json read, the name's agent.list and tab.create, nothing more.
-    expect(pane[0]!.at - base).toBe(commandsCost + requestCost["agent.list"]! + requestCost["tab.create"]!);
+    // By the clock: the agents.json read and tab.create (initial agent.list skipped via knownAgents).
+    expect(pane[0]!.at - base).toBe(commandsCost + requestCost["tab.create"]!);
   });
 
   it("before the agent is reported: a typed start whose agent comes on the third look", async () => {
@@ -130,9 +147,9 @@ describe("the pane shows as soon as it exists", () => {
     // The pane was told before the command was typed, before any of the wait's looks, and before the answer.
     const pane = panes(w)[0]!;
     const looks = w.log.flatMap((line, index) => (line === "agent.list {}" ? [index] : []));
-    expect(looks).toHaveLength(4);
+    expect(looks).toHaveLength(3);
     expect(pane.logIndex).toBeLessThanOrEqual(at(w.log, "pane.send_input"));
-    expect(pane.logIndex).toBeLessThanOrEqual(looks[1]!);
+    expect(pane.logIndex).toBeLessThanOrEqual(looks[0]!);
     expect(pane.logIndex).toBeLessThan(w.log.indexOf("(answered)"));
     expect(pane.at).toBeLessThan(w.now() - 2_000);
   });
@@ -233,8 +250,8 @@ describe("a step before the pane says what it is doing", () => {
     const ms = (name: string) => record.steps.find((step) => step.name === name)?.ms;
     expect(ms("flags")).toBe(300 + commandsCost);
     expect(ms("commands")).toBe(commandsCost);
-    // Together: the pane came after the longer of the two, not their sum.
-    expect(record.shownMs).toBe(300 + commandsCost + requestCost["agent.list"]! + requestCost["tab.create"]!);
+    // Together: the pane came after the longer of the two, not their sum (initial agent.list skipped via knownAgents).
+    expect(record.shownMs).toBe(300 + commandsCost + requestCost["tab.create"]!);
     expect(w.log[0]).toBe("(read agents.json)");
     expect(w.log).toContain('agent.start {"name":"claude","kind":"claude","pane_id":"w1:pn1","args":["--model","claude-opus-4-6"]}');
   });
@@ -251,23 +268,22 @@ describe("each New agent's record", () => {
       { name: "flags", ms: 0 },
       { name: "commands", ms: commandsCost },
       { name: "integration", ms: 0, word: "none" },
-      { name: "list", ms: requestCost["agent.list"] },
       { name: "pane", ms: requestCost["tab.create"] },
       { name: "start", ms: requestCost["agent.start"] },
       { name: "wait", ms: requestCost["pane.read"]! + requestCost["agent.list"]! },
       { name: "refresh", ms: requestCost["session.snapshot"] },
     ]);
-    expect(record.shownMs).toBe(commandsCost + 20 + 30);
-    expect(record.totalMs).toBe(commandsCost + 20 + 30 + 40 + 30 + 25);
+    expect(record.shownMs).toBe(commandsCost + 30);
+    expect(record.totalMs).toBe(commandsCost + 30 + 40 + 30 + 25);
     expect(record.outcome).toBe("started");
-    expect(speedLine(record)).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ start claude: flags 0, commands 12, integration none 0, list 20, pane 30, start 40, wait 30, refresh 25, shown 62, total 157; started$/);
+    expect(speedLine(record)).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ start claude: flags 0, commands 12, integration none 0, pane 30, start 40, wait 30, refresh 25, shown 42, total 137; started$/);
   });
 
   it("a typed start: the integration step before the name's list and the tab, the wait's looks and sleeps counted", async () => {
     const w = await world({ integrations: { claude: "outdated" }, agentsJson: { claude: "cl" }, typedAfterLooks: 2 });
     await w.start(tab("claude"));
     const record = w.records[0]!;
-    expect(record.steps.map((step) => step.name)).toEqual(["flags", "commands", "integration", "list", "pane", "start", "wait", "refresh"]);
+    expect(record.steps.map((step) => step.name)).toEqual(["flags", "commands", "integration", "pane", "start", "wait", "refresh"]);
     expect(record.steps.find((step) => step.name === "integration")).toEqual({ name: "integration", ms: 550, word: "update" });
     // Three looks (each an agent.list, the two that found nothing also the pane's text) and two one-second sleeps.
     expect(record.steps.find((step) => step.name === "wait")?.ms).toBe(3 * 20 + 2 * 10 + 2 * 1_000);
@@ -466,12 +482,10 @@ describe("the line names the step in front of the pane that runs now", () => {
     expect(steps(w).at(-1)).toBe("Updating Herdr's Claude Code integration on Mac mini…");
     w.release();
     await flush();
-    expect(steps(w).at(-1)).toBe("Reading the agent list on Mac mini…");
-    w.unhold("agent.list");
-    await flush();
     expect(steps(w).at(-1)).toBe("Making the new tab on Mac mini…");
     expect(panes(w)).toEqual([]);
     w.unhold("tab.create");
+    w.unhold("agent.list");
     await run;
     // Gone once the pane was made, then the pane.
     const said = w.progress.map((seen) => (seen.payload["type"] === "pane" ? "pane" : seen.payload["words"]));
@@ -482,13 +496,12 @@ describe("the line names the step in front of the pane that runs now", () => {
       null,
       "Updating Herdr's Claude Code integration on Mac mini…",
       null,
-      "Reading the agent list on Mac mini…",
       "Making the new tab on Mac mini…",
       null,
     ]);
-    // 34da24eb's run for this machine, with the model's flags on its start.
+    // 34da24eb's run for this machine, with the model's flags on its start and initial agent.list skipped via knownAgents.
     expect(w.log).toEqual(
-      main["Herdr's own start, integration outdated (updated first)"]!.log.map((line) =>
+      withoutInitialList(main["Herdr's own start, integration outdated (updated first)"]!.log).map((line) =>
         line.startsWith("agent.start ") ? 'agent.start {"name":"claude","kind":"claude","pane_id":"w1:pn1","args":["--model","claude-opus-4-6"]}' : line,
       ),
     );
@@ -553,7 +566,7 @@ describe("the pane has its row when it is shown", () => {
     await registered.handles.get(IPC.newAgentShown)!(w.event, panes(w)[0]!.payload["startId"], panes(w)[0]!.payload["paneId"]);
     w.unhold("agent.start");
     await run;
-    expect(w.records[0]!.shownMs).toBe(commandsCost + requestCost["agent.list"]! + requestCost["tab.create"]! + 70);
+    expect(w.records[0]!.shownMs).toBe(commandsCost + requestCost["tab.create"]! + 70);
     await expect(Promise.resolve().then(() => registered.handles.get(IPC.newAgentShown)!(w.event, "x y", "w1:pn1"))).rejects.toThrow("bad request");
   });
 });

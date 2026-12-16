@@ -56,6 +56,7 @@ import {
   readClaudeScreenFacts,
   remnant,
   showsExactly,
+  showsLiteral,
   showsOwnSend,
   settled as settledFor,
   takeBackTexts,
@@ -66,7 +67,9 @@ import {
   type QueuedTakeBack,
 } from "../../shared/claude-screen";
 
+import { claudeInputScreen } from "../../shared/claude-box";
 import { noAccount, queueAccount, type QueueAccount, type QueueRecord } from "../../shared/claude-queue-record";
+import { isAgyOwn, isAgyPulledStart, readAgyScreenFacts, type AgyScreenFacts } from "../../shared/agy-input";
 
 export type { BoxBefore, QueuedTakeBack } from "../../shared/claude-screen";
 
@@ -366,6 +369,129 @@ export class PaneTurns {
 export const afterStopTurns = new PaneTurns();
 
 /**
+ * Empties an Antigravity CLI idle input box that holds `draft` (our message `mine`) over `rows` drawn rows.
+ * Verifies the box reads empty afterwards; leaves any other text untouched.
+ */
+export async function clearAgyBox(
+  site: ClaudeBoxSite,
+  draft: string,
+  mine: string = draft,
+  rows?: number,
+): Promise<boolean> {
+  let left = draft;
+  let drawn = rows;
+  for (let attempt = 0; attempt < clearAttempts; attempt += 1) {
+    try {
+      await site.keys(boxClearKeys(left, drawn));
+    } catch {
+      return false;
+    }
+    await site.wait(clearSettleMs);
+    let now: AgyScreenFacts | null = null;
+    try {
+      now = readAgyScreenFacts(await site.read());
+    } catch {
+      now = null;
+    }
+    if (now === null || now.draft === null) return false;
+    if (now.draft === "") return true;
+    if (!isAgyOwn(now.draft, mine) && !isAgyPulledStart(now.draft, draft)) return false;
+    left = now.draft;
+    drawn = now.rows;
+  }
+  return false;
+}
+
+/**
+ * Post-Escape restore for Antigravity CLI (`agy`):
+ * - Polls up to `afterStopReads` times after Escape.
+ * - Reports working/idle status to `seen` so "Stopping..." ends as soon as agy returns to its idle box.
+ * - Requires current pending/unanswered eligibility (`eligible`) for the exact send before claiming or clearing
+ *   on both non-empty and empty boxes, so already-answered turns and unrelated terminal drafts are never touched.
+ * - Uses word-boundary-preserving `isAgyOwn` when matching box text (never stripping spaces to conflate words).
+ */
+export async function afterAgyStop(
+  site: ClaudeBoxSite,
+  sent: SentClaim | string | null,
+  seen: ScreenSeen = () => undefined,
+  known: (found: AfterStop) => void = () => undefined,
+  unsettled: readonly string[] = [],
+  eligible?: (text: string) => boolean,
+): Promise<AfterStop> {
+  const claims: SentClaim = typeof sent === "object" && sent !== null ? sent : { last: () => sent, claim: () => true };
+  const lastSent = claims.last();
+  let looking = lastSent !== null && lastSent.trim() !== "";
+  const isEligible = (text: string): boolean => (eligible === undefined ? unsettled.includes(text) : eligible(text));
+  let gone = false;
+  let sawEmptyIdle = false;
+  let found = nothingFound;
+  let told = false;
+  const tell = (): void => {
+    if (told) return;
+    told = true;
+    known(found);
+  };
+  for (let read = 0; read < afterStopReads; read += 1) {
+    if (read > 0) await site.wait(afterStopGapMs);
+    let now: AgyScreenFacts | null = null;
+    try {
+      now = readAgyScreenFacts(await site.read());
+    } catch {
+      now = null;
+    }
+    if (now === null) continue;
+    if (now.working) {
+      seen(true);
+      continue;
+    }
+    if (now.draft === null) continue;
+    seen(false);
+    gone = true;
+    const left = claims.leftover?.() ?? null;
+    const leftover = left !== null && leftoverShows(now.draft, left);
+    if (left !== null && !leftover) claims.markLeftover?.(null);
+    if (looking && now.draft !== "") {
+      looking = false;
+      if (!leftover && isEligible(lastSent!) && isAgyOwn(now.draft, lastSent!) && claims.claim(lastSent!)) {
+        const cleared = await clearAgyBox(site, now.draft, lastSent!, now.rows);
+        found = { cancelled: lastSent, cleared };
+        if (!cleared) claims.markLeftover?.({ text: lastSent!, drawn: now.draft, last: now.draft });
+      }
+      tell();
+    } else if (looking && now.draft === "") {
+      // Wait one settle read after first empty idle frame in case agy populates its box slightly after dropping
+      // "esc to cancel"; recover unanswered/pending text once confirmed empty idle (or on the final read).
+      if ((sawEmptyIdle || read === afterStopReads - 1) && isEligible(lastSent!) && !leftover && claims.claim(lastSent!)) {
+        looking = false;
+        found = { cancelled: lastSent, cleared: true };
+        tell();
+      } else {
+        sawEmptyIdle = true;
+      }
+    }
+    if (!looking && gone) break;
+  }
+  tell();
+  return found;
+}
+
+/** Post-Escape reads for an Antigravity CLI pane, serialized per pane via `afterStopTurns`. */
+export function afterAgyStopOnce(
+  writer: object,
+  paneID: string,
+  site: ClaudeBoxSite,
+  sent: SentTexts = sentTexts,
+  turns: PaneTurns = afterStopTurns,
+  seen: ScreenSeen = () => undefined,
+  run?: BoxRun | null,
+  known?: (found: AfterStop) => void,
+  unsettled: readonly string[] = [],
+  eligible?: (text: string) => boolean,
+): Promise<AfterStop> {
+  return turns.run(writer, paneID, () => afterAgyStop(site, sent.claims(writer, paneID, run), seen, known, unsettled, eligible));
+}
+
+/**
  * The reads after an Esc to the pane `paneID`
  * of `writer`'s machine. A second Esc's reads wait for the first's, then
  * look for the pane's last send then; the send is claimed as it matches, so
@@ -448,8 +574,7 @@ export async function beforeSend(
 ): Promise<BeforeSend> {
   // A placeholder for pasted text stands for one of our texts only while its bubble is unsettled.
   const open = (text: string): boolean => unsettled.includes(text);
-  const read = await boxRead(site);
-  const now = read?.facts ?? null;
+  const now = await boxRead(site);
   let unresolved = pulled?.left ?? null;
   // An Esc's leftover belongs to its run: from another terminal, session or Terminal input (or with none), it is
   // dropped, and the box is read as for any Send (no refusal, no clear on its word).
@@ -471,7 +596,7 @@ export async function beforeSend(
       const refusal = allow === undefined ? null : await allow();
       if (refusal !== null) return { type: "refused", note: refusal };
       const ours = (shown: string): boolean => showsSpare(shown, unresolved.spare!, true) !== null || spareStart(shown, unresolved.spare!) !== null;
-      if (!(await clearClaudeBox(site, now.draft, spare, ours, read!.rows))) return { type: "refused", note };
+      if (!(await clearClaudeBox(site, now.draft, spare, ours, now.rows))) return { type: "refused", note };
       pulled!.resolved();
       return { type: "go", cleared: spare };
     }
@@ -486,10 +611,10 @@ export async function beforeSend(
   // The same words sent again replace it (one copy, as you sent it). A read of the box without it drops its mark.
   if (stuck !== undefined && stuck.texts.length > 0) {
     const draft = now.draft;
-    const shown = draft === "" ? undefined : stuck.texts.find((text) => showsOwnSend(draft, text, read!.width, open(text)) || stuckStart(draft, text));
+    const shown = draft === "" ? undefined : stuck.texts.find((text) => showsOwnSend(draft, text, now.width, open(text)) || stuckStart(draft, text));
     // With none shown, a placeholder that fits a stuck text whose bubble is not known to be unsettled (a Send
     // without the page's list: a command row, a model pick) is not known to be it, nor known not to be.
-    const unsure = draft === "" || shown !== undefined ? undefined : stuck.texts.find((text) => !open(text) && showsOwnSend(draft, text, read!.width, true));
+    const unsure = draft === "" || shown !== undefined ? undefined : stuck.texts.find((text) => !open(text) && showsOwnSend(draft, text, now.width, true));
     for (const text of stuck.texts) if (text !== shown && text !== unsure) stuck.gone?.(text);
     // Nothing is typed after it, no key clears it, and its mark stays.
     if (unsure !== undefined) return { type: "refused", note: claudeBoxTexts.stuckNotSent };
@@ -498,19 +623,19 @@ export async function beforeSend(
       const refusal = allow === undefined ? null : await allow();
       if (refusal !== null) return { type: "refused", note: refusal };
       const again = (box: string): boolean => showsOwnSend(box, shown, null, open(shown)) || stuckStart(box, shown);
-      return (await clearClaudeBox(site, draft, shown, again, read!.rows)) ? { type: "go", cleared: shown } : { type: "refused", note: claudeBoxTexts.notSentStillHasText };
+      return (await clearClaudeBox(site, draft, shown, again, now.rows)) ? { type: "go", cleared: shown } : { type: "refused", note: claudeBoxTexts.notSentStillHasText };
     }
   }
   if (now.draft === "") return { type: "go", cleared: null };
   // Exactly ours, word boundaries kept for a message with pictures too
   // (`showsOwnSend`: Claude Code's chip layout, a path still going in included, never a caption with other spaces).
-  const mine = own.find((text) => showsOwnSend(now.draft!, text, read!.width, open(text)));
+  const mine = own.find((text) => showsOwnSend(now.draft!, text, now.width, open(text)));
   // Text Chat did not put there: typed text refuses the Send before any key; the dim suggestion, or styles not known, go.
   if (mine === undefined) return (await typedNow(site)) === true ? { type: "refused", note: claudeBoxTexts.otherText } : { type: "go", cleared: null };
   const refusal = allow === undefined ? null : await allow();
   if (refusal !== null) return { type: "refused", note: refusal };
   const ours = (shown: string): boolean => showsOwnSend(shown, mine, null, open(mine));
-  return (await clearClaudeBox(site, now.draft, mine, ours, read!.rows)) ? { type: "go", cleared: mine } : { type: "refused", note: claudeBoxTexts.notSentStillHasText };
+  return (await clearClaudeBox(site, now.draft, mine, ours, now.rows)) ? { type: "go", cleared: mine } : { type: "refused", note: claudeBoxTexts.notSentStillHasText };
 }
 
 /**
@@ -569,13 +694,16 @@ export async function screenQueued(site: Pick<ClaudeBoxSite, "read">): Promise<b
 
 /** Reads after Up until the input row shows the pulled queue (Claude Code redraws within a frame or two). */
 export const pullReads = 3;
+/** Maximum frames to wait out a stale hint or partial redraw once the record accounts for the queue. */
+const redrawReads = 4;
 /** Reads of Claude Code's queue record after Up, until it says (about 3 s on the clock at most). */
 export const recordReads = 16;
 export const recordGapMs = 200;
 export const recordWaitMs = 3_000;
 
 const none: QueuedTakeBack = { type: "none" };
-const left = (note: string, pressed: boolean): QueuedTakeBack => ({ type: "left", note, pressed });
+const left = (note: string, pressed: boolean, pulledTexts: readonly string[] = []): QueuedTakeBack =>
+  ({ type: "left", note, pressed, ...(pulledTexts.length > 0 ? { pulledTexts } : {}) });
 
 /**
  * The turn a take-back is for, by Herdr's latest snapshot: `on` (the
@@ -698,31 +826,14 @@ async function typedNow(site: ClaudeBoxSite): Promise<boolean | null> {
   }
 }
 
-/** One read: its facts, the box's width and its drawn rows; null when it could not be read. */
-async function boxRead(site: ClaudeBoxSite): Promise<{ readonly facts: ClaudeScreenFacts; readonly width: number | null; readonly rows: number } | null> {
+/** After Up a styled read distinguishes dim suggestions and right-aligned hints from Terminal typing. */
+async function boxRead(site: ClaudeBoxSite, styled = false): Promise<(Shown & { readonly width: number | null }) | null> {
   try {
-    const screen = await site.read();
-    return { facts: readClaudeScreenFacts(screen), width: claudeBoxWidth(screen), rows: claudeBoxRows(screen) };
+    const screen = styled && site.readStyled !== undefined ? claudeInputScreen(await site.readStyled()) : await site.read();
+    return { ...readClaudeScreenFacts(screen), width: claudeBoxWidth(screen), rows: claudeBoxRows(screen) };
   } catch {
     return null;
   }
-}
-
-/**
- * Reads after Up until the input row shows text or no box shows (a read that failed is read again): the last read
- * that answered; null: none did. Asked only once Claude Code's record says the pull happened (its popAll line,
- * written after Up drew the row), so the first read goes at once; the 120 ms wait stands between later reads.
- */
-async function rowAfterUp(site: ClaudeBoxSite): Promise<Shown | null> {
-  let shown: Shown | null = null;
-  for (let attempt = 0; attempt < pullReads; attempt += 1) {
-    if (attempt > 0) await site.wait(clearSettleMs);
-    const now = await facts(site);
-    if (now === null) continue;
-    shown = now;
-    if (now.draft === null || now.draft !== "") break;
-  }
-  return shown;
 }
 
 /**
@@ -737,45 +848,61 @@ async function rowAfterUp(site: ClaudeBoxSite): Promise<Shown | null> {
 type AfterUp =
   | { readonly type: "pulled"; readonly texts: readonly string[]; readonly shown: Shown | null }
   | { readonly type: "recalled"; readonly texts: readonly string[]; readonly shown: Shown | null }
-  | { readonly type: "other" }
+  | { readonly type: "other"; readonly texts: readonly string[] }
   | { readonly type: "unproven" };
 
 /**
  * The record's lines past `from` and the row after Up, read until every text in the
  * row has its proof, bounded by count and clock. A pull is proved only when the popAll lines reach the user's newest asked
- * text and the row shows exactly those texts (each line one text: a missing line is no proof, so reading goes on);
+ * text and the row shows exactly those texts. A content-less popAll requires the entire request on screen;
+ * a missing line is no proof, so reading goes on;
  * a recall only when every asked text is proved delivered and none pulled. One text proved delivered never stands
  * for another: with `one` taken mid-turn and `two`'s popAll late, reading goes on until `two`'s line comes.
  */
 async function proofAfterUp(site: ClaudeBoxSite, record: QueueRecord, from: number, asked: readonly string[]): Promise<AfterUp> {
   const clock = site.now ?? steadyNow;
   const by = clock() + recordWaitMs;
-  // The row after Up, read when the record first says enough to check it, and again (one read) while it does not match.
-  let shown: Shown | null | undefined;
-  const rowNow = async (): Promise<Shown | null> => {
-    if (shown === undefined) shown = await rowAfterUp(site);
-    else shown = (await facts(site)) ?? shown;
-    return shown;
-  };
+  let paints = 0;
+  let opaqueMatchedDraft: string | null = null;
   for (let read = 0; read < recordReads; read += 1) {
     await site.wait(recordGapMs);
     const lines = await record.since(from).catch(() => null);
     // A record that cannot be read now proves nothing: no key from here on clears anything.
     if (lines === null) return { type: "unproven" };
     const account: QueueAccount = lines.length === 0 ? noAccount : queueAccount(lines, asked);
-    if (account.other) return { type: "other" };
-    const everyText = account.pulled.length + account.delivered.length === asked.length;
-    if (account.pulled.length > 0 && account.reachesNewest) {
-      const texts = account.pulled.map((index) => asked[index]!);
-      const row = await rowNow();
-      if (row === null || row.draft === null || row.draft === "") return { type: "pulled", texts, shown: row };
-      // The row as read after Up: the pull's text, its whitespace and pictures as Claude Code draws them, or runs of it
-      // as its placeholders for pasted text (the asked texts are the page's bubbles still waiting: unsettled).
-      if (isOwn(row.draft, texts.join("\n"), true)) return { type: "pulled", texts, shown: row };
-      // Every text proved and the row holds more: typed in Terminal since the pull, not cleared.
-      if (everyText) return { type: "other" };
-    } else if (account.pulled.length === 0 && account.delivered.length > 0 && everyText) {
-      return { type: "recalled", texts: account.delivered.map((index) => asked[index]!), shown: await rowNow() };
+    const proven = account.pulled.map((index) => asked[index]!);
+    if (account.other || (account.opaquePopAll && proven.length > 0)) return { type: "other", texts: proven };
+    const everyText = proven.length + account.delivered.length === asked.length;
+    const opaque = account.opaquePopAll && proven.length === 0;
+    const recalled = !opaque && proven.length === 0 && everyText;
+    if (opaque || account.reachesNewest || recalled) {
+      const row = await boxRead(site, true);
+      paints += 1;
+      const more = read + 1 < recordReads && clock() < by;
+      // The old queue hint can still be on screen, or the wrapped input only partly drawn.
+      if (row === null || row.draft === null || row.draft === "") {
+        opaqueMatchedDraft = null;
+        if (more && ((row === null && paints < pullReads) || (row?.draft === "" && paints < redrawReads))) continue;
+        if (recalled) return { type: "recalled", texts: asked, shown: row };
+        return opaque ? { type: "unproven" } : { type: "pulled", texts: proven, shown: row };
+      }
+      if (recalled) return { type: "recalled", texts: asked, shown: row };
+      const texts = opaque ? asked : proven;
+      if (opaque) {
+        // Without recorded words, require literal visible text (no paste or image placeholder substitutions)
+        // and two consecutive matching reads so a partial first paint cannot erase an unverified Terminal line.
+        if (showsLiteral(row.draft, texts, row.width)) {
+          if (opaqueMatchedDraft === row.draft) return { type: "pulled", texts, shown: row };
+          opaqueMatchedDraft = row.draft;
+          if (more) continue;
+          return { type: "unproven" };
+        }
+        opaqueMatchedDraft = null;
+      } else if (isOwn(row.draft, texts.join("\n"), true)) {
+        return { type: "pulled", texts, shown: row };
+      }
+      // Re-read the record too: another popAll may arrive between frames.
+      if ((opaque || everyText) && (paints >= redrawReads || !more)) return { type: "other", texts: proven };
     }
     if (clock() >= by) break;
   }
@@ -813,10 +940,9 @@ export async function takeBackQueued(site: ClaudeBoxSite, take: TakeBackFor): Pr
   if (early !== "on") return left(turnNote(early), false);
   // The baseline before the first read (so a delivery between the read and Up shows past it).
   const base = take.record === undefined ? null : await take.record.end().catch(() => null);
-  const read = await boxRead(site);
+  const before = await boxRead(site);
   // A read that failed says nothing about the queue: no key, and no stop on this press.
-  if (read === null) return left(takeBackTexts.unread, false);
-  const before = read.facts;
+  if (before === null) return left(takeBackTexts.unread, false);
   // A dialog or a menu over the box (no box that reads): no key at all, and never a stop that falls through.
   if (before.draft === null) return left(before.queued ? takeBackTexts.dialog : takeBackTexts.noBox, false);
   // A fresh read shows the row empty: nothing a take-back left is there.
@@ -840,14 +966,14 @@ export async function takeBackQueued(site: ClaudeBoxSite, take: TakeBackFor): Pr
   }
   if (proof.type === "other") {
     row({ spare: null });
-    return left(takeBackTexts.alsoTerminal, true);
+    return left(takeBackTexts.alsoTerminal, true, proof.texts);
   }
   if (proof.type === "recalled") return recalled(site, proof.shown, proof.texts, row);
   const texts = proof.texts;
   const shown = proof.shown;
   if (shown === null || shown.draft === null || shown.draft === "") {
     row({ spare: null });
-    return left(shown === null ? takeBackTexts.changed : shown.draft === null ? takeBackTexts.dialog : takeBackTexts.notSureTaken, true);
+    return left(shown === null ? takeBackTexts.changed : shown.draft === null ? takeBackTexts.dialog : takeBackTexts.notSureTaken, true, texts);
   }
   const pulled = shown.draft;
   let rest = pulled;
@@ -875,7 +1001,7 @@ export async function takeBackQueued(site: ClaudeBoxSite, take: TakeBackFor): Pr
   if (!wrote) {
     // No clearing key went (a dialog, the pane changed): the user's texts are in Claude's row, its only copy.
     row({ spare: null });
-    return left(turn() === "dialog" ? takeBackTexts.dialog : takeBackTexts.changed, true);
+    return left(turn() === "dialog" ? takeBackTexts.dialog : takeBackTexts.changed, true, texts);
   }
   // A clearing key went and the empty row was not seen: they may be gone from it, so they come back
   // to Chat all the same (never nowhere), and a Send may clear only exactly them from the row.

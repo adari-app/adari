@@ -39,32 +39,46 @@
 // only the rows its byte range covers, in batches. A row longer than a line may be, or one that is not
 // JSON, is a short placeholder line the parser skips and counts.
 
+import { portableEncodedPosixCommand } from "../../backends/shell";
 import { cursorHexBytes, cursorRows, cursorStoreURI, type CursorContext, type CursorQuery, type CursorStamp, type NotFound, type TranscriptStoreReading } from "../cursor-store";
 import { maxLineBytes } from "../follower";
-import { openCodeDatabaseFormat, parseOpenCodeViewPath } from "./opencode-locate";
-
-const sqlite = "/usr/bin/sqlite3";
+import { openCodeDatabaseFormat, openCodeSqliteResolve, parseOpenCodeViewPath } from "./opencode-locate";
 
 const quote = (value: string): string => "'" + value.split("'").join("'\"'\"'") + "'";
 
 /**
- * One `/bin/sh` command running `sql` read-only on an OpenCode or Kilo database: `mode=ro` unless a -wal
- * is there without its -shm (sqlite would make the -shm in the agent's folder), else or on failure
- * `mode=ro&immutable=1`; `#ok` last when one ran (cursorRows reads it). Null for another path.
+ * One `/bin/sh` command running `sql` read-only on an OpenCode or Kilo database: resolves `sqlite3`
+ * portably across macOS and Linux, uses `mode=ro&immutable=1` directly when -wal or -shm is absent,
+ * and isolates active WAL+SHM reads in a private temp copy (db + wal, omitting -shm) cleaned up on exit
+ * so sqlite never creates or mutates sidecars in the agent's folder; `#ok` last when one ran. Null for another path.
  */
 export function openCodeQueryCommand(database: string, sql: string): string | null {
   if (openCodeDatabaseFormat(database) === null) return null;
-  const run = (immutable: boolean): string => sqlite + " -init /dev/null -readonly -batch " + quote(cursorStoreURI(database, immutable)) + " " + quote(sql) + " 2>/dev/null";
+  const qSQL = quote(sql);
+  const immutableRun = '"$sq" -init /dev/null -readonly -batch ' + quote(cursorStoreURI(database, true)) + " " + qSQL + " 2>/dev/null";
   const script =
+    openCodeSqliteResolve +
+    '; [ -n "$sq" ] || exit 127; ' +
     "d=" +
     quote(database) +
-    '; r=1; if [ ! -f "$d-wal" ] || [ -f "$d-shm" ]; then ' +
-    run(false) +
-    " && r=0; fi; " +
+    '; r=1; if [ -f "$d-wal" ] && [ -f "$d-shm" ]; then ' +
+    't=$(mktemp -d 2>/dev/null); if [ -n "$t" ]; then ' +
+    "trap 'rm -f \"$t\"/db \"$t\"/db-wal \"$t\"/db-shm;rmdir \"$t\" 2>/dev/null||true' EXIT HUP INT TERM; " +
+    "tu=$(printf '%s\\n' \"$t/db\" | sed -e 's/%/%25/g' -e 's/?/%3F/g' -e 's/#/%23/g'); " +
+    'for _a in 1 2; do [ -n "$t" ]&&rm -f "$t"/db "$t"/db-wal "$t"/db-shm; ' +
+    'cp "$d" "$t/db" 2>/dev/null || break; ' +
+    '[ -f "$d-wal" ] && (cp "$d-wal" "$t/db-wal" 2>/dev/null || true); ' +
+    'if [ -f "$t/db-wal" ]; then o=$("$sq" -init /dev/null -readonly -batch "file:$tu?mode=ro" ' +
+    qSQL +
+    ' 2>/dev/null) && { [ -n "$o" ] && printf \'%s\\n\' "$o"; r=0; break; }; ' +
+    'else o=$("$sq" -init /dev/null -readonly -batch "file:$tu?mode=ro&immutable=1" ' +
+    qSQL +
+    ' 2>/dev/null) && { [ -n "$o" ] && printf \'%s\\n\' "$o"; r=0; break; }; fi; done; ' +
+    '[ -n "$t" ]&&rm -f "$t"/db "$t"/db-wal "$t"/db-shm; rmdir "$t" 2>/dev/null || true; trap - EXIT HUP INT TERM; fi; fi; ' +
     'if [ "$r" != 0 ]; then ' +
-    run(true) +
+    immutableRun +
     " && r=0; fi; [ \"$r\" = 0 ] && echo '#ok'; exit 0";
-  return "/bin/sh -c " + quote(script);
+  return portableEncodedPosixCommand(script);
 }
 
 // MARK: - the queries (a checked session id and integers only)

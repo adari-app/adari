@@ -259,7 +259,7 @@ describe("the subagents row shows a running agent's step", () => {
     const view = new HookHost(SubagentsRow as (props: object) => unknown, { group, renderText: (text: string) => text });
     view.render();
     const lines = elements(view.tree)
-      .filter((element) => typeof element.type === "function")
+      .filter((element) => typeof element.type === "function" && (element.type as { name: string }).name === "SubagentLine")
       .map((element) => {
         const line = new HookHost(element.type as (props: object) => unknown, element.props as object);
         line.render();

@@ -119,6 +119,11 @@ export class FoldMeasure {
     for (const element of Array.from(this.watches.keys())) this.request(element as FoldElement);
   }
 
+  /** Whether any bubble has queued a fold measurement not yet flushed. */
+  get hasPending(): boolean {
+    return this.pending.size > 0;
+  }
+
   /** The batch: all reads, then all results. How many text elements it read (a Chat open's timing reads it). */
   flush(): number {
     this.queued = false;

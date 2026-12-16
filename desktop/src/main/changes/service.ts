@@ -16,7 +16,7 @@
 // turn waits for the read running (ChangesOverview.tsx). A diff runs only for a
 // file or a commit the window's last read listed.
 
-import type { ChangesAgentResult, ChangesDiffRequest, ChangesDiffResult, HostView } from "../../shared/ipc-contract";
+import type { ChangesAgentResult, ChangesDiffRequest, ChangesDiffResult, ChangesUpdatedEvent, HostView } from "../../shared/ipc-contract";
 import type { TranscriptFileReader } from "../../shared/chat/feed";
 import { paneSession, sessionRefFromAgentSession, type TranscriptSessionRef } from "../../shared/chat/locator";
 import { geminiFamilyFormatOfAgent, isGeminiFamilyFormat } from "../../shared/chat/agents/gemini-family";
@@ -31,6 +31,7 @@ import { AgentChangesGitReader, ChangesCancelled, CommandGate, type ReadOnlyComm
 import type { AgentToolChanges } from "../../shared/changes/tools";
 import { buildSidebarModel, sidebarInputFromTopology } from "../../shared/sidebar-model";
 import type { HerdrHostBackend } from "../herdr/backend";
+import { changesPushDebounceMs, watchChanges } from "./watch";
 import type { SessionTopology } from "../herdr/wire";
 
 /** What the service reads from the machines in the sidebar. */
@@ -39,11 +40,22 @@ export interface ChangesHosts {
   backend(hostId: string): HerdrHostBackend | null;
 }
 
+export { changesPushDebounceMs };
+
+/** Bounded retry backoff delays (ms) when a watched repository hits a transient status failure or timeout. */
+const defaultWatchRetryDelaysMs: readonly number[] = [1_000, 2_000, 5_000];
+
 export interface ChangesServiceOptions {
   readonly limits?: AgentChangesLimits;
   /** ms since 1970. */
   readonly now?: () => number;
   readonly nonce?: () => string;
+  /** Debounced push callback when `.git/index` or `.git/HEAD` changes for a window's watched repo. */
+  readonly notifyUpdated?: (ownerId: number, event: ChangesUpdatedEvent) => void;
+  /** Override push debounce window (default changesPushDebounceMs = 250 ms; tests). */
+  readonly pushDebounceMs?: number;
+  /** Override bounded retry delays after transient status failures on a watched repo (tests). */
+  readonly retryDelaysMs?: readonly number[];
 }
 
 /** The last agent read of a window: what its diffs may open. */
@@ -56,12 +68,23 @@ interface LastRead {
   readonly commits: readonly AgentCommit[];
 }
 
+interface ActiveGitWatch {
+  readonly backend: HerdrHostBackend;
+  readonly hostId: string;
+  readonly paneId: string;
+  readonly folder: string;
+  retryAttempts: number;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  close(): void;
+}
+
 interface WindowChanges {
   agent: AbortController | null;
   diff: AbortController | null;
   /** The overview read running for each machine, by its id. */
   readonly overview: Map<string, AbortController>;
   last: LastRead | null;
+  gitWatch: ActiveGitWatch | null;
 }
 
 /** The agent panes the sidebar lists (every one, whatever is folded or searched), in its Priority order, with their workspace. */
@@ -132,6 +155,9 @@ export class ChangesService {
   private readonly limits: AgentChangesLimits;
   private readonly now: () => number;
   private readonly nonce: (() => string) | undefined;
+  private readonly notifyUpdated: ((ownerId: number, event: ChangesUpdatedEvent) => void) | undefined;
+  private readonly pushDebounceMs: number;
+  private readonly retryDelaysMs: readonly number[];
   /** Agent reads started (tests). */
   reads = 0;
 
@@ -142,15 +168,73 @@ export class ChangesService {
     this.limits = options.limits ?? defaultChangesLimits;
     this.now = options.now ?? Date.now;
     this.nonce = options.nonce;
+    this.notifyUpdated = options.notifyUpdated;
+    this.pushDebounceMs = options.pushDebounceMs ?? changesPushDebounceMs;
+    this.retryDelaysMs = options.retryDelaysMs ?? defaultWatchRetryDelaysMs;
   }
 
   private window(owner: { readonly id: number }): WindowChanges {
     let window = this.windows.get(owner.id);
     if (window === undefined) {
-      window = { agent: null, diff: null, overview: new Map(), last: null };
+      window = { agent: null, diff: null, overview: new Map(), last: null, gitWatch: null };
       this.windows.set(owner.id, window);
     }
     return window;
+  }
+
+  private clearWatchRetryTimer(watch: ActiveGitWatch): void {
+    if (watch.retryTimer !== null) {
+      clearTimeout(watch.retryTimer);
+      watch.retryTimer = null;
+    }
+  }
+
+  private stopGitWatch(window: WindowChanges): void {
+    const watch = window.gitWatch;
+    if (watch === null) return;
+    this.clearWatchRetryTimer(watch);
+    window.gitWatch = null;
+    watch.close();
+  }
+
+  private scheduleWatchRetry(ownerId: number, window: WindowChanges): void {
+    const watch = window.gitWatch;
+    if (watch === null || this.notifyUpdated === undefined) return;
+    this.clearWatchRetryTimer(watch);
+    if (watch.retryAttempts >= this.retryDelaysMs.length) return;
+    const delay = this.retryDelaysMs[watch.retryAttempts]!;
+    watch.retryAttempts += 1;
+    watch.retryTimer = setTimeout(() => {
+      watch.retryTimer = null;
+      if (this.windows.get(ownerId)?.gitWatch !== watch) return;
+      this.notifyUpdated?.(ownerId, { hostId: watch.hostId, paneId: watch.paneId, folder: watch.folder });
+    }, delay);
+  }
+
+  private ensureGitWatch(ownerId: number, window: WindowChanges, backend: HerdrHostBackend, host: HostView, paneId: string, folder: string): void {
+    if (window.gitWatch !== null) {
+      this.clearWatchRetryTimer(window.gitWatch);
+      window.gitWatch.retryAttempts = 0;
+      return;
+    }
+    if (!this.notifyUpdated) return;
+    const runner = backend.changesRunner?.();
+    if (!runner || host.kind === "demo") return;
+    const hostId = host.id;
+    const gated: ReadOnlyCommandRunner = {
+      runReadOnlyCommand: (command, limit, signal) =>
+        this.gate(backend).run(() => runner.runReadOnlyCommand(command, limit, signal), signal),
+    };
+    const watch = watchChanges(
+      folder,
+      host.kind === "local",
+      gated,
+      backend.watchGit?.bind(backend),
+      () => this.notifyUpdated?.(ownerId, { hostId, paneId, folder }),
+      this.pushDebounceMs,
+      { catchUpOnBaseline: true },
+    );
+    window.gitWatch = { hostId, paneId, backend, folder, retryAttempts: 0, retryTimer: null, close: watch.close };
   }
 
   private gate(backend: HerdrHostBackend): CommandGate {
@@ -192,7 +276,13 @@ export class ChangesService {
     const sharing = sharingPanes(paneId, folder, panes);
     const git = this.git(host, backend);
     const base = { hostId, paneId, kind, folder, sharing };
-    if (git === null || backend === null) {
+    const prior = window.gitWatch;
+    if (prior && (prior.backend !== backend || prior.hostId !== hostId || prior.paneId !== paneId || prior.folder !== folder || !git)) {
+      this.stopGitWatch(window);
+    } else if (prior) {
+      this.clearWatchRetryTimer(prior);
+    }
+    if (git === null || backend === null || !host) {
       if (window.agent === control) window.agent = null;
       window.last = null;
       return {
@@ -208,20 +298,28 @@ export class ChangesService {
     const ref = topology === null ? null : chatSession(topology, paneId);
     const transcripts: TranscriptFileReader<TranscriptSessionRef> | null = backend.transcripts();
     try {
-      let tools: AgentToolChanges | null = null;
-      if (ref !== null && transcripts !== null) {
-        const read = await readToolsInGate(git.gate, ref, folder, transcripts, this.limits, signal);
-        if (read.kind === "read") tools = read.changes;
-      }
-      if (signal.aborted) throw new ChangesCancelled();
-      const start = tools?.firstTurnAt ?? null;
-      const since = start ?? Math.floor(this.now() / 1000) - fallbackSinceSeconds;
-      const toolsState = changesTools(null, tools, false, kind);
+      const toolsPromise =
+        ref !== null && transcripts !== null ? readToolsInGate(git.gate, ref, folder, transcripts, this.limits, signal) : Promise.resolve(null);
       if (folder === null) {
+        const read = await toolsPromise;
+        if (signal.aborted) throw new ChangesCancelled();
+        const tools: AgentToolChanges | null = read !== null && read.kind === "read" ? read.changes : null;
+        const start = tools?.firstTurnAt ?? null;
+        const since = start ?? Math.floor(this.now() / 1000) - fallbackSinceSeconds;
+        const toolsState = changesTools(null, tools, false, kind);
         window.last = { hostId, paneId, folder, backend, files: [], commits: [] };
         return { ...base, online: true, tools: toolsState, git: { kind: "noFolder" }, commits: { kind: "noFolder" }, commitsSince: since, sinceKnown: start !== null };
       }
-      const [status, log] = await Promise.all([git.status(folder, signal), git.commits(folder, since, signal)]);
+      // Run git status concurrently with transcript tool reads; commits waits only for `since` from the transcript.
+      const statusPromise = git.status(folder, signal);
+      statusPromise.catch(() => undefined);
+      const read = await toolsPromise;
+      if (signal.aborted) throw new ChangesCancelled();
+      const tools: AgentToolChanges | null = read !== null && read.kind === "read" ? read.changes : null;
+      const start = tools?.firstTurnAt ?? null;
+      const since = start ?? Math.floor(this.now() / 1000) - fallbackSinceSeconds;
+      const toolsState = changesTools(null, tools, false, kind);
+      const [status, log] = await Promise.all([statusPromise, git.commits(folder, since, signal)]);
       if (signal.aborted) throw new ChangesCancelled();
       window.last = {
         hostId,
@@ -231,6 +329,17 @@ export class ChangesService {
         files: status.kind === "repository" ? status.status.files : [],
         commits: log.kind === "commits" ? log.commits : [],
       };
+      if (status.kind === "repository") {
+        this.ensureGitWatch(owner.id, window, backend, host, paneId, folder);
+      } else if (status.kind === "failed" || status.kind === "timedOut") {
+        const stillConnected =
+          this.hosts.list().some((candidate) => candidate.id === hostId && candidate.state !== "offline") &&
+          this.hosts.backend(hostId) === backend;
+        if (!stillConnected) this.stopGitWatch(window);
+        else if (window.gitWatch !== null) this.scheduleWatchRetry(owner.id, window);
+      } else {
+        this.stopGitWatch(window);
+      }
       return {
         ...base,
         online: true,
@@ -329,6 +438,7 @@ export class ChangesService {
     const window = this.windows.get(owner.id);
     if (window === undefined) return;
     this.windows.delete(owner.id);
+    this.stopGitWatch(window);
     window.agent?.abort();
     window.diff?.abort();
     for (const running of window.overview.values()) running.abort();

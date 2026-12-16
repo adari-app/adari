@@ -96,7 +96,7 @@ describe("the whole session", () => {
     expect(stats.skippedTypes.get("user/sidechain")).toBe(1);
     expect(stats.skippedTypes.get("assistant/sidechain")).toBe(1);
     expect(stats.skippedTypes.get("user/meta")).toBe(1);
-    expect(stats.skippedTypes.get("assistant/thinking")).toBe(1);
+    expect(stats.skippedTypes.get("assistant/thinking")).toBeUndefined();
     expect(stats.skippedTypes.get("attachment")).toBe(1);
     expect(stats.lines).toBe(stats.linesWithEvents + stats.skipped + stats.malformed + stats.unknown);
   });
@@ -105,10 +105,13 @@ describe("the whole session", () => {
     const turn = timelineOf(session).timeline.turns[0]!;
     expect(turnUserMessage(turn)?.text).toBe("What does the follower do?");
     expect(turnUserMessage(turn)?.time).toBe(date("2026-11-01T02:00:00.000Z"));
-    const reply = turn.items[1]!;
+    const thought = turn.items[1]!;
+    expect(thought.type).toBe("thinking");
+    if (thought.type === "thinking") expect(thought.value.text).toBe("Consider the tail.");
+    const reply = turn.items[2]!;
     expect(reply.type).toBe("agentText");
     if (reply.type === "agentText") expect(reply.value.markdown).toBe("It keeps the **partial** tail between reads.");
-    expect(turn.items.length).toBe(2); // thinking is not shown
+    expect(turn.items.length).toBe(3); // thinking is not shown
     expect(turn.isFinished).toBe(true);
     expect(turnFooter(turn)?.duration).toBe(5);
   });

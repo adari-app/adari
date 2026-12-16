@@ -274,6 +274,9 @@ describe("subagents", () => {
     const calls: unknown[][] = [];
     const turn = host({ type: Turn, props: { turn: timeline.turns[0]!, onCopy: () => {}, onMenu: (...args: unknown[]) => calls.push(args) } });
     const group = named(turn.tree, "ItemRow").map(host).flatMap((row) => named(row.tree, "SubagentsRow")).map(host)[0]!;
+    // Finished subagent groups start collapsed; expand the group before opening the report.
+    (elements(group.tree).find((e) => e.type === "button")!.props["onClick"] as () => void)();
+    group.render();
     const line = named(group.tree, "SubagentLine").map(host)[0]!;
     (elements(line.tree).find((e) => e.type === "button")!.props["onClick"] as () => void)();
     line.render();

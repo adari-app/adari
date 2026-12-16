@@ -351,6 +351,24 @@ const wrap = (script: string): string => "/bin/sh -c " + q(script);
  */
 const diffFlags = "--no-color --no-ext-diff --no-textconv --submodule=short -M --src-prefix=a/ --dst-prefix=b/";
 
+// Porcelain v2 includes the branch tip and staged object ids. Include the
+// dirty paths' stat data too, so a second edit to the same file is visible.
+// Only the checksum crosses the connection.
+export function fingerprintCommand(folder: string): string {
+  const stats = String.raw`
+    print;
+    my $path = /^\? (.*)\0$/s ? $1 : /^1 (?:\S+ ){7}(.*)\0$/s ? $1 : undef;
+    if (defined $path) {
+      my @st = Time::HiRes::lstat($path);
+      print join(":", @st[1,7,9,10]), "\0" if @st;
+    }
+  `;
+  return wrap(preamble(folder) +
+    'T=$(' + g + ' rev-parse --show-toplevel) && cd -- "$T" || exit 1; ' +
+    g + " status --porcelain=v2 --branch --no-renames --ignore-submodules=dirty -z 2>/dev/null | head -c 262144 | " +
+    "if command -v perl >/dev/null; then perl -MTime::HiRes -0ne " + q(stats) + "; else cat; fi | cksum");
+}
+
 /** The branch, the top folder, `git status --porcelain=v1 -z` and both numstats, in one exec, cut at `maxBytes`. */
 export function statusCommand(folder: string, nonce: string, maxBytes: number): string {
   return wrap(

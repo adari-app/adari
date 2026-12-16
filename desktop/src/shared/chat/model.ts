@@ -13,7 +13,16 @@
 /** What lies before the loaded part of a conversation. */
 export type ChatEarlierHistory = "none" | "available" | "loading" | "failed" | "capped";
 
+/** A Claude queue pull, kept outside visible turns. Times are in seconds like message times. */
+export interface ChatQueuePop {
+  readonly id: string;
+  readonly content: string | null;
+  readonly time: number | null;
+  readonly afterItemId: string | null;
+}
+
 export interface ChatTimeline {
+  readonly queuePopped?: readonly ChatQueuePop[];
   readonly turns: readonly ChatTurn[];
   /** The newest title the agent gave the session (Claude Code's `ai-title`), the name given winning. */
   readonly title: string | null;
@@ -99,6 +108,8 @@ export type ChatItem =
   | { readonly type: "notice"; readonly value: ChatNotice }
   /** A short progress update the agent wrote between its tool calls. */
   | { readonly type: "progress"; readonly value: ChatAgentText }
+  /** The agent's collapsible reasoning/thinking trace (never splits folded tool groups). */
+  | { readonly type: "thinking"; readonly value: ChatThinking }
   /** The subagents the turn started, one row. */
   | { readonly type: "agents"; readonly value: ChatSubagents }
   /** A subagent's report whose start is not held, or a message from another Claude session. */
@@ -120,6 +131,8 @@ export function itemWithID(item: ChatItem, id: string): ChatItem {
       return { type: "notice", value: { ...item.value, id } };
     case "progress":
       return { type: "progress", value: { ...item.value, id } };
+    case "thinking":
+      return { type: "thinking", value: { ...item.value, id } };
     case "agents":
       return { type: "agents", value: { ...item.value, id } };
     case "agentMessage":
@@ -466,6 +479,24 @@ export interface ChatAgentText {
   readonly time: number | null;
 }
 
+/** The agent's collapsible reasoning/thinking trace. */
+export interface ChatThinking {
+  readonly id: string;
+  readonly text: string;
+  readonly time: number | null;
+  readonly finishedAt?: number | null;
+  readonly streaming?: boolean;
+}
+
+/** Elapsed thinking duration in seconds once settled and both endpoints are known. */
+export function thinkingDuration(thinking: ChatThinking): number | null {
+  if (thinking.streaming === true) return null;
+  const start = thinking.time;
+  const end = thinking.finishedAt ?? null;
+  if (start === null || end === null || end < start) return null;
+  return end - start;
+}
+
 export type ChatNoticeKind = "compacted" | "interrupted";
 
 export interface ChatNotice {
@@ -727,6 +758,7 @@ export type ChatTaskNoticeStatus = "event" | Exclude<ChatTaskState, "running">;
 
 /** What a parser makes of one transcript line. Agent-neutral: the builder turns these into a timeline. */
 export type TranscriptEvent =
+  | ({ readonly type: "queuePopped" } & Omit<ChatQueuePop, "afterItemId">)
   /**
    * Something the user typed: starts a turn. One `queued` (a message the agent took
    * while it worked, Claude's `queued_command`) goes inside the running turn at
@@ -738,6 +770,10 @@ export type TranscriptEvent =
   | { readonly type: "agentText"; readonly text: ChatAgentText }
   /** A progress update between tool calls; it never ends the turn. */
   | { readonly type: "agentProgress"; readonly text: ChatAgentText }
+  /** A settled thinking/reasoning block (or full replacement for a previously streaming thinking block). */
+  | { readonly type: "agentThinking"; readonly thinking: ChatThinking }
+  /** A streaming thinking/reasoning chunk (coalesced into the running turn's matching thinking item; `replace` upserts whole text). */
+  | { readonly type: "agentThinkingChunk"; readonly thinking: ChatThinking; readonly replace?: boolean }
   | { readonly type: "toolStarted"; readonly call: ChatToolCall }
   /** Pairs with `toolStarted` by call id. */
   | { readonly type: "toolFinished"; readonly id: string; readonly output: ChatToolOutput; readonly time: number | null }
@@ -792,11 +828,11 @@ export type TranscriptEvent =
   /** A line of another session than the lines before it: every task and subagent running is over. */
   | { readonly type: "sessionChanged"; readonly time: number | null }
   /**
-   * A part of the agent's reply (`progress`: of its thinking) written in parts on
-   * lines of their own (Grok's `agent_message_chunk` / `agent_thought_chunk`): added to the item of
-   * its id while that is the running turn's newest, else a new item.
+   * A part of the agent's reply (`progress`: of its progress text) written in parts on
+   * lines of their own (Grok's `agent_message_chunk`, or agy's `RUNNING` planner step with `replace: true`):
+   * added to (or replacing) the item of its id while held in the running turn, else a new item.
    */
-  | { readonly type: "agentTextChunk"; readonly text: ChatAgentText; readonly progress: boolean }
+  | { readonly type: "agentTextChunk"; readonly text: ChatAgentText; readonly progress: boolean; readonly replace?: boolean }
   /** Your message again, with more of it: the held message of its id takes it, where it is; one not held opens a turn. */
   | { readonly type: "userMessageAmended"; readonly message: ChatUserMessage }
   /** More of what a started call is (kind, target, detail): a held call takes them, keeping its state and result; one not held starts. */
@@ -815,12 +851,13 @@ export function turnToolCalls(turn: ChatTurn): ChatToolCall[] {
   return calls;
 }
 
-/** Whether the agent did anything in this turn (text, progress, a call of its own). */
+/** Whether the agent did anything in this turn (text, progress, thinking, a call of its own). */
 export function turnHasAgentOutput(turn: ChatTurn): boolean {
   return turn.items.some((item) => {
     switch (item.type) {
       case "agentText":
       case "progress":
+      case "thinking":
       case "agents":
         return true;
       case "toolCall":
@@ -857,6 +894,12 @@ export const workedForText = (footer: ChatTurnFooter): string => "Worked for " +
 /** A call whose background task still runs keeps its own row. */
 const folds = (call: ChatToolCall): boolean => call.state !== "failed" && !call.isUserShell && call.task?.state !== "running";
 
+/** While a turn is running, only completed non-failed agent calls fold behind a summary group. */
+const foldsRunning = (call: ChatToolCall): boolean => call.state === "ok" && !call.isUserShell && call.task?.state !== "running";
+
+/** Minimum completed calls in a group before folding during a running turn. */
+export const runningFoldMinimum = 3;
+
 /** Calls a finished turn folds: everything the agent ran that did not fail. */
 export function turnFoldedCalls(turn: ChatTurn): ChatToolCall[] {
   if (!turn.isFinished) return [];
@@ -877,46 +920,59 @@ export type ChatTurnRow = { readonly type: "item"; readonly item: ChatItem } | {
 
 export const rowID = (row: ChatTurnRow): string => (row.type === "item" ? itemID(row.item) : row.folded.id);
 
-/** Calls on either side of it fold apart. */
+/** Calls on either side of it fold apart. Thinking blocks are excluded so they never split folded tool groups. */
 const parts = (item: ChatItem): boolean => item.type === "progress" || item.type === "user";
 
 /**
- * What the UI draws, in order. A running turn shows every item. A finished turn
- * folds its calls into summary rows; a progress update parts them (the calls
- * before it fold into one row, the calls after it into another, each where its
- * first call was) and stays a row of its own, and so does a
- * message you sent while the agent worked.
+ * What the UI draws, in order. A finished turn folds its calls into summary rows;
+ * a running turn folds groups of `runningFoldMinimum` or more completed calls while
+ * keeping active/running calls prominent. A progress update or queued user message
+ * parts groups; thinking blocks never split folded tool groups.
  */
 export function turnRows(turn: ChatTurn): ChatTurnRow[] {
   const asItems = (): ChatTurnRow[] => turn.items.map((item) => ({ type: "item", item }));
-  if (!turn.isFinished) return asItems();
+  const eligible = turn.isFinished ? folds : foldsRunning;
+  const minimum = turn.isFinished ? 1 : runningFoldMinimum;
+  const splits = (item: ChatItem): boolean =>
+    parts(item) || (!turn.isFinished && item.type === "toolCall" && item.value.state === "running");
+
   const groups: ChatToolCall[][] = [[]];
-  for (const item of turn.items) {
-    const current = groups[groups.length - 1]!;
-    if (item.type === "toolCall" && folds(item.value)) current.push(item.value);
-    else if (parts(item) && current.length > 0) groups.push([]);
+  const itemGroup = new Map<number, number>();
+  for (let index = 0; index < turn.items.length; index += 1) {
+    const item = turn.items[index]!;
+    const currentIndex = groups.length - 1;
+    const current = groups[currentIndex]!;
+    if (item.type === "toolCall" && eligible(item.value)) {
+      current.push(item.value);
+      itemGroup.set(index, currentIndex);
+    } else if (splits(item) && current.length > 0) {
+      groups.push([]);
+    }
   }
-  if (!groups.some((group) => group.length > 0)) return asItems();
+  const foldable = groups.map((group) => group.length >= minimum);
+  if (!foldable.some(Boolean)) return asItems();
+
   const rows: ChatTurnRow[] = [];
-  let group = 0;
-  let placed = false;
-  for (const item of turn.items) {
-    if (item.type === "toolCall" && folds(item.value)) {
-      const calls = groups[group] ?? [];
-      const summary = foldSummaryLine(calls);
-      if (!placed && summary !== null) {
-        const first = calls[0]!;
-        rows.push({
-          type: "folded",
-          folded: { id: group === 0 ? turn.id + "/folded" : turn.id + "/folded/" + first.id, summary, calls },
-        });
-        placed = true;
+  const placed = new Set<number>();
+  let foldedCount = 0;
+  for (let index = 0; index < turn.items.length; index += 1) {
+    const item = turn.items[index]!;
+    const groupIndex = itemGroup.get(index);
+    if (groupIndex !== undefined && foldable[groupIndex]) {
+      if (!placed.has(groupIndex)) {
+        const calls = groups[groupIndex]!;
+        const summary = foldSummaryLine(calls);
+        if (summary !== null) {
+          const first = calls[0]!;
+          rows.push({
+            type: "folded",
+            folded: { id: foldedCount === 0 ? turn.id + "/folded" : turn.id + "/folded/" + first.id, summary, calls },
+          });
+          foldedCount += 1;
+        }
+        placed.add(groupIndex);
       }
       continue;
-    }
-    if (parts(item) && placed) {
-      group += 1;
-      placed = false;
     }
     rows.push({ type: "item", item });
   }
@@ -949,12 +1005,22 @@ export function stoppingForegroundAgents(turn: ChatTurn, time: number | null): C
   });
 }
 
-/** The same timeline with its running turn treated as ended at its last event (its foreground subagents stopped). */
+/** Settles any streaming thinking items in `items` at `time`. */
+export function settlingThinking(items: readonly ChatItem[], time: number | null): ChatItem[] {
+  if (!items.some((item) => item.type === "thinking" && item.value.streaming === true)) return [...items];
+  return items.map((item): ChatItem => {
+    if (item.type !== "thinking" || item.value.streaming !== true) return item;
+    return { type: "thinking", value: { ...item.value, streaming: false, finishedAt: item.value.finishedAt ?? time } };
+  });
+}
+
+/** The same timeline with its running turn treated as ended at its last event (its foreground subagents stopped and streaming thinking settled). */
 export function endingRunningTurn(timeline: ChatTimeline): ChatTimeline {
   const last = timeline.turns[timeline.turns.length - 1];
   if (last === undefined || last.isFinished) return timeline;
   const endedAt = last.lastEventAt ?? last.startedAt;
-  const ended: ChatTurn = { ...last, isFinished: true, endedAt, items: stoppingForegroundAgents(last, endedAt) };
+  const items = settlingThinking(stoppingForegroundAgents(last, endedAt), endedAt);
+  const ended: ChatTurn = { ...last, isFinished: true, endedAt, items };
   const hidden = timeline.hiddenRunning === undefined ? {} : { hiddenRunning: { ...timeline.hiddenRunning, foreground: 0 } };
   // Its foreground subagents leave the running list with it; background work runs on.
   const running = timeline.running === undefined ? {} : { running: timeline.running.filter((work) => !(work.kind === "agent" && !work.background)) };

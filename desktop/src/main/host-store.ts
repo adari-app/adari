@@ -17,14 +17,16 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { isMachineBackendPreference, type MachineBackendPreference } from "../shared/backends/types";
 import type { AddHostRequest, EditHostRequest, HostSettings, SshAuthMethod } from "../shared/ipc-contract";
+import { parseProxyJump } from "../shared/ssh-config-import";
 import { officialSessionName } from "./herdr/commands";
 import { redactSecrets } from "./herdr/errors";
 import { AuthLatch, type SshHostConfig } from "./herdr/ssh";
 import { decodeStrictUtf8, type SecretStore } from "./secret-store";
 
 /** A machine as hosts.json keeps it: never its secret. */
-export interface SavedHost extends Omit<SshHostConfig, "auth" | "secret"> {
+export interface SavedHost extends Omit<SshHostConfig, "auth" | "secret" | "signal" | "machineId" | "authLatch"> {
   readonly id: string;
   readonly name: string;
   readonly auth: SshAuthMethod;
@@ -34,6 +36,28 @@ export interface SavedHost extends Omit<SshHostConfig, "auth" | "secret"> {
    * none and reads as its id (where that build kept it).
    */
   readonly secretRef: string | null;
+  /** Optional backend preference ("auto", "herdr", "tmux", or "ssh"); omitted/undefined means "auto". */
+  readonly backendPreference?: MachineBackendPreference;
+}
+
+/**
+ * True when an edit changed only cosmetic metadata (such as the display name)
+ * while leaving SSH connection, authentication, session, secret, and backend
+ * preference unchanged, so the live backend and its PTYs can stay open.
+ */
+export function isCosmeticHostEdit(previous: SavedHost, next: SavedHost): boolean {
+  return (
+    previous.host === next.host &&
+    previous.port === next.port &&
+    previous.username === next.username &&
+    previous.auth === next.auth &&
+    previous.proxyJump === next.proxyJump &&
+    previous.useSshAgent === next.useSshAgent &&
+    previous.privateKeyPath === next.privateKeyPath &&
+    previous.herdrSession === next.herdrSession &&
+    previous.secretRef === next.secretRef &&
+    (previous.backendPreference ?? "auto") === (next.backendPreference ?? "auto")
+  );
 }
 
 /**
@@ -49,8 +73,11 @@ export function validateAddHost(request: AddHostRequest, fileExists: (path: stri
   if (!Number.isInteger(request.port) || request.port < 1 || request.port > 65_535) {
     throw new Error("The port is a number from 1 to 65535.");
   }
+  const proxyJump = request.proxyJump?.trim();
+  if (request.proxyJump && /[\p{Cc}]/u.test(request.proxyJump)) throw new Error("Invalid jump host.");
+  if (proxyJump) parseProxyJump(proxyJump);
   let keyPath = "";
-  if (request.auth === "key") {
+  if (request.auth === "key" && !request.useSshAgent) {
     keyPath = request.keyPath.trim();
     if (keyPath === "") throw new Error("Choose the private key file.");
     if (!fileExists(keyPath)) throw new Error("The key file is not there.");
@@ -58,7 +85,24 @@ export function validateAddHost(request: AddHostRequest, fileExists: (path: stri
   const session = officialSessionName(request.herdrSession === "" ? "default" : request.herdrSession);
   if (session === null) throw new Error("A Herdr session name is letters, digits, dot, dash and underscore.");
   const name = request.name.trim() === "" ? host : request.name.trim();
-  return { id, name, host, port: request.port, username, auth: request.auth, privateKeyPath: keyPath, herdrSession: session, secretRef: null };
+  const backendPreference =
+    request.backendPreference !== undefined && request.backendPreference !== "auto" && isMachineBackendPreference(request.backendPreference)
+      ? request.backendPreference
+      : undefined;
+  return {
+    id,
+    name,
+    host,
+    port: request.port,
+    username,
+    auth: request.auth,
+    ...(proxyJump ? { proxyJump } : {}),
+    ...(request.useSshAgent === undefined ? {} : { useSshAgent: request.useSshAgent }),
+    privateKeyPath: keyPath,
+    herdrSession: session,
+    secretRef: null,
+    ...(backendPreference === undefined ? {} : { backendPreference }),
+  };
 }
 
 function isFile(path: string): boolean {
@@ -83,11 +127,22 @@ function savedHost(value: unknown): SavedHost | null {
     typeof v["privateKeyPath"] !== "string" ||
     typeof v["herdrSession"] !== "string" ||
     officialSessionName(v["herdrSession"]) === null ||
+    (v["proxyJump"] !== undefined && typeof v["proxyJump"] !== "string") ||
+    (v["useSshAgent"] !== undefined && typeof v["useSshAgent"] !== "boolean") ||
     (auth !== "key" && auth !== "password") ||
-    (v["secretRef"] !== undefined && v["secretRef"] !== null && typeof v["secretRef"] !== "string")
+    (v["secretRef"] !== undefined && v["secretRef"] !== null && typeof v["secretRef"] !== "string") ||
+    (v["backendPreference"] !== undefined && !isMachineBackendPreference(v["backendPreference"]))
   ) {
     return null;
   }
+  const proxyJump = v["proxyJump"] as string | undefined;
+  if (proxyJump !== undefined) {
+    try { parseProxyJump(proxyJump); } catch { return null; }
+  }
+  const backendPreference =
+    v["backendPreference"] !== undefined && v["backendPreference"] !== "auto" && isMachineBackendPreference(v["backendPreference"])
+      ? v["backendPreference"]
+      : undefined;
   return {
     id: v["id"],
     name: v["name"],
@@ -95,9 +150,12 @@ function savedHost(value: unknown): SavedHost | null {
     port: v["port"],
     username: v["username"],
     auth,
+    ...(proxyJump ? { proxyJump } : {}),
+    ...(typeof v["useSshAgent"] === "boolean" ? { useSshAgent: v["useSshAgent"] } : {}),
     privateKeyPath: v["privateKeyPath"],
     herdrSession: v["herdrSession"],
     secretRef: v["secretRef"] === undefined ? v["id"] : (v["secretRef"] as string | null),
+    ...(backendPreference === undefined ? {} : { backendPreference }),
   };
 }
 
@@ -130,7 +188,7 @@ export class HostStore {
     mkdirSync(dirname(this.path), { recursive: true });
     const temp = `${this.path}.${process.pid}.tmp`;
     // Only these fields, so nothing else a caller carries can reach the file.
-    const plain = hosts.map(({ id, name, host, port, username, auth, privateKeyPath, herdrSession, secretRef }) => ({
+    const plain = hosts.map(({ id, name, host, port, username, auth, privateKeyPath, herdrSession, secretRef, backendPreference, proxyJump, useSshAgent }) => ({
       id,
       name,
       host,
@@ -140,6 +198,9 @@ export class HostStore {
       privateKeyPath,
       herdrSession,
       secretRef,
+      proxyJump,
+      useSshAgent,
+      ...(backendPreference === undefined || backendPreference === "auto" ? {} : { backendPreference }),
     }));
     writeFileSync(temp, `${JSON.stringify({ version: 1, hosts: plain }, null, 2)}\n`, { mode: 0o600 });
     renameSync(temp, this.path);
@@ -150,6 +211,7 @@ export class HostStore {
 type SecretChange = { readonly kind: "keep" } | { readonly kind: "clear" } | { readonly kind: "set"; readonly value: string };
 
 function secretChange(request: AddHostRequest, previous: { auth: SshAuthMethod; saved: boolean } | null): SecretChange {
+  if (request.useSshAgent) return { kind: "clear" };
   const sameMethod = previous !== null && previous.auth === request.auth && previous.saved;
   if (request.auth === "password") {
     if (request.secret === null && sameMethod) return { kind: "keep" };
@@ -205,9 +267,17 @@ export class SavedHosts {
     const index = this.hosts.findIndex((candidate) => candidate.id === request.id);
     const previous = this.hosts[index];
     if (previous === undefined) throw new Error("That machine is no longer saved.");
-    const valid = validateAddHost(request, this.fileExists, previous.id);
+    // Preserve an existing explicit backendPreference when omitted on edit (e.g. label-only edit);
+    // explicit "auto" still resets back to auto.
+    const mergedRequest: EditHostRequest = {
+      ...request,
+      backendPreference: request.backendPreference ?? previous.backendPreference,
+      proxyJump: request.proxyJump ?? previous.proxyJump,
+      useSshAgent: request.useSshAgent ?? previous.useSshAgent,
+    };
+    const valid = validateAddHost(mergedRequest, this.fileExists, previous.id);
     const saved = previous.secretRef !== null && this.secrets.has(previous.secretRef);
-    const change = secretChange(request, { auth: previous.auth, saved });
+    const change = secretChange(mergedRequest, { auth: previous.auth, saved });
     // A new secret goes to a new slot; when it cannot be encrypted, nothing changes.
     const secretRef = change.kind === "keep" ? previous.secretRef : this.writeSecret(valid, change);
     const host: SavedHost = { ...valid, secretRef };
@@ -249,8 +319,11 @@ export class SavedHosts {
       port: host.port,
       username: host.username,
       auth: host.auth,
+      ...(host.proxyJump ? { proxyJump: host.proxyJump } : {}),
+      ...(host.useSshAgent === undefined ? {} : { useSshAgent: host.useSshAgent }),
       keyPath: host.privateKeyPath,
       herdrSession: host.herdrSession,
+      ...(host.backendPreference === undefined ? {} : { backendPreference: host.backendPreference }),
       secretSaved: host.secretRef !== null && this.secrets.has(host.secretRef),
     };
   }
@@ -263,7 +336,7 @@ export class SavedHosts {
   connectConfig(host: SavedHost, authLatch: AuthLatch = new AuthLatch()): SshHostConfig {
     const { secretRef, ...config } = host;
     const secrets = this.secrets;
-    return { ...config, secret: () => (secretRef === null ? null : secrets.read(secretRef)), authLatch };
+    return { ...config, machineId: host.id, secret: () => (secretRef === null ? null : secrets.read(secretRef)), authLatch };
   }
 
   /**

@@ -23,7 +23,7 @@ import type { SessionTopology } from "../src/main/herdr/wire";
 import { ChatTimelineBuilder } from "../src/shared/chat/builder";
 import { TranscriptParser } from "../src/shared/chat/parser";
 import { buildDesktopSidebar, type SidebarHost } from "../src/shared/desktop-sidebar";
-import { screenText } from "../src/shared/ghostty-screen";
+import { screenText } from "./support/ghostty-screen";
 import { screenLines } from "../src/shared/replay";
 import { desktopRoot } from "./support/swift-fixtures";
 

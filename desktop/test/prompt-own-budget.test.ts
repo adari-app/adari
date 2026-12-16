@@ -33,7 +33,7 @@ vi.mock("ssh2", async () => {
       this.emit("close");
     }
     exec(command: string, reply: (error: Error | undefined, channel: unknown) => void): void {
-      const encoded = /printf '%s' '([^']+)'/.exec(command)?.[1] ?? "";
+      const encoded = /printf %s ([A-Za-z0-9+/=]+) \|/.exec(command)?.[1] ?? "";
       const request = Buffer.from(encoded, "base64").toString("utf8").trim();
       const channel = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), close: () => undefined });
       reply(undefined, channel);

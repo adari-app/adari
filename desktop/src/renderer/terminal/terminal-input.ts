@@ -58,6 +58,7 @@ export interface KeyEventLike {
   readonly ctrlKey: boolean;
   readonly altKey: boolean;
   readonly shiftKey: boolean;
+  readonly repeat?: boolean;
 }
 
 interface TransferLike {
@@ -75,6 +76,10 @@ export interface TerminalInputDeps {
   upload(data: Uint8Array, extension: string): Promise<UploadedAttachment>;
   clipboardFiles(): Promise<ClipboardFiles>;
   prepareImage: ImagePreparer;
+  /** Clears the terminal scrollback buffer (Cmd+K). */
+  clear?(): void;
+  /** Opens the terminal find bar (Cmd+F). */
+  openFind?(): void;
   now?: () => number;
 }
 
@@ -94,6 +99,8 @@ const MOUSE_SGR_PIXELS = 1016;
 
 const bracketStart = "\x1b[200~";
 const bracketEnd = "\x1b[201~";
+
+export const bracketed = (text: string): string => bracketStart + text + bracketEnd;
 
 /**
  * Clipboard text as a person would type it: a
@@ -132,6 +139,7 @@ export class TerminalInput {
   private peak = 0;
   private decaying = 0;
   private momentum = false;
+  private suppressEnterRepeats = false;
 
   constructor(
     private readonly surface: TerminalSurface,
@@ -142,7 +150,7 @@ export class TerminalInput {
 
   /** Bytes as one paste: bracketed when the program asked for it. */
   private pasted(text: string): string {
-    return this.surface.bracketedPaste() ? bracketStart + text + bracketEnd : text;
+    return this.surface.bracketedPaste() ? bracketed(text) : text;
   }
 
   /** A wheel event; true when it was handled here (ghostty-web's own handling is skipped). */
@@ -243,20 +251,50 @@ export class TerminalInput {
     return Uint8Array.of(0x1b, 0x5b, 0x4d, 32 + button, 32 + cell.col, 32 + cell.row);
   }
 
+  /** Ignore repeated Enter keydowns until Enter is released or another fresh key arrives. */
+  suppressHeldEnter(): void {
+    this.suppressEnterRepeats = true;
+  }
+
+  /** Clear held-Enter suppression once Enter is released or focus leaves the terminal. */
+  releaseHeldEnter(): void {
+    this.suppressEnterRepeats = false;
+  }
+
   /**
    * A key, before ghostty-web encodes it; true when it was handled here. ⌘C
    * (Ctrl+Shift+C elsewhere) copies the selection and never reaches the
    * program; ⌘V is left to the Edit menu's paste (paste below).
    */
   key(event: KeyEventLike): boolean {
-    const copy = (event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === "c") ||
-      (event.ctrlKey && event.shiftKey && !event.metaKey && event.key.toLowerCase() === "c");
-    if (!copy) return false;
-    if (this.surface.hasSelection()) {
-      const text = this.surface.getSelection();
-      if (text !== "") this.deps.copy(text);
+    if (this.suppressEnterRepeats) {
+      if (event.key === "Enter" && event.repeat === true) return true;
+      this.suppressEnterRepeats = false;
     }
-    return true;
+    const lower = event.key.toLowerCase();
+    const copy = (event.metaKey && !event.ctrlKey && !event.altKey && lower === "c") ||
+      (event.ctrlKey && event.shiftKey && !event.metaKey && lower === "c");
+    if (copy) {
+      if (this.surface.hasSelection()) {
+        const text = this.surface.getSelection();
+        if (text !== "") this.deps.copy(text);
+      }
+      return true;
+    }
+    // Cmd+K clears the terminal scrollback buffer on macOS.
+    if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && lower === "k" && this.deps.clear !== undefined) {
+      this.deps.clear();
+      return true;
+    }
+    // Cmd+F (Mac) or Ctrl+Shift+F opens the terminal's find bar.
+    const find =
+      (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && lower === "f") ||
+      (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey && lower === "f");
+    if (find && this.deps.openFind !== undefined) {
+      this.deps.openFind();
+      return true;
+    }
+    return false;
   }
 
   /** A paste event on the terminal; true when it was taken here. */

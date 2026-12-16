@@ -18,7 +18,7 @@ import {
   type GhosttyProbe,
   type GhosttyTarget,
 } from "../src/main/ghostty";
-import { attachCommand, type AttachTarget } from "../src/main/herdr/commands";
+import { attachCommand, attachScript, posixCommand, type AttachTarget } from "../src/main/herdr/commands";
 
 const mac: GhosttyInstall = { platform: "darwin", appPath: "/Applications/Ghostty.app" };
 const linux: GhosttyInstall = { platform: "linux", binaryPath: "/usr/bin/ghostty" };
@@ -75,17 +75,19 @@ describe("the argv", () => {
     const forTerminal = sshArgv(target()).at(-1)!;
     const forAgent = sshArgv(target({ attach: agent })).at(-1)!;
     expect(forTerminal).toBe(attachCommand(terminal, "default"));
-    expect(forTerminal).toContain(" terminal attach 't-7'");
+    expect(forTerminal.startsWith("exec /bin/sh -c 'unset HERDR_SOCKET_PATH;")).toBe(true);
+    expect(forTerminal.endsWith(" terminal attach t-7'")).toBe(true);
     expect(forAgent).toBe(attachCommand(agent, "default"));
-    expect(forAgent).toContain(" agent attach 'w2:p1'");
+    expect(forAgent.endsWith(" agent attach w2:p1'")).toBe(true);
     expect(forAgent.endsWith("\n")).toBe(false);
   });
 
-  it("single-quotes an id with a quote inside the remote command", () => {
+  it("encodes an id with a quote inside the remote command as base64", () => {
     const quoted: AttachTarget = { kind: "agent", paneID: "w1:p'1" };
     const command = sshArgv(target({ attach: quoted })).at(-1)!;
     expect(command).toBe(attachCommand(quoted, "default"));
-    expect(command).toContain(` agent attach 'w1:p'"'"'1'`);
+    expect(command).toBe("exec " + posixCommand(attachScript(quoted, "default")));
+    expect(attachScript(quoted, "default")).toContain(` agent attach "$(echo dzE6cCcx | (base64 -d 2>/dev/null || base64 -D))"`);
   });
 });
 

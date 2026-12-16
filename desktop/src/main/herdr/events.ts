@@ -14,7 +14,7 @@ import { ResponseTooLargeError } from "./errors";
 import type { PinningHostKeyPolicy } from "./host-key-pinning";
 import { paneMethods } from "./pane-methods";
 import type { RelayClient, RelayHandle } from "./relay";
-import { connectSsh, type SshHostConfig } from "./ssh";
+import { connectSsh, disposeSshClient, type SshHostConfig } from "./ssh";
 import { classifySocketFailure } from "./transport";
 
 /** What a stream tells its follower. */
@@ -131,6 +131,7 @@ export function openSshEventStream(
   connect: (config: SshHostConfig, policy: PinningHostKeyPolicy) => Promise<Client> = (c, p) => connectSsh(c, p),
   panes: readonly PaneSubscription[] = [],
 ): EventSubscription {
+  const connectAbort = config.proxyJump ? new AbortController() : undefined;
   let closed = false;
   let over = false;
   let client: Client | null = null;
@@ -140,10 +141,12 @@ export function openSshEventStream(
   const end = (reason: string | null): void => {
     if (closed || over) return;
     over = true;
+    connectAbort?.abort();
     channel?.close();
     channel = null;
-    client?.end();
+    const held = client;
     client = null;
+    disposeSshClient(held);
     sink.ended(reason);
   };
 
@@ -158,13 +161,14 @@ export function openSshEventStream(
   void (async () => {
     let opened: Client;
     try {
-      opened = await connect(config, policy);
+      opened = await connect(connectAbort ? { ...config, signal: connectAbort.signal } : config, policy);
     } catch (error) {
       end(describe(error));
       return;
     }
     if (closed) {
-      opened.end();
+      connectAbort?.abort();
+      disposeSshClient(opened);
       return;
     }
     client = opened;
@@ -203,10 +207,12 @@ export function openSshEventStream(
     close(): void {
       if (closed) return;
       closed = true;
+      connectAbort?.abort();
       channel?.close();
       channel = null;
-      client?.end();
+      const held = client;
       client = null;
+      disposeSshClient(held);
     },
   };
 }

@@ -87,7 +87,7 @@ async function sshMachine() {
       this.emit("close");
     }
     exec(command: string, done: (error: unknown, channel: unknown) => void): void {
-      const encoded = /printf '%s' '([^']+)'/.exec(command)?.[1];
+      const encoded = /printf %s ([A-Za-z0-9+/=]+) \|/.exec(command)?.[1];
       if (encoded === undefined) throw new Error("not a request");
       const line = Buffer.from(encoded, "base64").toString("utf8").trim();
       const request = JSON.parse(line) as { id: string; method: string; params: Record<string, unknown> };

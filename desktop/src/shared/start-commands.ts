@@ -19,6 +19,7 @@
 // confirmation. A reader from before this round reads such a key as one more
 // kind no agent has, and uses it nowhere.
 
+import { quoteWord } from "./model-choices";
 import { withNoDaemon } from "./codex-start";
 
 /** The file, relative to the SSH account's home (SFTP resolves it against the login folder). */
@@ -53,7 +54,86 @@ export type StartCommandsStatus =
   /** The machine did not give the file (why); the next use asks again. */
   | { readonly type: "unreadable"; readonly reason: string };
 
+const directoryKeys = new Set(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_DATA_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]);
+
+const secretKeyPattern =
+  /(?:^|_)(?:API_?KEY|ACCESS_?KEY(?:_ID)?|PRIVATE_?KEY|SECRET_?KEY|AUTH_?KEY|SIGNING_?KEY|SECRET|PASSWORD|PASSWD|PASS|PAT|CREDENTIAL|CREDENTIALS)(?:$|_)|(?:^|_)(?:TOKEN|AUTH_?TOKEN|ACCESS_?TOKEN|REFRESH_?TOKEN|SESSION_?TOKEN|BEARER_?TOKEN|API_?TOKEN|BOT_?TOKEN)$|(?:APIKEY|ACCESSKEY|PRIVATEKEY|SECRETKEY|PASSWORD|PASSWD|AUTHTOKEN|CREDENTIAL)$|_(?:KEY|KEY_ID|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PAT|CREDENTIAL|CREDENTIALS)$/i;
+
+/** True when a JSON property or env variable name looks like a credential or secret key. */
+export function isSecretKey(key: string): boolean {
+  const normalized = key.trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/-/g, "_");
+  return normalized !== "" && secretKeyPattern.test(normalized);
+}
+
+/** Refusal when command text contains an inline secret-bearing assignment (never echoing the value). */
+export function secretAssignmentRefusal(command: string): string | null {
+  for (const segment of command.split(/[\s;&|()]+/)) {
+    if (!segment.includes("=")) continue;
+    const parts = segment.split("=");
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const candidate = parts[i]!.replace(/^['"]+|['"]+$/g, "").replace(/^-+/, "");
+      if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(candidate) && isSecretKey(candidate)) {
+        return "its command cannot contain credential assignments";
+      }
+    }
+  }
+  return null;
+}
+
+/** True when a parsed JSON value contains any secret-bearing property name anywhere inside it. */
+export function hasSecretProperty(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasSecretProperty);
+  if (value === null || typeof value !== "object") return false;
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (isSecretKey(k) || hasSecretProperty(v)) return true;
+  }
+  return false;
+}
+
+export interface AgentSeat {
+  readonly seatTag?: string;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export function hasSeatMetadata(seat: AgentSeat | null | undefined): boolean {
+  return seat !== null && seat !== undefined && (seat.seatTag !== undefined || (seat.env !== undefined && Object.keys(seat.env).length > 0));
+}
+
+export function parseSeat(value: unknown): AgentSeat | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (Object.keys(v).some((key) => !["command", "seatTag", "env"].includes(key))) return null;
+  if (v.seatTag !== undefined && (typeof v.seatTag !== "string" || lineRefusal(v.seatTag))) return null;
+  const seatTag = v.seatTag?.trim();
+  if (seatTag !== undefined && (!seatTag || [...seatTag].length > 24)) return null;
+  const env: Record<string, string> = {};
+  if (v.env !== undefined) {
+    if (!v.env || typeof v.env !== "object" || Array.isArray(v.env)) return null;
+    for (const [key, path] of Object.entries(v.env)) {
+      if (!directoryKeys.has(key) || typeof path !== "string" || !path.trim() || lineRefusal(path)) return null;
+      env[key] = path;
+    }
+  }
+  return { seatTag, env };
+}
+
+/** Expand only the remote home prefix. Everything else stays one literal shell word. */
+export function quoteSeatDirectory(path: string): string {
+  return path === "~" || path.startsWith("~/") ? '"$HOME"' + quoteWord(path.slice(1)) : quoteWord(path);
+}
+
+/** Validate the plain executable separately. Only the generated assignments contain shell quoting. */
+export function seatCommand(commands: AgentStartCommands | null, kind: string, command: string): string {
+  const seat = commands?.seats && Object.hasOwn(commands.seats, kind) ? commands.seats[kind] : undefined;
+  if (!seat) return command;
+  const env = parseSeat(seat)?.env;
+  if (!env) throw new Error("Invalid seat environment.");
+  const prefix = Object.keys(env).sort().map((key) => `${key}=${quoteSeatDirectory(env[key]!)}`);
+  return [...prefix, command].join(" ");
+}
+
 export interface AgentStartCommands {
+  readonly seats?: Readonly<Record<string, AgentSeat>>;
   readonly status: StartCommandsStatus;
   /** Kind → the command to type, only those that passed. */
   readonly commands: Readonly<Record<string, string>>;
@@ -82,7 +162,7 @@ export const maximumUpdateCommandLength = 200;
 export function updateCommandRefusal(command: string): string | null {
   if (command.trim() === "") return "its command is empty";
   if ([...command].length > maximumUpdateCommandLength) return `its command is longer than ${maximumUpdateCommandLength} characters`;
-  return lineRefusal(command);
+  return lineRefusal(command) ?? secretAssignmentRefusal(command);
 }
 
 /** The character checks both commands share: one line, no control or invisible character (no length). */
@@ -123,7 +203,7 @@ export function commandFor(commands: AgentStartCommands, kind: string): string |
 export function startCommandRefusal(command: string): string | null {
   if (command.trim() === "") return "its command is empty";
   if ([...command].length > maximumCommandLength) return `its command is longer than ${maximumCommandLength} characters`;
-  return lineRefusal(command);
+  return lineRefusal(command) ?? secretAssignmentRefusal(command);
 }
 
 /** The characters a start command's words are made of. */
@@ -147,7 +227,8 @@ export function plainCommandRefusal(command: string): string | null {
       return `has ${shown}, not allowed in a plain command`;
     }
   }
-  return null;
+  const secret = secretAssignmentRefusal(command);
+  return secret === null ? null : secret.replace(/^its command /, "");
 }
 
 /**
@@ -167,7 +248,7 @@ export function typedStart(commands: AgentStartCommands, kind: string): TypedSta
   }
   const refusal = plainCommandRefusal(command);
   // A Codex command whose program is `codex` gets `--no-daemon` once (codex-start.ts withNoDaemon).
-  if (refusal === null) return { type: "typed", command: kind === "codex" ? withNoDaemon(command) : command };
+  if (refusal === null) return { type: "typed", command: seatCommand(commands, kind, kind === "codex" ? withNoDaemon(command) : command) };
   return { type: "herdr", notTyped: `the ${kind} command in ${startCommandsDisplayPath} ${refusal}` };
 }
 
@@ -202,6 +283,11 @@ export const editableStartKinds: readonly EditableStartKind[] = [
 
 export function isEditableStartKind(value: unknown): value is string {
   return typeof value === "string" && editableStartKinds.some((entry) => entry.kind === value);
+}
+
+/** The stock default executable for `kind` when clearing a customized command while retaining seat metadata. */
+export function stockCommandFor(kind: string): string {
+  return editableStartKinds.find((entry) => entry.kind === kind)?.stock ?? kind;
 }
 
 /** The longest text the save request carries (a longer one is refused before any check: 64 characters is the limit). */
@@ -246,7 +332,11 @@ export function parseStartCommands(data: Uint8Array | null): AgentStartCommands 
   const commands: Record<string, string> = {};
   const refused: Record<string, string> = {};
   const updates: Record<string, string> = {};
-  for (const [kind, value] of Object.entries(object as Record<string, unknown>)) {
+  const seats: Record<string, AgentSeat> = {};
+  for (const [kind, raw] of Object.entries(object as Record<string, unknown>)) {
+    if (kind === "__proto__" || isSecretKey(kind)) continue;
+    const seat = typeof raw === "string" || updateKindOfKey(kind) !== null ? null : parseSeat(raw);
+    const value = seat ? (raw as Record<string, unknown>).command : raw;
     if (typeof value !== "string") {
       refused[kind] = "its command is not text";
       continue;
@@ -260,11 +350,14 @@ export function parseStartCommands(data: Uint8Array | null): AgentStartCommands 
       continue;
     }
     const reason = startCommandRefusal(value);
-    if (reason === null) commands[kind] = value;
+    if (reason === null) {
+      commands[kind] = value;
+      if (seat) seats[kind] = seat;
+    }
     else refused[kind] = reason;
   }
   const read = startCommandsWith({ type: "read" }, commands, refused);
-  return Object.keys(updates).length === 0 ? read : { ...read, updates };
+  return { ...read, ...(Object.keys(updates).length ? { updates } : {}), ...(Object.keys(seats).length ? { seats } : {}) };
 }
 
 /** A value from the main process (or anywhere untrusted) as start commands, or null when it is not one. */
@@ -280,6 +373,8 @@ export function isAgentStartCommands(value: unknown): value is AgentStartCommand
     ["absent", "read", "malformed", "unreadable"].includes(status["type"] as string) &&
     map(v["commands"]) &&
     map(v["refused"]) &&
+    (v.seats === undefined || (v.seats !== null && typeof v.seats === "object" && !Array.isArray(v.seats) &&
+      Object.values(v.seats).every((seat) => parseSeat(seat) !== null))) &&
     (v["updates"] === undefined || map(v["updates"]))
   );
 }

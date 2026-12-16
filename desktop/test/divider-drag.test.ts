@@ -215,7 +215,11 @@ async function page() {
     for (const listener of Array.from(listeners.get(type) ?? [])) listener(event);
   };
   const count = (type: string) => listeners.get(type)?.size ?? 0;
-  const dragListeners = () => ["pointermove", "pointerup", "pointercancel", "blur", "visibilitychange"].map(count).reduce((a, b) => a + b, 0);
+  const dragEventTypes = ["pointermove", "pointerup", "pointercancel", "blur", "visibilitychange"] as const;
+  const totalDragEventListeners = () => dragEventTypes.map(count).reduce((a, b) => a + b, 0);
+  // App itself keeps a window blur listener (for Cmd-hold jump hints); measure only listeners added by a drag.
+  const baselineDragListeners = totalDragEventListeners();
+  const dragListeners = () => totalDragEventListeners() - baselineDragListeners;
   const width = () => (splitProps()?.["tiles"] as { frame: { width: number } }[] | undefined)?.[0]?.frame.width;
   const notice = () => elements(app.tree).find((element) => element.props["className"] === "app-toast")?.props["children"] ?? null;
   return {
@@ -233,6 +237,8 @@ async function page() {
     dragListeners,
     width,
     notice,
+    /** The next frame (requestAnimationFrame runs on a timer here). */
+    frame: () => new Promise((resolve) => setTimeout(resolve, 0)),
   };
 }
 
@@ -263,6 +269,8 @@ describe("a divider drag belongs to its view", () => {
     const s = p.mountSplit();
     s.press();
     p.fire("pointermove", { clientX: 650, clientY: 100 });
+    // The tiles follow once a frame.
+    await p.frame();
     expect(p.width()).toBeCloseTo(0.65, 5);
     p.fire("pointerup", { clientX: 650, clientY: 100 });
     expect(p.actions).toHaveLength(1);
@@ -284,6 +292,8 @@ describe("a divider drag belongs to its view", () => {
     const s = p.mountSplit();
     s.press();
     p.fire("pointermove", { clientX: 700, clientY: 100 });
+    // The tiles follow once a frame.
+    await p.frame();
     expect(p.width()).toBeCloseTo(0.7, 5);
     p.fire("pointercancel");
     expect(p.dragListeners()).toBe(0);

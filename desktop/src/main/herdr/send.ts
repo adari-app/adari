@@ -32,10 +32,11 @@ import {
   RequestTooLargeError,
 } from "./errors";
 import { agentKind, runsAgent, agentSession, isCompactCommand, notAtPromptText, paneChangedTexts, runChangedText, screenNotReadyText, type SendBinding } from "../../shared/send-binding";
-import { matchPrompt, showsInputPrompt } from "../../shared/prompt/matcher";
+import { agyTrace, matchPrompt, readRows, showsInputPrompt, trimWhitespace, withoutEscapes } from "../../shared/prompt/matcher";
 import { APIError, type AgentInfo, type TopologyPaneInfo } from "./wire";
 import { isSlashCommand } from "../../shared/slash-command";
-import { codexClearedScreen, codexCommandAnswer } from "../../shared/codex-command";
+import { codexClearedFolderRows, codexClearedLogoRows, codexClearedScreen, codexClearedStatusRows, codexCommandAnswer } from "../../shared/codex-command";
+import { codexPlaceholders } from "../../shared/approval-modes";
 import type { CommandAnswerWord } from "../../shared/speed-record";
 import { catalogAgentNames } from "../../shared/model-catalog";
 import {
@@ -57,7 +58,7 @@ import {
   type TakeBackTurn,
 } from "./claude-box";
 import {
-  agyBoxEmpty,
+  agyBoxDraft,
   agyClearedScreen,
   agyInputClear,
   agyPreSendReadMs,
@@ -623,6 +624,8 @@ interface PaneSendState {
 
 /** Per machine (its writer) and pane: newest send generation and abort wake-up for any background answer read. */
 const paneSends = new WeakMap<PaneWriter, Map<string, PaneSendState>>();
+/** Monotonic per-process send token so clearing a pane never resets its generation back to 1. */
+let nextPaneSendGen = 0;
 
 function paneSendState(writer: PaneWriter, paneID: string): PaneSendState {
   let panes = paneSends.get(writer);
@@ -640,7 +643,8 @@ function paneSendState(writer: PaneWriter, paneID: string): PaneSendState {
 
 function beginPaneSend(writer: PaneWriter, paneID: string): number {
   const state = paneSendState(writer, paneID);
-  state.gen += 1;
+  nextPaneSendGen += 1;
+  state.gen = nextPaneSendGen;
   const abort = state.abort;
   state.abort = undefined;
   abort?.();
@@ -648,13 +652,43 @@ function beginPaneSend(writer: PaneWriter, paneID: string): number {
 }
 
 function isPaneSendCurrent(writer: PaneWriter, paneID: string, gen: number): boolean {
-  return paneSendState(writer, paneID).gen === gen;
+  return paneSends.get(writer)?.get(paneID)?.gen === gen;
+}
+
+/**
+ * Drops tracked send-generation state and wakes any pending abortable sleep for `paneID` (or every pane on `writer`
+ * when `paneID` is omitted). Safe to call on pane close or host disconnect.
+ */
+export function clearPaneSend(writer: PaneWriter, paneID?: string): void {
+  const panes = paneSends.get(writer);
+  if (panes === undefined) return;
+  if (paneID === undefined) {
+    for (const state of panes.values()) {
+      const abort = state.abort;
+      state.abort = undefined;
+      abort?.();
+    }
+    panes.clear();
+    paneSends.delete(writer);
+    return;
+  }
+  const state = panes.get(paneID);
+  if (state === undefined) return;
+  panes.delete(paneID);
+  const abort = state.abort;
+  state.abort = undefined;
+  abort?.();
+  if (panes.size === 0) paneSends.delete(writer);
 }
 
 function sleepAbortable(writer: PaneWriter, paneID: string, gen: number, ms: number): Promise<void> {
   if (ms <= 0 || !isPaneSendCurrent(writer, paneID, gen)) return Promise.resolve();
   return new Promise((resolve) => {
-    const state = paneSendState(writer, paneID);
+    const state = paneSends.get(writer)?.get(paneID);
+    if (state === undefined || state.gen !== gen) {
+      resolve();
+      return;
+    }
     let done = false;
     const finish = () => {
       if (done) return;
@@ -870,11 +904,11 @@ async function sendBoundNow(
   // stand as this prompt's baseline. Changed: no baseline, so no Return goes and the send ends unconfirmed
   // unless the reads see it taken.
   const pictured = box !== undefined && imagePaths(text).length > 0;
-  const baselineBound = pictured ? bindingNow(site, expected, box, paneID) : null;
   // Claude Code's record for the session the Send is bound to (only a named session has one): its end, read right
   // before the write (below), is where the proof that it went is looked for.
   const record = pictured && expected.session !== null ? box.record?.(expected.session) : undefined;
-  let baseline: BoxBefore | null = pictured ? await boxBefore(box.site) : null;
+  let baselineBound: ReturnType<typeof bindingNow> | null = pictured && record === undefined ? bindingNow(site, expected, box, paneID) : null;
+  let baseline: BoxBefore | null = pictured && record === undefined ? await boxBefore(box.site) : null;
   if (!(await site.fresh())) throw new Error(expected.isAgent ? guardTexts.unchecked(name) : guardTexts.uncheckedPane);
   // Nothing awaited between this check and the write (the hook review's read below checks it again after).
   const checkNow = (): Exclude<SendPlan, { readonly kind: "refused" }> => {
@@ -950,7 +984,7 @@ async function sendBoundNow(
   const agyBudget = site.agyEscBudget ?? { used: false };
   let agyBeforeScreen: string | null = null;
   let didAgyRead = false;
-  if (expected.isAgent && agyPane !== null && agyAskingPane(agyPane, site.agent())) {
+  if (command === undefined && expected.isAgent && agyPane !== null && agyAskingPane(agyPane, site.agent())) {
     didAgyRead = true;
     let seen = await agyPreSendRead(site);
     if (seen !== null && readAgyView(seen) !== null) {
@@ -965,7 +999,6 @@ async function sendBoundNow(
           if (!sameRun(expected, site)) return runChangedText(expected);
           const found = mismatch(expected, site.pane(), site.agent());
           if (found !== null) return refusalFor(found, found === "sessionUnknown" ? name : displayName(name));
-          if (typedMoved()) return typedCommandChangedText;
           const nowPane = site.pane();
           if (nowPane === null || !agyAskingPane(nowPane, site.agent())) return agyViewOpenText;
           return null;
@@ -979,18 +1012,37 @@ async function sendBoundNow(
     if (seen === null) throw new Error(agyScreenUnreadText);
     if (!agyInputClear(seen)) {
       if (agySurvey(seen, paneID) !== null) throw new Error(answerTexts.surveyFeedback);
-      throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
+      if (showsAgyQuestion(matchPrompt(seen, paneID, "agy")) || agyTrace(seen)) {
+        throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
+      }
+      // Neither a verified idle input box nor a recognizable question/trace: perform one short settle re-read
+      // before refusing, and avoid reporting an unrelated transient screen as an unreadable question.
+      await agyPause();
+      const settled = await agyPreSendRead(site);
+      if (settled === null) throw new Error(agyScreenUnreadText);
+      if (readAgyView(settled) !== null) throw new Error(agyViewOpenText);
+      if (!agyInputClear(settled)) {
+        if (agySurvey(settled, paneID) !== null) throw new Error(answerTexts.surveyFeedback);
+        if (showsAgyQuestion(matchPrompt(settled, paneID, "agy")) || agyTrace(settled)) {
+          throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
+        }
+        throw new Error(agyScreenUnreadText);
+      }
+      seen = settled;
     }
-    // A typed command (a model pick) goes only into the box this last read shows empty and idle: a draft that came
-    // since the pick's own read is never written into (an ordinary Send keeps its own treatment of drafts).
-    if (command !== undefined && !agyBoxEmpty(seen)) throw new Error(agyPickDraftText);
     agyBeforeScreen = seen;
     plan = checkNow();
-  } else if (expected.isAgent && agyKind) {
-    // Working turn (or disagreeing status): read once to detect an open view, press no Esc, refuse if open.
+  } else if (command === undefined && expected.isAgent && agyKind) {
+    // Working turn (or disagreeing status): read once to detect an open view or a live question/survey; zero Esc.
     didAgyRead = true;
     const seen = await agyRead(site);
-    if (seen !== null && readAgyView(seen) !== null) throw new Error(agyViewOpenText);
+    if (seen !== null) {
+      if (readAgyView(seen) !== null) throw new Error(agyViewOpenText);
+      if (agySurvey(seen, paneID) !== null) throw new Error(answerTexts.surveyFeedback);
+      if (showsAgyQuestion(matchPrompt(seen, paneID, "agy"))) {
+        throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
+      }
+    }
     agyBeforeScreen = seen;
     plan = checkNow();
   }
@@ -1018,15 +1070,20 @@ async function sendBoundNow(
     codexBeforeScreen = await codexBefore.settled();
     plan = checkNow();
   }
-  // The record's end, read after every wait of the staging and right before the write (nothing awaited after it):
-  // only a line written after this read can stand for this prompt.
+  // Take boxBefore first and then record.end() right before the write (after every staging wait) so a delayed line
+  // from an earlier identical picture send written during boxBefore cannot leak into since(recordFrom).
   let recordFrom: number | null = null;
   if (record !== undefined && plan.kind === "prompt") {
+    baselineBound = pictured ? bindingNow(site, expected, box!, paneID) : null;
+    baseline = pictured ? await boxBefore(box!.site) : null;
     recordFrom = await record.end().catch(() => null);
     plan = checkNow();
   }
-  // The run (or its input) changed between the baseline read and this snapshot: not its baseline.
-  if (baselineBound !== null && !baselineBound.holds()) baseline = null;
+  // The run (or its input) changed between the baseline read and this snapshot: neither baseline stands.
+  if (baselineBound !== null && !baselineBound.holds()) {
+    baseline = null;
+    recordFrom = null;
+  }
   // For an ordinary Antigravity CLI message on the prompt route, check the latest
   // snapshot again after the screen read (and any retry or Esc confirming read) right
   // before writing. With the relay up and sidebar events live, fresh() uses the current
@@ -1045,6 +1102,36 @@ async function sendBoundNow(
     if (!checked) throw new Error(guardTexts.unchecked(name));
     plan = checkNow();
   }
+  const sentKindEarly = agentKind(site.agent(), site.pane());
+  let agyStaleFallback = false;
+  let agyPrePrompt: AgyPrePromptBinding | null = null;
+  let agySentRun: BoxRun | null = null;
+  if (plan.kind === "prompt" && expected.isAgent && (agyKind || sentKindEarly === "agy")) {
+    if (screen !== null && !screen.guard.clear()) throw new Error(screenRefusal(screen));
+    // Nothing is awaited between the fresh snapshot checks above and agent.prompt; refuse
+    // synchronously if the latest snapshot says the pane or agent is waiting for an answer.
+    if (dialogShown(site.pane(), site.agent())) {
+      throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
+    }
+    agySentRun = boxRunOf(site);
+    agyPrePrompt = {
+      run: site.run?.() ?? null,
+      terminalID: site.pane()?.terminalID ?? "",
+      session: agentSession(site.agent()),
+    };
+    composerWrites.wrote(site.writer, paneID);
+    try {
+      await site.writer.prompt(paneID, plan.text);
+      site.box?.sent(plan.text, agySentRun, false);
+      return;
+    } catch (error) {
+      if (!(error instanceof APIError) || !isAgyStaleBlockCode(error.code)) {
+        throw new Error(writeFailure(error, true, sentKindEarly));
+      }
+      plan = await agyStaleBlockFallback(site, paneID, text, expected, name, agyPrePrompt, error);
+      agyStaleFallback = true;
+    }
+  }
   if (plan.kind === "prompt" || !expected.isAgent) {
     // The run the message goes to, by the snapshot just checked (its own message for that run only).
     const sentRun = box === undefined ? null : boxRunOf(site);
@@ -1053,11 +1140,6 @@ async function sendBoundNow(
     let pictures: { readonly bound: PromptBinding; readonly idleBefore: boolean } | null = null;
     // The latest read of the pane still shows no hook review (nothing awaited before the write).
     if (screen !== null && !screen.guard.clear()) throw new Error(screenRefusal(screen));
-    // Nothing is awaited between the fresh snapshot checks above and deliver(); also refuse
-    // synchronously if the latest snapshot says the pane or agent is waiting for an answer.
-    if (plan.kind === "prompt" && (agyKind || sentKind === "agy") && dialogShown(site.pane(), site.agent())) {
-      throw new Error(promptRefusal(new APIError("agent_blocked", "agent is blocked")));
-    }
     try {
       // This write starts now: a cleanup bound before it writes no more keys.
       composerWrites.wrote(site.writer, paneID);
@@ -1100,7 +1182,7 @@ async function sendBoundNow(
   // and only for the line main itself planned being a typed `/compact`
   // (with or without one line of instructions); the page's flag alone admits nothing else while it works.
   const compactQueues = expected.queuesWhileWorking === true && plan.kind === "typed" && isCompactCommand(plan.text) && claudeQueues(site.pane(), site.agent());
-  if (expected.atPromptOnly === true && !atPrompt(site.pane(), site.agent()) && !compactQueues) {
+  if (!agyStaleFallback && expected.atPromptOnly === true && !atPrompt(site.pane(), site.agent()) && !compactQueues) {
     throw new Error(notAtPromptText);
   }
   // A command line goes only for the run it was picked on (the page sends the run it showed).
@@ -1132,13 +1214,18 @@ async function sendBoundNow(
   // failed, crossed a reconnect or is still out after it still takes none. Codex's path does not wait here.
   if (screen !== null && screen.kind.toLowerCase() !== "codex") await screen.guard.settle();
   // The checks right before the Return, on the latest snapshot, nothing awaited in them.
-  const returnChecks = (): void => {
-    if (!sameRun(expected, site)) throw new Error(guardTexts.noReturn(name, "it is not the one picked any more"));
-    const after = mismatch(expected, site.pane(), site.agent());
-    if (after !== null) throw new Error(guardTexts.noReturn(name, noReturnWhy[after]));
+  const returnChecks = (allowStaleDialog = false): void => {
+    if (agyStaleFallback && agyPrePrompt !== null) {
+      const staleBinding = agyStaleBlockBindingMismatch(site, expected, name, agyPrePrompt, true);
+      if (staleBinding !== null) throw new Error(staleBinding);
+    } else {
+      if (!sameRun(expected, site)) throw new Error(guardTexts.noReturn(name, "it is not the one picked any more"));
+      const after = mismatch(expected, site.pane(), site.agent());
+      if (after !== null) throw new Error(guardTexts.noReturn(name, noReturnWhy[after]));
+    }
     // A dialog or menu shown since the text went (the agent's or the pane's word) would take
     // this Return as its answer: none is pressed, now or later.
-    if (waitsForAnswer(site.agent()) || site.pane()?.agentStatus === "blocked") {
+    if (!allowStaleDialog && (waitsForAnswer(site.agent()) || site.pane()?.agentStatus === "blocked")) {
       throw new Error(guardTexts.noReturn(name, `${name} is waiting for an answer now`));
     }
     // A hook review read since the text went takes no Return (nothing awaited before the key).
@@ -1164,7 +1251,26 @@ async function sendBoundNow(
       await pause();
     }
   }
-  returnChecks();
+  let allowStaleDialog = false;
+  if (agyStaleFallback) {
+    const afterScreen = await agyPreSendRead(site);
+    if (!(await site.fresh())) throw new Error(guardTexts.noReturn(name, "the app could not check it before its Return"));
+    if (agyPrePrompt !== null) {
+      const staleBinding = agyStaleBlockBindingMismatch(site, expected, name, agyPrePrompt, true);
+      if (staleBinding !== null) throw new Error(staleBinding);
+    }
+    const afterDraft = afterScreen === null ? null : agyStaleBlockBoxDraft(afterScreen, paneID);
+    if (afterDraft === null || afterDraft.trim() === "") {
+      const why =
+        afterScreen !== null &&
+        (showsAgyQuestion(matchPrompt(afterScreen, paneID, "agy")) || agySurvey(afterScreen, paneID) !== null || dialogShown(site.pane(), site.agent()))
+          ? `${name} is waiting for an answer now`
+          : `${name}'s screen did not show the message in its box before its Return`;
+      throw new Error(guardTexts.noReturn(name, why));
+    }
+    allowStaleDialog = true;
+  }
+  returnChecks(allowStaleDialog);
   // A Codex command line's read from before, settled since the send stopped waiting for it, still came before this
   // Return (nothing awaited from here to the key).
   if (codexBeforeScreen === null && codexBefore !== null) codexBeforeScreen = codexBefore.now();
@@ -1177,6 +1283,9 @@ async function sendBoundNow(
     // Herdr refused the Return: say so, and why when the pane shows it.
     const gone = (await site.fresh()) ? mismatch(expected, site.pane(), site.agent()) : null;
     throw new Error(gone === null ? guardTexts.returnRefused(name) : guardTexts.noReturn(name, noReturnWhy[gone]));
+  }
+  if (agyStaleFallback) {
+    site.box?.sent(text, agySentRun, false);
   }
   if (codexCommand !== null && plan.kind === "typed") {
     const inputsAtReturn = site.inputGeneration?.();
@@ -1211,7 +1320,7 @@ async function sendBoundNow(
       else onAnswer(answer, answer.kind === "none" ? word : "shown");
     };
   }
-  if (site.commandAnswer !== undefined && expected.isAgent && agyKind) {
+  if (!agyStaleFallback && site.commandAnswer !== undefined && expected.isAgent && agyKind) {
     const inputsAtReturn = site.inputGeneration?.();
     const onAnswer = site.commandAnswer;
     const beforeScreen = agyBeforeScreen;
@@ -1315,9 +1424,19 @@ export class SendChecks {
   private readonly checks = new Map<string, Promise<SendCheck>>();
   /** Per check still running, what stops its record reads (the page ended it); gone once it answered. */
   private readonly stops = new Map<string, () => void>();
+  /** Per settled check, its expiry timer so `take`, `end`, cap eviction, and `clear` never leak timers. */
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   static isId(id: string): boolean {
     return /^check-[0-9]{1,15}$/.test(id);
+  }
+
+  private clearTimer(id: string): void {
+    const timer = this.timers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.timers.delete(id);
+    }
   }
 
   open(outcome: Promise<SendCheck>, stop?: () => void): string {
@@ -1328,11 +1447,20 @@ export class SendChecks {
     for (const oldest of this.checks.keys()) {
       if (this.checks.size <= SendChecks.kept) break;
       this.checks.delete(oldest);
+      this.clearTimer(oldest);
+      const evictedStop = this.stops.get(oldest);
+      this.stops.delete(oldest);
+      evictedStop?.();
     }
     void outcome.then(() => {
       this.stops.delete(id);
-      const timer = setTimeout(() => this.checks.delete(id), SendChecks.keptMs);
+      if (!this.checks.has(id)) return;
+      const timer = setTimeout(() => {
+        this.timers.delete(id);
+        this.checks.delete(id);
+      }, SendChecks.keptMs);
       timer.unref?.();
+      this.timers.set(id, timer);
     });
     return id;
   }
@@ -1341,7 +1469,18 @@ export class SendChecks {
   end(id: string): void {
     const stop = this.stops.get(id);
     this.stops.delete(id);
+    this.clearTimer(id);
+    this.checks.delete(id);
     stop?.();
+  }
+
+  /** Stops all pending checks and clears all retained outcomes and expiry timers (disconnect / shutdown). */
+  clear(): void {
+    for (const stop of this.stops.values()) stop();
+    this.stops.clear();
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.checks.clear();
   }
 
   /** The outcome for `id` (waiting for it), once; null when none is kept. */
@@ -1349,6 +1488,7 @@ export class SendChecks {
     const outcome = this.checks.get(id);
     if (outcome === undefined) return null;
     this.checks.delete(id);
+    this.clearTimer(id);
     return outcome;
   }
 }
@@ -1582,7 +1722,7 @@ export async function readAgyCommandAnswer(options: {
     if (now() >= deadline) break;
     if (attempt > 0) await waitStep(deadline);
     if (superseded()) return null;
-    if (options.beforeScreen === null || options.check() !== null) return { kind: "none" };
+    if (options.check() !== null) return { kind: "none" };
     const screen = await commandStepWithin(deadline, now, () => options.read(() => now() < deadline && !superseded()));
     if (superseded()) return null;
     if (now() >= deadline) break;
@@ -1626,7 +1766,7 @@ export async function readAgyCommandAnswer(options: {
       }
       return { kind: "view", text: view.text, stillOpen: true };
     }
-    const inline = newAgyCommandResult(options.beforeScreen, screen, options.command);
+    const inline = options.beforeScreen === null ? null : newAgyCommandResult(options.beforeScreen, screen, options.command);
     if (inline !== null) {
       if (options.check() !== null) return { kind: "none" };
       return { kind: "inline", text: inline };
@@ -1687,16 +1827,99 @@ function startCodexBeforeRead(
   };
 }
 
+const codexBannerTitleWithPrerelease = /^ +>_ OpenAI Codex \(v\d+(?:\.\d+)+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?(?:\+[A-Za-z0-9][A-Za-z0-9.-]*)?\)$/u;
+const codexNotStatusWords = ["esc to interrupt", "esc to cancel", "enter to confirm"];
+const isCodexLogoLine = (row: string): boolean => /^[ \u{2800}-\u{28FF}]*$/u.test(row) && /[\u{2800}-\u{28FF}]/u.test(row);
+const isEmptyCodexBoxLine = (row: string): boolean => row === "\u{203A}" || codexPlaceholders.some((p) => row === `\u{203A} ${p}`);
+
+function codexRowsSay(rows: readonly string[], words: string): boolean {
+  const parts = rows.map((row) => trimWhitespace(row).toLowerCase());
+  return [parts.join(" "), parts.join("")].some((joined) => joined.replace(/\s+/gu, " ").includes(words));
+}
+
+function isCodexFolderContinuation(trimmed: string, prevRow: string, prevTrimmed: string, bannerWidth: number): boolean {
+  if (!/\s/u.test(trimmed)) return true;
+  if (
+    trimmed.includes("\t") ||
+    trimmed.includes("  ") ||
+    trimmed.includes(": ") ||
+    trimmed.includes("\u{2022}") ||
+    trimmed.includes("\u{B7}") ||
+    trimmed.startsWith("\u{2514}") ||
+    trimmed.startsWith("\u{26A0}") ||
+    /[.!?]$/u.test(trimmed)
+  ) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
+  if (codexNotStatusWords.some((words) => lower.includes(words))) return false;
+  // Require wrap evidence on the preceding folder row so same-indent prose after a short path is rejected.
+  return (prevTrimmed.length > 1 && prevTrimmed.endsWith("/")) || trimmed.startsWith("/") || prevRow.length >= bannerWidth;
+}
+
+/**
+ * Matches Codex's cleared start screen, extending `codexClearedScreen` to also accept prerelease version suffixes
+ * (e.g. `v0.172.0-alpha.1`, `v0.172.0-rc.1`) and wrapped folder paths containing spaces (while still rejecting prose
+ * or notices such as `"Notice: settings were reloaded."` or `"Waiting for approval"`). Mirrors
+ * `CodexCommandAnswer.clearedScreen` in HerdrKit.
+ */
+export function codexClearedScreenMatch(text: string): boolean {
+  if (codexClearedScreen(text)) return true;
+  const rows = readRows(text).map((row) => withoutEscapes(row).replace(/\u{00A0}/gu, " ").replace(/\s+$/u, ""));
+  const blank = (row: string): boolean => trimWhitespace(row) === "";
+  const margin = (row: string): boolean => row !== "" && row[0] !== " ";
+  while (rows.length > 0 && blank(rows.at(-1)!)) rows.pop();
+  let top = rows.length;
+  while (top > 0 && !blank(rows[top - 1]!) && !margin(rows[top - 1]!)) top -= 1;
+  const status = rows.slice(top);
+  if (status.length === 0 || status.length > codexClearedStatusRows || !codexRowsSay(status, " \u{B7} ")) return false;
+  if (codexNotStatusWords.some((words) => codexRowsSay(status, words))) return false;
+  const box = top - 2;
+  if (box < 0 || !blank(rows[top - 1]!) || !isEmptyCodexBoxLine(rows[box]!)) return false;
+  const above = rows.slice(0, box);
+  let at = 0;
+  while (at < above.length && blank(above[at]!)) at += 1;
+  const banner = at < above.length && codexBannerTitleWithPrerelease.test(above[at]!);
+  if (banner) {
+    const bannerWidth = above[at]!.length;
+    at += 1;
+    const folder = above[at];
+    if (folder !== undefined && !blank(folder)) {
+      const path = trimWhitespace(folder);
+      if (margin(folder) || !(path.startsWith("/") || path.startsWith("~"))) return false;
+      const indent = /^ */u.exec(folder)![0].length;
+      let prevRow = folder;
+      let prevTrimmed = path;
+      at += 1;
+      for (let taken = 1; taken < codexClearedFolderRows && at < above.length; taken += 1) {
+        const row = above[at]!;
+        const trimmed = trimWhitespace(row);
+        if (blank(row) || /^ */u.exec(row)![0].length !== indent || !isCodexFolderContinuation(trimmed, prevRow, prevTrimmed, bannerWidth)) break;
+        prevRow = row;
+        prevTrimmed = trimmed;
+        at += 1;
+      }
+    }
+    while (at < above.length && blank(above[at]!)) at += 1;
+  }
+  const logoStart = at;
+  while (at < above.length && isCodexLogoLine(above[at]!)) at += 1;
+  const logo = at - logoStart;
+  if (logo > codexClearedLogoRows || (!banner && logo === 0)) return false;
+  return above.slice(at).every(blank);
+}
+
 /**
  * Reads a Codex pane after a slash command's Return for what it printed (codexCommandAnswer), with the Antigravity CLI
  * answer's bound and pause after each reply, each read `codexAnswerReadLines` rows. Presses nothing. The answer's rows
- * as an `inline` answer; `none` when there is no read from before the line, the pane or its run changed, the Terminal
- * had input since the Return, or no read showed one (a list or a picker open, a turn running, the rows scrolled away,
- * the command row not joined to the read before), its word told to `missed` (runChanged, paneChanged, terminalInput;
- * unread when no read answered, else notFound); null once a newer Send to the pane began (dropped).
+ * as an `inline` answer; `none` when there is no read from before the line (except `/clear` with a `cleared` callback),
+ * the pane or its run changed, the Terminal had input since the Return, or no read showed one (a list or a picker open,
+ * a turn running, the rows scrolled away, the command row not joined to the read before), its word told to `missed`
+ * (runChanged, paneChanged, terminalInput; unread when no read answered, else notFound); null once a newer Send to the
+ * pane began (dropped).
  * For a command that is exactly `/clear`, the first of these reads that shows Codex's cleared start screen
- * (codexClearedScreen), with `check` still clear after it, tells `cleared` once (clearTeller); the reads and the answer
- * go on as for any other command (the same reads, the same bound).
+ * (`codexClearedScreenMatch`), with `check` still clear after it, tells `cleared` once (clearTeller) and returns
+ * `{ kind: "none" }` immediately instead of continuing to poll for the rest of the deadline.
  */
 export async function readCodexCommandAnswer(options: {
   readonly command: string;
@@ -1711,13 +1934,14 @@ export async function readCodexCommandAnswer(options: {
 }): Promise<AgyCommandAnswer | null> {
   const superseded = options.superseded ?? (() => false);
   const now = options.now ?? Date.now;
-  const tellClear = clearTeller(options.command, codexClearedScreen, options.cleared);
+  const isClear = options.command.trim() === "/clear";
+  const tellClear = clearTeller(options.command, codexClearedScreenMatch, options.cleared);
   const none: AgyCommandAnswer = { kind: "none" };
   const changed = (why: string): AgyCommandAnswer => {
     options.missed?.(why === "run changed" ? "runChanged" : why === "terminal input" ? "terminalInput" : "paneChanged");
     return none;
   };
-  if (options.beforeScreen === null) return superseded() ? null : none;
+  if (options.beforeScreen === null && !(isClear && options.cleared !== undefined)) return superseded() ? null : none;
   const deadline = now() + commandAnswerDeadlineMs;
   let answered = false;
   for (;;) {
@@ -1729,9 +1953,13 @@ export async function readCodexCommandAnswer(options: {
     if (superseded()) return null;
     if (screen !== null) {
       answered = true;
+      if (isClear && codexClearedScreenMatch(screen) && options.check() === null) {
+        tellClear(screen, options.check);
+        return none;
+      }
       tellClear(screen, options.check);
     }
-    const text = screen === null ? null : codexCommandAnswer(options.beforeScreen, screen, options.command);
+    const text = screen === null || options.beforeScreen === null ? null : codexCommandAnswer(options.beforeScreen, screen, options.command);
     if (text !== null) {
       const after = options.check();
       return after === null ? { kind: "inline", text } : changed(after);
@@ -1761,6 +1989,107 @@ async function commandStepWithin<T>(deadline: number, now: () => number, work: (
   } finally {
     clearTimeout(timer);
   }
+}
+
+const agyStaleBlockCodes: ReadonlySet<string> = new Set(["agent_blocked", "agent_input_pending"]);
+
+function isAgyStaleBlockCode(code: string): boolean {
+  return agyStaleBlockCodes.has(code);
+}
+
+/**
+ * Returns the parsed input box draft when a fresh screen read proves Antigravity CLI is at a clean
+ * idle input box with no open view, close-hint row, feedback survey, or active question/approval prompt;
+ * returns null otherwise.
+ */
+function agyStaleBlockBoxDraft(screen: string, paneID: string): string | null {
+  if (readAgyView(screen) !== null || agyViewHintRow(screen)) return null;
+  if (agySurvey(screen, paneID) !== null) return null;
+  const reading = matchPrompt(screen, paneID, "agy");
+  if (reading.type === "matched" || showsAgyQuestion(reading)) return null;
+  return agyBoxDraft(screen);
+}
+
+interface AgyPrePromptBinding {
+  readonly run: { readonly connection: number; readonly arrival: number } | null;
+  readonly terminalID: string;
+  readonly session: string | null;
+}
+
+/**
+ * Checks that the pane's run, connection, terminal, agent kind, and session still match
+ * what `agent.prompt` targeted; returns the refusal reason when anything changed, or null.
+ */
+function agyStaleBlockBindingMismatch(
+  site: SendSite,
+  expected: SendBinding,
+  name: string,
+  before: AgyPrePromptBinding,
+  forReturn: boolean,
+): string | null {
+  const fail = (pre: string, why: string): string => (forReturn ? guardTexts.noReturn(name, why) : pre);
+  if (!sameRun(expected, site)) return fail(runChangedText(expected), "it is not the one picked any more");
+  if (before.run !== null) {
+    const nowRun = site.run?.() ?? null;
+    if (nowRun === null || nowRun.connection !== before.run.connection || nowRun.arrival !== before.run.arrival) {
+      return fail(runChangedText(expected), "it is not the one picked any more");
+    }
+  }
+  const found = mismatch(expected, site.pane(), site.agent());
+  if (found !== null) {
+    return fail(refusalFor(found, found === "sessionUnknown" ? name : displayName(name)), noReturnWhy[found]);
+  }
+  const nowPane = site.pane();
+  const nowAgent = site.agent();
+  if (before.terminalID !== "" && nowPane !== null && nowPane.terminalID !== before.terminalID) {
+    return fail(guardTexts.otherProgram, noReturnWhy.otherProgram);
+  }
+  if (agentKind(nowAgent, nowPane) !== "agy") {
+    return fail(guardTexts.changedAgent, noReturnWhy.changedAgent);
+  }
+  const nowSession = agentSession(nowAgent);
+  if (nowSession !== before.session) {
+    if (before.session !== null && nowSession === null) {
+      return fail(guardTexts.unchecked(name), noReturnWhy.sessionUnknown);
+    }
+    return fail(guardTexts.changedAgent, noReturnWhy.changedAgent);
+  }
+  return null;
+}
+
+/**
+ * Handles an ordinary Antigravity CLI `agent.prompt` refusal (`agent_blocked` or `agent_input_pending`):
+ * re-reads the pane screen within the bounded pre-send window, re-checks a fresh snapshot and the pane's
+ * binding/connection/terminal/session, and returns a bracketed-paste SendPlan ONLY when the fresh screen
+ * proves `agy` is at a clean idle input box with zero open view, survey, or question. Otherwise throws
+ * cleanly with zero keys sent.
+ */
+async function agyStaleBlockFallback(
+  site: SendSite,
+  paneID: string,
+  text: string,
+  expected: SendBinding,
+  name: string,
+  before: AgyPrePromptBinding,
+  error: APIError,
+): Promise<{ readonly kind: "input"; readonly text: string; readonly keys: readonly string[] }> {
+  if (site.agyScreen === undefined) throw new Error(promptRefusal(error));
+  const seen = await agyPreSendRead(site);
+  let checked = false;
+  try {
+    checked = await site.fresh();
+  } catch {
+    checked = false;
+  }
+  if (!checked) throw new Error(guardTexts.unchecked(name));
+  const bindingRefusal = agyStaleBlockBindingMismatch(site, expected, name, before, false);
+  if (bindingRefusal !== null) throw new Error(bindingRefusal);
+  if (seen === null || agyStaleBlockBoxDraft(seen, paneID) !== "") {
+    throw new Error(promptRefusal(error));
+  }
+  const framed = payload(text, true);
+  if (!framed.ok) throw new Error(refusalText(framed.refusal, "paste"));
+  return { kind: "input", text: framed.text, keys: [returnKey] };
 }
 
 /**
@@ -1997,6 +2326,8 @@ export interface CursorMenuIO {
   keys(keys: readonly string[]): Promise<void>;
   /** Right before each write, by the latest snapshot (nothing awaited): null while it is still the pane, terminal, agent and run picked; else why not. */
   check(): string | null;
+  /** Optional pause between settle reads when Cursor has not yet redrawn after a key/write (defaults to `typedReadBackStepMs`). */
+  wait?(ms: number): Promise<void>;
 }
 
 class CursorStop extends Error {
@@ -2026,9 +2357,27 @@ class CursorStop extends Error {
  */
 export async function driveCursorPick(io: CursorMenuIO, pick: CursorPick): Promise<{ readonly result: CursorPickResult; readonly screen: string | null }> {
   let last: string | null = null;
+  const pause = io.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const look = async (): Promise<CursorScreen> => {
     last = await io.read();
     return readCursorScreen(last);
+  };
+  /**
+   * Reads after a write/key, giving Cursor up to `typedReadBackReads` polls (~2 s) to redraw if the raw screen is
+   * still identical to `before`. Returns immediately on the very first read when the screen changed (zero extra
+   * reads on fast/synchronous menus and instant back-out on unexpected screens).
+   */
+  const settle = async (before: string | null): Promise<CursorScreen> => {
+    let seen = await look();
+    for (let attempt = 1; attempt < typedReadBackReads && before !== null && last === before; attempt += 1) {
+      const why = io.check();
+      if (why !== null) throw new CursorStop(why);
+      await pause(typedReadBackStepMs);
+      const afterPause = io.check();
+      if (afterPause !== null) throw new CursorStop(afterPause);
+      seen = await look();
+    }
+    return seen;
   };
   const done = (result: CursorPickResult): { result: CursorPickResult; screen: string | null } => ({ result, screen: last });
   const refused = (note: string, footer: CursorFooter | null) => done({ type: "refused", note, footer });
@@ -2072,37 +2421,42 @@ export async function driveCursorPick(io: CursorMenuIO, pick: CursorPick): Promi
       if (screen.kind === "box") {
         if (typed && screen.draft === cursorModelCommand) {
           typed = false;
+          const prev = last;
           await write(() => io.keys(Array.from({ length: cursorModelCommand.length }, () => cursorKeys.backspace)));
-          screen = await look();
+          screen = await settle(prev);
           continue;
         }
         return screen.empty ? refused(cursorPickTexts.unexpected, screen.footer) : refused(cursorPickTexts.stuck, screen.footer);
       }
       if (!ownMenu(screen)) return refused(cursorPickTexts.elsewhere, null);
+      const prev = last;
       await write(() => io.keys([cursorKeys.escape]));
-      screen = await look();
+      screen = await settle(prev);
     }
     return refused(cursorPickTexts.stuck, null);
   };
   try {
     const listShown = (read: CursorScreen): boolean => read.kind === "commands" && read.draft === cursorModelCommand && read.highlighted === cursorModelCommand;
+    const beforeType = last;
     await write(() => io.type(cursorModelCommand));
     typed = true;
-    screen = await look();
+    screen = await settle(beforeType);
     if (!listShown(screen)) return await backOut();
     // Read again right before Enter: the box holds exactly `/model` (its list up), nothing else.
     screen = await look();
     if (!listShown(screen)) return await backOut();
+    const beforeEnter = last;
     await write(() => io.keys([cursorKeys.enter]));
     openedSelector = true;
-    screen = await look();
+    screen = await settle(beforeEnter);
     if (screen.kind !== "models" || screen.current !== footer.model) return await backOut();
     typed = false;
     if (pick.kind === "model") return done({ type: "opened" });
     const target = cursorPickRow(pick)!;
+    const beforeTab = last;
     await write(() => io.keys([cursorKeys.tab]));
     openedParameters = true;
-    screen = await look();
+    screen = await settle(beforeTab);
     if (screen.kind !== "parameters" || screen.model !== footer.model) return await backOut();
     const shape = (rows: readonly { section: string; label: string }[]): string => rows.map((row) => `${row.section}/${row.label}`).join("|");
     const rows = shape(screen.rows);
@@ -2117,8 +2471,9 @@ export async function driveCursorPick(io: CursorMenuIO, pick: CursorPick): Promi
     for (let steps = 0; at !== goal; steps += 1) {
       if (steps > screen.rows.length) return await backOut();
       const down = goal > at;
+      const beforeArrow = last;
       await write(() => io.keys([down ? cursorKeys.down : cursorKeys.up]));
-      screen = await look();
+      screen = await settle(beforeArrow);
       if (screen.kind !== "parameters" || screen.model !== footer.model || shape(screen.rows) !== rows) return await backOut();
       const next = arrowAt(screen);
       if (next !== at + (down ? 1 : -1)) return await backOut();
@@ -2131,18 +2486,21 @@ export async function driveCursorPick(io: CursorMenuIO, pick: CursorPick): Promi
       if (screen.kind !== "parameters" || screen.model !== footer.model || shape(screen.rows) !== rows || arrowAt(screen) !== goal || screen.rows[goal]!.chosen === wanted) {
         return await backOut();
       }
+      const beforePickEnter = last;
       await write(() => io.keys([cursorKeys.enter]));
-      screen = await look();
+      screen = await settle(beforePickEnter);
       // The model the pick started from (another model's menu goes to backOut, which refuses it).
       if (screen.kind !== "parameters" || screen.model !== footer.model || shape(screen.rows) !== rows || screen.rows[goal]!.chosen !== wanted) return await backOut();
     }
     // Every Esc of the pick, the normal cleanup's too, only to a menu it opened.
     if (!ownMenu(screen)) return await backOut();
+    const beforeEsc1 = last;
     await write(() => io.keys([cursorKeys.escape]));
-    screen = await look();
+    screen = await settle(beforeEsc1);
     if (screen.kind !== "models" || !ownMenu(screen)) return await backOut();
+    const beforeEsc2 = last;
     await write(() => io.keys([cursorKeys.escape]));
-    screen = await look();
+    screen = await settle(beforeEsc2);
     if (screen.kind !== "box" || screen.footer === null) return await backOut();
     if (!cursorPickShown(pick, screen.footer)) return refused(cursorPickTexts.notShown(screen.footer), screen.footer);
     return done({ type: "set", footer: screen.footer });

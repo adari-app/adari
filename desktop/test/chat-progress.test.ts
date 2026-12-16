@@ -112,7 +112,7 @@ describe("the parser", () => {
     expect(found.stats.skippedTypes.get("assistant/thinking")).toBe(3);
   });
 
-  it("keeps thinking without updates hidden", () => {
+  it("routes non-empty thinking without updates to agentThinking", () => {
     const found = events([
       progress("Consider the tail.", "a1", 1, { display: undefined }),
       progress("Consider the tail.", "a2", 2, { display: "summarized" }),
@@ -120,8 +120,12 @@ describe("the parser", () => {
       progress("Consider the tail.", "a4", 4, { display: true }),
       progress("Consider the tail.", "a5", 5, { display: ["updates"] }),
     ]);
-    expect(found.events).toEqual([]);
-    expect(found.stats.skippedTypes.get("assistant/thinking")).toBe(5);
+    expect(found.events).toHaveLength(5);
+    for (const event of found.events) {
+      expect(event.type).toBe("agentThinking");
+      if (event.type === "agentThinking") expect(event.thinking.text).toBe("Consider the tail.");
+    }
+    expect(found.stats.skippedTypes.get("assistant/thinking")).toBeUndefined();
   });
 
   it("keeps redacted thinking hidden", () => {
@@ -240,6 +244,8 @@ function rows(turn: ChatTurn): string[] {
         return "tool:" + item.value.id;
       case "progress":
         return "progress:" + item.value.id;
+      case "thinking":
+        return "thinking:" + item.value.id;
       case "agentText":
         return "agent:" + item.value.id;
       case "notice":

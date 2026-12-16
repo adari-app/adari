@@ -34,6 +34,10 @@ export interface ElectronNotifyOptions {
   select(window: BrowserWindow, hostId: string, paneId: string): void;
   /** Opens Settings in the window's page. */
   openSettings(window: BrowserWindow): void;
+  /** Opens the Usage & Quotas Deck in the window's page. */
+  openUsage?(window: BrowserWindow): void;
+  /** Triggers a background Usage & Quotas refresh. */
+  refreshUsage?(): void;
   /** A line for the log (a notification macOS refused, with its error text). */
   log?(line: string): void;
 }
@@ -56,6 +60,8 @@ function menuTemplate(view: MenuBarView, onPick: (pick: MenuBarPick) => void): M
         return { type: "separator" };
       case "agent":
         return { label: item.label, click: () => onPick({ kind: "agent", hostId: item.hostId, paneId: item.paneId }) };
+      case "usage":
+      case "refresh-usage":
       case "open":
       case "settings":
       case "quit":
@@ -124,6 +130,13 @@ export function electronNotifyPort(options: ElectronNotifyOptions): NotifyPort {
     openSettings: () => {
       const window = forward();
       if (window !== null) options.openSettings(window);
+    },
+    openUsage: () => {
+      const window = forward();
+      if (window !== null) options.openUsage?.(window);
+    },
+    refreshUsage: () => {
+      options.refreshUsage?.();
     },
     openSystemSettings: () => {
       if (mac) void shell.openExternal(macNotificationSettingsUrl).catch(() => undefined);

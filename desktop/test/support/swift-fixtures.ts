@@ -3,13 +3,18 @@
 // in desktop/fixtures can be checked against them (test/fixtures-sync.test.ts)
 // and regenerated (`HERDR_UPDATE_FIXTURES=1 npx vitest run test/fixtures-sync.test.ts`).
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const repoRoot = path.resolve(desktopRoot, "..");
 export const fixturesRoot = path.join(desktopRoot, "fixtures");
+
+// The public snapshot gives the mobile test folder a neutral name.
+const promptSources = globSync("Tests/*Tests/CompanionPromptFixtures.swift", { cwd: repoRoot });
+if (promptSources.length !== 1) throw new Error("Expected one Swift prompt fixture source");
+export const mobileTests = path.dirname(promptSources[0]!);
 
 export interface SwiftFixture {
   /** File under desktop/fixtures. */
@@ -55,16 +60,16 @@ export const swiftFixtures: readonly SwiftFixture[] = [
 
 /** Byte-for-byte copies (the replay recordings and the live dialog capture). */
 export const copiedFixtures: readonly { readonly file: string; readonly source: string }[] = [
-  { file: "replay/idle.hfx", source: "Tests/HerdrCompanionTests/Fixtures/idle.hfx" },
-  { file: "replay/idle.expected.json", source: "Tests/HerdrCompanionTests/Fixtures/idle.expected.json" },
-  { file: "replay/heavy-excerpt.hfx", source: "Tests/HerdrCompanionTests/Fixtures/heavy-excerpt.hfx" },
+  { file: "replay/idle.hfx", source: path.join(mobileTests, "Fixtures/idle.hfx") },
+  { file: "replay/idle.expected.json", source: path.join(mobileTests, "Fixtures/idle.expected.json") },
+  { file: "replay/heavy-excerpt.hfx", source: path.join(mobileTests, "Fixtures/heavy-excerpt.hfx") },
   {
     file: "replay/heavy-excerpt.expected.json",
-    source: "Tests/HerdrCompanionTests/Fixtures/heavy-excerpt.expected.json",
+    source: path.join(mobileTests, "Fixtures/heavy-excerpt.expected.json"),
   },
   {
     file: "replay/claude-2.1.303-bash-dialog.txt",
-    source: "Tests/HerdrCompanionTests/Fixtures/Live/claude-2.1.303-bash-dialog.txt",
+    source: path.join(mobileTests, "Fixtures/Live/claude-2.1.303-bash-dialog.txt"),
   },
   // Antigravity CLI 1.5.14's `agy models` and its answer to an unknown --model (the samples, read live 2026-11-21).
   { file: "agy/models-1.5.14.txt", source: "Tests/Fixtures/agy-models/models-1.5.14.txt" },

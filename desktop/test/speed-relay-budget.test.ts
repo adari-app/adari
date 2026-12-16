@@ -104,9 +104,9 @@ describe("cache write cost: the saved secrets are read once per write, not once 
     cache.flush(true);
     expect(made).toBe(1);
     expect(decrypts).toBe(2);
-    const bodies = [...stored.values()];
-    expect(bodies).toHaveLength(2);
-    for (const body of bodies) {
+    const paneBodies = [LaunchCache.paneFileOf("h1", "p"), LaunchCache.paneFileOf("h2", "p")].map((file) => stored.get(file)!);
+    expect(paneBodies).toHaveLength(2);
+    for (const body of paneBodies) {
       expect(body).not.toContain("SYNTHETIC-pass");
       expect(body).toContain("u0 •••");
     }

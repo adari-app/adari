@@ -657,7 +657,7 @@ async function made() {
   await flush();
   const ready = () => byName(w.app.tree, "NewWorkspaceReady");
   const screen = (): string => {
-    for (const name of ["NewWorkspaceReady", "SplitView", "MainPane", "EmptyState"]) if (byName(w.app.tree, name) !== undefined) return name;
+    for (const name of ["NewWorkspaceReady", "SplitView", "EmptyState"]) if (byName(w.app.tree, name) !== undefined) return name;
     return "none";
   };
   return { ...w, ready, screen, newAgent: () => byName(w.app.tree, "NewAgentDialog") };
@@ -693,10 +693,10 @@ describe("after it is made", () => {
   it("Open its shell shows the shell in the main area; another row leaves the offer too", async () => {
     const w = await made();
     (w.ready()!.props["onOpenShell"] as () => void)();
-    expect(w.screen()).toBe("MainPane");
+    expect(w.screen()).toBe("SplitView");
     const again = await made();
     again.select("box", "w9:p1");
-    expect(again.screen()).toBe("MainPane");
+    expect(again.screen()).toBe("SplitView");
     w.unmount();
     again.unmount();
   });

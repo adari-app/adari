@@ -10,6 +10,7 @@ import { decodeSessionTopology } from "../src/main/herdr/wire";
 import type { AppCommand, HostView } from "../src/shared/ipc-contract";
 import type { ViewCommand } from "../src/shared/view-commands";
 import { HookHost, elements } from "./support/fake-hooks";
+import { shownPane } from "./support/pane-area";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -88,7 +89,7 @@ async function window_() {
   app.render();
   await flush();
   (byName(app.tree, "Sidebar")!.props["onSelect"] as (h: string, p: string) => void)("host", "w1:p1");
-  const mainElement = () => byName(app.tree, "MainPane")!;
+  const mainElement = () => shownPane(app.tree)!;
   // A Claude pane opens in Chat: the user picks Terminal, where the box is.
   expect(mainElement().props["tab"]).toBe("chat");
   (mainElement().props["onTab"] as (tab: string) => void)("terminal");

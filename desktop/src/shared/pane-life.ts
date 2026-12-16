@@ -19,7 +19,7 @@ import type { AgentInfo, AgentSessionInfo, SessionTopology, TopologyPaneInfo } f
 import { antigravityConversationID } from "./chat/agents/gemini-family";
 import { isCursorStorePath } from "./chat/cursor-store";
 import { isGrokSessionID, isValidSessionID } from "./chat/locator";
-import { commandFor, cursorAgentCommand, plainCommandRefusal, startCommandsDisplayPath, type AgentStartCommands } from "./start-commands";
+import { seatCommand, commandFor, cursorAgentCommand, plainCommandRefusal, startCommandsDisplayPath, type AgentStartCommands } from "./start-commands";
 import { codexResumeLine } from "./codex-start";
 
 export { plainCommandRefusal } from "./start-commands";
@@ -341,7 +341,7 @@ export function resumeCommand(memory: PaneAgentMemory, commands: AgentStartComma
       : memory.kind === "agy"
         ? `${start} --conversation ${id}`
         : `${start} --resume ${id}`;
-  return isPlainLine(line) ? line : null;
+  return isPlainLine(line) ? seatCommand(commands, memory.kind, line) : null;
 }
 
 /** The chip's title: "Resume" and the session's first eight characters. */

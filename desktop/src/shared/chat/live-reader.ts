@@ -78,19 +78,38 @@ export class PaneReadGate {
 }
 
 export interface ChatLiveReaderOptions {
-  /** The rhythm of the reads: from an answer to the next read (default 400 ms). */
-  readonly intervalMs?: number;
+  /** The rhythm of the reads: from an answer to the next read (default 400 ms), or a dynamic provider. */
+  readonly intervalMs?: number | (() => number);
   /** The read `follow` uses when it is given none. */
   readonly read?: LiveScreenRead;
   /** The panes with a read out (default: the reader's own). */
   readonly gate?: PaneReadGate;
 }
 
+/** Observed RTT threshold above which live screen read polling slows down to spare WAN bandwidth. */
+export const liveReadAdaptiveRttThresholdMs = 150;
+/** Maximum adaptive interval between live screen reads on high-latency WAN links. */
+export const liveReadMaxAdaptiveIntervalMs = 1_500;
+
+/**
+ * Scales live screen read interval with observed relay RTT when RTT exceeds 150 ms.
+ * Keeps `baseIntervalMs` (400 ms by default) when RTT is unknown or <= 150 ms.
+ */
+export function adaptiveLiveReadIntervalMs(
+  observedRttMs: number | null,
+  baseIntervalMs = ChatLiveReader.intervalMs,
+): number {
+  if (observedRttMs === null || !Number.isFinite(observedRttMs) || observedRttMs <= liveReadAdaptiveRttThresholdMs) {
+    return baseIntervalMs;
+  }
+  return Math.min(liveReadMaxAdaptiveIntervalMs, Math.max(Math.max(400, baseIntervalMs), Math.round(observedRttMs * 2.5)));
+}
+
 export class ChatLiveReader {
   /** The rhythm of the reads: about 400 ms from an answer to the next read. */
   static readonly intervalMs = 400;
 
-  private readonly intervalMs: number;
+  private readonly intervalMs: number | (() => number);
   private readonly defaultRead: LiveScreenRead | null;
   private readonly gate: PaneReadGate;
   private pane: string | null = null;
@@ -167,11 +186,12 @@ export class ChatLiveReader {
 
   /** The interval; false once the follow is over. */
   private sleep(serial: number): Promise<boolean> {
+    const delayMs = typeof this.intervalMs === "function" ? this.intervalMs() : this.intervalMs;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (this.wait?.timer === timer) this.wait = null;
         resolve(this.current(serial));
-      }, this.intervalMs);
+      }, delayMs);
       this.wait = { timer, resolve };
     });
   }

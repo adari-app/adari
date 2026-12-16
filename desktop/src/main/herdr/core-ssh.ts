@@ -12,7 +12,7 @@ import { utf8Text } from "./core-json";
 import type { CoreLink } from "./core-connection";
 import { TransportError } from "./errors";
 import { HostKeyRejectedError, HostKeyStorageError, NewHostKeyError, type PinningHostKeyPolicy } from "./host-key-pinning";
-import { connectSsh, type SshHostConfig } from "./ssh";
+import { connectSsh, disposeSshClient, type SshHostConfig } from "./ssh";
 
 /** Printed to stderr when no herdr-core binary is found. */
 const notInstalledMarker = "__HC_NOT_INSTALLED__";
@@ -114,7 +114,7 @@ export function ssh2ExecChannel(channel: ClientChannel): CoreExecChannel {
 }
 
 /** ssh2's client as a CoreExecClient. */
-export function ssh2ExecClient(client: Client): CoreExecClient {
+export function ssh2ExecClient(client: Client, onClose?: () => void): CoreExecClient {
   return {
     exec: (command) =>
       new Promise<CoreExecChannel>((resolve, reject) => {
@@ -134,7 +134,10 @@ export function ssh2ExecClient(client: Client): CoreExecClient {
           reject(error);
         }
       }),
-    close: () => client.end(),
+    close: () => {
+      onClose?.();
+      disposeSshClient(client);
+    },
   };
 }
 
@@ -144,7 +147,15 @@ export function sshCoreLink(
   policy: PinningHostKeyPolicy,
   connect: (config: SshHostConfig, policy: PinningHostKeyPolicy, timeoutMs?: number) => Promise<Client> = connectSsh,
 ): CoreSshLink {
-  return new CoreSshLink(CoreCommands.connect, async () => ssh2ExecClient(await connect(config, policy)));
+  return new CoreSshLink(CoreCommands.connect, async (signal) => {
+    const attemptConfig = config.proxyJump ? { ...config, signal } : config;
+    const client = await connect(attemptConfig, policy);
+    if (signal?.aborted) {
+      disposeSshClient(client);
+      throw new CoreCancelledError();
+    }
+    return ssh2ExecClient(client);
+  });
 }
 
 const stderrLimit = 8192;
@@ -156,6 +167,7 @@ function isHostOrSignInError(error: unknown): boolean {
 /** One SSH exec channel running `hc connect`: its stdout is `inbound`, its stdin takes `send`. Closing it ends the channel and its client. */
 export class CoreSshLink implements CoreLink {
   readonly inbound = new CoreQueue<Uint8Array>();
+  private readonly lifetime = new AbortController();
   private closed = false;
   private ended = false;
   /** The client once made, so `close()` reaches it at once. */
@@ -166,7 +178,7 @@ export class CoreSshLink implements CoreLink {
   private stderrBytes = 0;
 
   /** Starts the channel at once; bytes sent before it opens are queued. */
-  constructor(command: string, makeClient: () => Promise<CoreExecClient>) {
+  constructor(command: string, makeClient: (signal?: AbortSignal) => Promise<CoreExecClient>) {
     void this.run(command, makeClient);
   }
 
@@ -184,6 +196,7 @@ export class CoreSshLink implements CoreLink {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.lifetime.abort();
     const client = this.client;
     this.client = null;
     const channel = this.channel;
@@ -198,16 +211,18 @@ export class CoreSshLink implements CoreLink {
     return this.closed || this.ended;
   }
 
-  private async run(command: string, makeClient: () => Promise<CoreExecClient>): Promise<void> {
+  private async run(command: string, makeClient: (signal?: AbortSignal) => Promise<CoreExecClient>): Promise<void> {
     let client: CoreExecClient;
     try {
-      client = await makeClient();
+      client = await makeClient(this.lifetime.signal);
     } catch (error) {
+      this.lifetime.abort();
       this.end(error);
       return;
     }
     // A client that comes after the link closed is closed with no exec opened.
     if (this.closed) {
+      this.lifetime.abort();
       client.close();
       return;
     }
@@ -217,11 +232,13 @@ export class CoreSshLink implements CoreLink {
       channel = await client.exec(command);
     } catch (error) {
       if (this.client === client) this.client = null;
+      this.lifetime.abort();
       client.close();
       this.end(error);
       return;
     }
     if (this.closed) {
+      this.lifetime.abort();
       channel.close();
       client.close();
       return;
@@ -235,6 +252,7 @@ export class CoreSshLink implements CoreLink {
       this.channel = null;
       const held = this.client;
       this.client = null;
+      this.lifetime.abort();
       held?.close();
       this.end(error);
     });

@@ -225,14 +225,14 @@ describe("a long line costs a scan, not a parse", () => {
 
   it("skips by the scan what the Claude parser skips", () => {
     const padding = payload(80_000);
-    for (const type of ["system", "api-request", "api-request-blob", "queue-operation", "summary", "file-history-snapshot"]) {
+    for (const type of ["system", "api-request", "api-request-blob", "summary", "file-history-snapshot"]) {
       expect(skipsUnparsedClaude(type), type).toBe(true);
       const line = `{"type":"${type}","data":"${padding}","uuid":"x"}`;
       const plain = new TranscriptParser("claude").parse(`{"type":"${type}","uuid":"x"}`, 0);
       expect(parsed(line).result, type).toEqual(plain);
       expect(parsed(line).stats.parsedChars, type).toBe(0);
     }
-    for (const type of ["user", "assistant", "attachment", "ai-title", "custom-title"]) expect(skipsUnparsedClaude(type), type).toBe(false);
+    for (const type of ["user", "assistant", "attachment", "ai-title", "custom-title", "queue-operation"]) expect(skipsUnparsedClaude(type), type).toBe(false);
   });
 
   it("parses a short line as it is", () => {

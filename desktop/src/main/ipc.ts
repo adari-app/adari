@@ -4,12 +4,16 @@
 
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 
+import { isMachineBackendPreference, type MachineDoctorReport } from "../shared/backends/types";
 import { isSafeExternalUrl } from "../shared/external-url";
 import { isFeedbackKind, type FeedbackKind } from "../shared/feedback";
 import { isSafeAbsolutePath, isUploadFileName, isUploadFolderName, maxUploadBytes, safeUploadExtension } from "../shared/attachments";
 import {
   IPC,
   type AddHostRequest,
+  type FanoutMergeRequest,
+  type DiscoverySource,
+  type DiscoveryResult,
   type AppInfo,
   type ChangesDiffRequest,
   type ClipboardFiles,
@@ -19,16 +23,23 @@ import {
   type RestartNoteEvent,
   type HostSettings,
   type HostView,
+  type LinkContext,
+  type LinkSource,
+  type PortForwardView,
+  type StopRunGuard,
   type TerminalOpenRequest,
   type UploadedAttachment,
 } from "../shared/ipc-contract";
+import { FileIndex } from "./file-index";
+import { listeningPorts } from "./remote-ports";
+import { effectiveCWD } from "./herdr/wire";
 import type { ChangesService } from "./changes/service";
 import type { ChatService } from "./chat/service";
 import type { ChatImageBlob } from "../shared/chat/model";
 import type { GhosttyActions } from "./ghostty";
-import { agentSession, isSendBinding, notAtPromptText, type SendBinding } from "../shared/send-binding";
+import { agentKind, agentSession, isSendBinding, notAtPromptText, runsAgent, type SendBinding } from "../shared/send-binding";
 import { isPaneBinding } from "../shared/pane-binding";
-import { atPrompt, cleanupBinding, cursorKeys, cursorPickReadLines, dismissAgyViewIfOpen, grokTypedLine, inPaneTurn, mismatch, pickCursorBound, pickGrokBound, sameRun, SendChecks, sendBound, sendWithReceipt, takeBackTurn, type AgyEscBudget, type SendBox, type SendSite, type TypedCommand } from "./herdr/send";
+import { agyPickDraftText, atPrompt, cleanupBinding, clearPaneSend, cursorKeys, cursorPickReadLines, dismissAgyViewIfOpen, grokTypedLine, inPaneTurn, mismatch, pickCursorBound, pickGrokBound, sameRun, SendChecks, sendBound, sendWithReceipt, takeBackTurn, type AgyEscBudget, type SendBox, type SendSite, type TypedCommand } from "./herdr/send";
 import { openCodeSettleMs, pickOpenCodeBound } from "./herdr/opencode-pick";
 import { pickModeBound } from "./herdr/mode-pick";
 import { isModeAgent, isOfferedMode } from "../shared/approval-modes";
@@ -40,6 +51,7 @@ import { paneReadKey } from "./chat/live-reads";
 import { restartAgent } from "./herdr/restart";
 import { stopAgent } from "./herdr/stop";
 import {
+  afterAgyStopOnce,
   afterStopOnce,
   afterStopTurns,
   boundBoxSite,
@@ -62,7 +74,7 @@ import {
 } from "./herdr/claude-box";
 import type { HerdrHostBackend } from "./herdr/backend";
 import { isRestartBinding } from "../shared/agent-restart";
-import { isStopBinding, stopTexts } from "../shared/agent-stop";
+import { episodeOf, isStopBinding, stopTexts } from "../shared/agent-stop";
 import { claudeBoxTexts, imagePaths, maxUnsettledTexts, takeBackTexts } from "../shared/claude-screen";
 import { grokTypesLine, isSlashCommand } from "../shared/slash-command";
 import { transcriptQueueRecord, type QueueRecord } from "../shared/claude-queue-record";
@@ -91,7 +103,13 @@ import { isPaneAction, isWorkspaceRename, newAgentInSplit, runPaneAction, runWor
 import { APP_ORIGIN } from "./protocol";
 import type { TerminalSessions } from "./terminals";
 import type { PaneInputs } from "./pane-inputs";
-import type { UploadsDeleteResult, UploadsInventory } from "../shared/settings";
+import { loadSettingsPreferences, settingsPreferencesStorageKey, type UploadsDeleteResult, type UploadsInventory } from "../shared/settings";
+import {
+  doesMergeCheckMatchSelection, isValidGitCommitSha, isValidLocalBranchName, MAX_FANOUT_LANES,
+  MIN_FANOUT_LANES, normalizePosixPath, sanitizeLaneBranchSuffix, validateFanoutBrief,
+  type FanoutBrief, type FanoutMergeConflictCheck, type FanoutRun,
+} from "../shared/fanout";
+import { checkLocalMergePlan, createFanoutWorktrees, executeLocalMergeBack, inspectFanoutLanes, preflightFanoutRepo, readFanoutLanePatch } from "./fanout-service";
 import type { UpdateView } from "../shared/updates";
 import type { IntegrationService } from "./integrations";
 import { AttachTimes, PictureWatch } from "./picture-timing";
@@ -101,10 +119,14 @@ import { isIntegrationBinding, isShownTarget } from "../shared/integrations";
 import { builtInCatalog, catalogAgentOf, catalogRefreshable, effortPattern, isCatalogAgent, isModelId, type CatalogModel } from "../shared/model-catalog";
 import { agyRowSaid, cursorFamilyOf, grokRowOfScreenName, grokSwitchedNames, isModelPick, modelPickCommand, sameCursorFamily, startFlags, type StartFlag } from "../shared/model-choices";
 import { agyBoxDraft, agyBoxEmpty, agyCompactTypedRead, agyTypedRead, agyViewOpenText, readAgyStatusRow, readAgyView, type AgyCommandAnswer, type AgyStatusRow } from "../shared/agy-input";
+import type { CatalogService } from "./catalog-service";
 import type { ModelCatalogs } from "./model-catalogs";
 import { menuSendBegan } from "./chat/slash-sends";
 import { isClearLine } from "../shared/chat/cleared";
 import { isSharedArrangement, isSharedIntent, isSharedPlace, type SidebarSharedService } from "./sidebar-shared";
+import { defaultUsageDeckPrefs, isUsageDeckPrefsPatch, isUsageSnapshotRequest, validateUsageFeedUrl } from "../shared/usage-quota";
+import type { UsageService } from "./usage-service";
+import type { MoshInstallService } from "./mosh-install";
 
 export interface IpcDependencies {
   readonly info: AppInfo;
@@ -158,6 +180,7 @@ export interface IpcDependencies {
   discardAttachment?(hostId: string, path: string): Promise<void>;
   /** The files copied in the Finder (src/main/uploads/clipboard-files.ts). */
   clipboardFiles(): Promise<ClipboardFiles>;
+  discoverMachines?(source: DiscoverySource): Promise<DiscoveryResult>;
   addHost(request: AddHostRequest): HostView[];
   updateHost(request: EditHostRequest): HostView[];
   removeHost(hostId: string): HostView[];
@@ -168,12 +191,15 @@ export interface IpcDependencies {
   /** Cancel: nothing stored. */
   cancelHostKey(hostId: string, questionId: string): Promise<HostView[]>;
   pickKeyFile(owner: WebContents): Promise<string | null>;
+  /** Read-only Machine Doctor probe for a saved machine (absent in older tests). */
+  checkHostDoctor?(hostId: string): Promise<MachineDoctorReport>;
   /** This Mac's folder window for `owner`'s window, starting at `typed` (absent in older tests: refused). */
   pickFolder?(owner: WebContents, typed: string): Promise<string | null>;
   commandDone(id: string): void;
   /** Takes the saved secrets out of an error text before it crosses to the page. */
   redact?(text: string): string;
   /** The machines' model lists (absent in older tests: the built-in view, and New agent takes no model). */
+  readonly catalog?: Pick<CatalogService, "state" | "setAutoRefresh" | "refreshNow">;
   readonly modelCatalogs?: Pick<ModelCatalogs, "view" | "settled"> & Partial<Pick<ModelCatalogs, "afterReading" | "readAgain">>;
   /** Each machine's Antigravity CLI shell compaction override (absent in older tests: null). */
   readonly agyOverrides?: Pick<AgyCompactOverrides, "view">;
@@ -198,8 +224,15 @@ export interface IpcDependencies {
   checkForUpdates?(): Promise<string>;
   /** About's Open-source licenses: opens the shipped notices file (null), or why not (absent: refused). */
   openLicenses?(): Promise<string | null>;
-  /** An http or https address, checked here first, opened in the default browser (absent in older tests: ignored). */
-  openLink?(url: string): void;
+  /**
+   * An http or https address, checked here first, opened in the default browser (absent in older tests: ignored),
+   * with the machine whose screen showed it (link-router.ts: another machine's localhost goes through a forward).
+   */
+  openLink?(url: string, context: LinkContext): void;
+  /** The toast's Stop on a port forward: true when there was one (absent in older tests: false). */
+  stopPortForward?(hostId: string, remotePort: number): boolean;
+  /** The live port forwards (absent in older tests: none). */
+  listPortForwards?(): PortForwardView[];
   /** About's Report a problem or Send feedback: main builds the new issue's address and opens it (absent: ignored). */
   openFeedback?(kind: FeedbackKind): void;
   /** Settings' Copy speed timings: every kept record's line to the clipboard; how many (absent in older tests: 0). */
@@ -208,6 +241,14 @@ export interface IpcDependencies {
   readonly updates?: UpdateIpc;
   /** The shared sidebar file's writes (absent in a demo or capture run, and in older tests: "off"). */
   readonly sharedSidebar?: Pick<SidebarSharedService, "write">;
+  /** Multi-Host Subscription Usage & Quota Deck (absent in older tests). */
+  readonly usage?: Pick<UsageService, "snapshot" | "feedUrl" | "setFeedUrl"> & Partial<Pick<UsageService, "prefs" | "setPrefs">>;
+  /** Sets the native Electron window title dynamically (absent in older tests). */
+  setWindowTitle?(owner: WebContents, title: string): void;
+  /** Reloads the sender's Electron window (absent in older tests). */
+  reloadWindow?(owner: WebContents): void;
+  /** Read-only Mosh status and explicit Homebrew installer for This Mac (absent in older tests). */
+  readonly mosh?: Pick<MoshInstallService, "detectMoshStatus" | "installMoshViaHomebrew">;
 }
 
 /** What the page may ask of the updater (src/main/updates.ts UpdateController). */
@@ -289,6 +330,25 @@ function isId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= maxIdLength;
 }
 
+/** A TCP port, 1 to 65535. */
+function isPort(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65_535;
+}
+
+const linkSources: readonly LinkSource[] = ["chat", "terminal", "osc8"];
+
+/** A link's context as the page sent it, kept only where each part is the right shape (else left out). */
+export function linkContext(value: unknown): LinkContext {
+  if (typeof value !== "object" || value === null) return {};
+  const record = value as Record<string, unknown>;
+  const hostId = record["hostId"];
+  const source = record["source"];
+  return {
+    ...(isId(hostId) ? { hostId } : {}),
+    ...(typeof source === "string" && (linkSources as readonly string[]).includes(source) ? { source: source as LinkSource } : {}),
+  };
+}
+
 /** A SHA-256 host-key fingerprint as OpenSSH prints it ("SHA256:" and 43 base64 characters). */
 function isOpenSSHFingerprint(value: unknown): value is string {
   return typeof value === "string" && /^SHA256:[A-Za-z0-9+/]{43}$/.test(value);
@@ -317,8 +377,11 @@ export function isAddHostRequest(value: unknown): value is AddHostRequest {
     typeof v["port"] === "number" &&
     typeof v["username"] === "string" &&
     (v["auth"] === "password" || v["auth"] === "key") &&
+    (v["proxyJump"] === undefined || (typeof v["proxyJump"] === "string" && v["proxyJump"].length <= 2048)) &&
+    (v["useSshAgent"] === undefined || typeof v["useSshAgent"] === "boolean") &&
     typeof v["keyPath"] === "string" &&
     typeof v["herdrSession"] === "string" &&
+    (v["backendPreference"] === undefined || isMachineBackendPreference(v["backendPreference"])) &&
     (v["secret"] === null || (typeof v["secret"] === "string" && Buffer.byteLength(v["secret"]) <= maxSecretBytes)) &&
     [v["name"], v["host"], v["username"], v["keyPath"], v["herdrSession"]].every((s) => (s as string).length <= 4096)
   );
@@ -555,22 +618,223 @@ export function on(channel: string, listener: (event: IpcMainEvent, ...args: unk
   });
 }
 
+function fanoutFields(value: unknown, fields: string[]): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) &&
+    Object.keys(value).every(key => fields.includes(key));
+}
+
+function fanoutText(value: unknown, limit = maxIdLength): value is string {
+  return typeof value === "string" && value.trim() !== "" && Buffer.byteLength(value) <= limit && !value.includes("\0");
+}
+
+function fanoutPath(value: unknown): value is string {
+  return fanoutText(value, maxPathBytes) && isNewAgentFolder(value) && isSafeAbsolutePath(value) &&
+    value !== "/" && !value.includes("\\") && value === value.trim() && normalizePosixPath(value) === value;
+}
+
+function isFanoutBrief(value: unknown): value is FanoutBrief {
+  if (!fanoutFields(value, ["title", "prompt", "hostId", "hostLabel", "repoPath", "repoName", "baseBranch", "worktreeFolderPattern", "branchPrefix", "lanes"]) ||
+      !fanoutText(value.title) || !fanoutText(value.prompt, maxTextBytes) || !fanoutText(value.hostId) ||
+      (value.hostLabel !== undefined && !fanoutText(value.hostLabel)) ||
+      !fanoutPath(value.repoPath) || !fanoutText(value.repoName) || value.repoName !== value.repoPath.split("/").at(-1) ||
+      !fanoutText(value.baseBranch) || !isValidLocalBranchName(value.baseBranch) ||
+      !fanoutText(value.worktreeFolderPattern) || !fanoutText(value.branchPrefix) ||
+      !Array.isArray(value.lanes) || value.lanes.length < MIN_FANOUT_LANES || value.lanes.length > MAX_FANOUT_LANES) return false;
+  const ids = new Set<string>();
+  for (const [i, lane] of value.lanes.entries()) {
+    if (!fanoutFields(lane, ["id", "index", "roleName", "branchSuffix", "instruction", "agentKind", "modelLabel", "reportOnly"]) ||
+        !fanoutText(lane.id) || ids.has(lane.id) || lane.index !== i || !fanoutText(lane.roleName) ||
+        !fanoutText(lane.branchSuffix) || sanitizeLaneBranchSuffix(lane.branchSuffix, i + 1) !== lane.branchSuffix ||
+        !fanoutText(lane.instruction, maxTextBytes) || Buffer.byteLength(value.prompt + lane.roleName + lane.instruction) > maxTextBytes - 256 ||
+        !fanoutText(lane.agentKind) || !/^[a-z][a-z0-9_-]{0,31}$/.test(lane.agentKind) || lane.agentKind === "shell" ||
+        (lane.modelLabel !== undefined && !fanoutText(lane.modelLabel)) || typeof lane.reportOnly !== "boolean") return false;
+    ids.add(lane.id);
+  }
+  return true;
+}
+
+function isFanoutSelection(value: Record<string, unknown>, run: FanoutRun): value is Record<string, unknown> & FanoutMergeRequest {
+  if (!Number.isSafeInteger(value.selectionGeneration) || Number(value.selectionGeneration) < 0 ||
+      !fanoutText(value.baseSha) || !isValidGitCommitSha(value.baseSha) || value.baseSha !== run.baseSha ||
+      !Array.isArray(value.targets) || !value.targets.length || value.targets.length > run.lanes.length) return false;
+  const ids = new Set<string>();
+  for (const target of value.targets) {
+    if (!fanoutFields(target, ["laneId", "branch", "worktreePath", "headSha"]) ||
+        !fanoutText(target.laneId) || ids.has(target.laneId) || !fanoutPath(target.worktreePath) ||
+        !fanoutText(target.branch) || !isValidLocalBranchName(target.branch) ||
+        !fanoutText(target.headSha) || !isValidGitCommitSha(target.headSha)) return false;
+    const lane = run.lanes.find(l => l.id === target.laneId);
+    if (!lane || lane.reportOnly || lane.dirty || run.mergedBranches.includes(lane.branch) ||
+        lane.branch !== target.branch || lane.worktreePath !== target.worktreePath || lane.headSha !== target.headSha) return false;
+    ids.add(target.laneId);
+  }
+  return true;
+}
+
+interface LocalFanout {
+  run: FanoutRun;
+  check?: FanoutMergeConflictCheck;
+  busy?: boolean;
+}
+
+function registerFanout(deps: IpcDependencies): void {
+  // Only this window's own created lanes and the last successful scratch check
+  // can authorize a merge. No page-provided run, check or executor options.
+  const windows = new WeakMap<WebContents, Map<string, LocalFanout>>();
+  const gate = async (event: IpcMainInvokeEvent, hostId: unknown) => {
+    if (!fanoutText(hostId)) throw new Error("Invalid fan-out host.");
+    // Settings v2 lives in origin storage. Read the fixed key in an isolated
+    // world, independent of any flag or script supplied by the page.
+    const raw: unknown = await event.sender.executeJavaScriptInIsolatedWorld(1001, [
+      { code: `localStorage.getItem(${JSON.stringify(settingsPreferencesStorageKey)})` },
+    ]);
+    const prefs = loadSettingsPreferences({ getItem: () => typeof raw === "string" ? raw : null });
+    if (!prefs.worktreeFanoutEnabled) throw new Error("Worktree fan-out is disabled in Settings.");
+    const host = deps.hosts.list().find(h => h.id === hostId);
+    if (host?.kind !== "local" || host.state !== "connected") throw new Error("Worktree fan-out requires This Mac.");
+    return prefs;
+  };
+  handle(IPC.fanoutPreflight, async (event, req, ...rest) => {
+    if (rest.length || !fanoutFields(req, ["hostId", "repoPath"]) || !fanoutText(req.hostId) || !fanoutPath(req.repoPath)) throw new Error("Invalid fan-out repository.");
+    await gate(event, req.hostId);
+    return preflightFanoutRepo(req.repoPath, undefined, { hostId: req.hostId });
+  });
+  handle(IPC.fanoutCreate, async (event, brief, ...rest) => {
+    if (rest.length || !isFanoutBrief(brief)) throw new Error("Invalid fan-out brief. Check the folder, branches and lane instructions.");
+    const [problem] = validateFanoutBrief(brief);
+    if (problem) throw new Error(problem);
+    const prefs = await gate(event, brief.hostId);
+    if (prefs.worktreeFolderPattern !== brief.worktreeFolderPattern || prefs.worktreeBranchPrefix !== brief.branchPrefix) {
+      throw new Error("Worktree settings changed. Reopen the brief.");
+    }
+    const run = await createFanoutWorktrees(brief, { cleanupAfterMerge: prefs.worktreeCleanupAfterMerge });
+    const runs = windows.get(event.sender) ?? new Map<string, LocalFanout>();
+    runs.set(run.id, { run });
+    windows.set(event.sender, runs);
+    return run;
+  });
+
+  for (const channel of [IPC.fanoutInspect, IPC.fanoutCheckMerge, IPC.fanoutMergeBack]) {
+    const fields = ["hostId", "runId"];
+    if (channel === IPC.fanoutInspect) fields.push("patchLaneId", "dismiss");
+    else fields.push("selectionGeneration", "baseSha", "targets");
+    if (channel === IPC.fanoutMergeBack) fields.push("cleanupAfterMerge");
+    handle(channel, async (event, req, ...rest) => {
+      if (rest.length || !fanoutFields(req, fields) || !fanoutText(req.runId)) throw new Error("Invalid fan-out request.");
+      if (channel === IPC.fanoutInspect && "patchLaneId" in req && "dismiss" in req) throw new Error("Invalid fan-out request.");
+      if (channel === IPC.fanoutInspect && "dismiss" in req && req.dismiss !== true) throw new Error("Invalid fan-out request.");
+      await gate(event, req.hostId);
+      const runs = windows.get(event.sender);
+      const entry = runs?.get(req.runId);
+      if (!entry || entry.run.brief.hostId !== req.hostId) throw new Error("Unknown fan-out run.");
+      if (entry.busy) throw new Error("A fan-out operation is still running.");
+      const { run, check } = entry;
+      const { repoPath, baseBranch } = run.brief;
+      if (channel === IPC.fanoutInspect && req.dismiss === true) {
+        runs?.delete(run.id);
+        return run;
+      }
+      if (channel === IPC.fanoutInspect && "patchLaneId" in req) {
+        const lane = run.lanes.find(l => l.id === req.patchLaneId);
+        if (!lane || lane.reportOnly || !run.baseSha || !lane.headSha || run.mergedBranches.includes(lane.branch)) throw new Error("Invalid patch lane.");
+        if (lane.dirty) throw new Error("Commit the lane changes before copying a patch.");
+        const patch = await readFanoutLanePatch(repoPath, run.baseSha, lane.headSha);
+        if (Buffer.byteLength(patch) > maxCopyBytes) throw new Error("This patch is too large for the clipboard.");
+        return { ...run, patch };
+      }
+      entry.busy = true;
+      entry.check = undefined;
+      try {
+        if (channel === IPC.fanoutInspect) {
+          // A previous partial merge may have removed its worktrees.
+          entry.run = await inspectFanoutLanes({ ...run, lanes: run.lanes.filter(l => !run.mergedBranches.includes(l.branch)) });
+          return entry.run;
+        }
+        if (!isFanoutSelection(req, run)) throw new Error("Invalid or stale fan-out selection.");
+        const binding = { runId: req.runId, selectionGeneration: req.selectionGeneration };
+        const expected = { ...binding, repoPath, baseBranch, baseSha: req.baseSha, lanes: req.targets, requireWorktreePath: true };
+        if (
+          channel === IPC.fanoutMergeBack &&
+          (typeof req.cleanupAfterMerge !== "boolean" || !check || !doesMergeCheckMatchSelection(check, expected))
+        ) {
+          throw new Error("Check this merge order again before merging.");
+        }
+        const selectedLanes = req.targets.map(t => run.lanes.find(l => l.id === t.laneId)!);
+        const fresh = await inspectFanoutLanes({ ...run, lanes: selectedLanes });
+        const freshById = new Map(fresh.lanes.map(l => [l.id, l]));
+        entry.run = {
+          ...run,
+          baseSha: fresh.baseSha,
+          lanes: run.lanes.map(l => freshById.get(l.id) ?? l),
+        };
+        if (fresh.baseSha !== req.baseSha) {
+          throw new Error("Base branch moved since last inspection. Reopen Merge back to refresh the lanes.");
+        }
+        for (const target of req.targets) {
+          const freshLane = freshById.get(target.laneId);
+          if (!freshLane || freshLane.reportOnly || freshLane.branch !== target.branch || freshLane.worktreePath !== target.worktreePath) {
+            throw new Error("Selected lane is no longer available. Reopen Merge back to refresh the lanes.");
+          }
+          if (freshLane.dirty) {
+            throw new Error(`Uncommitted changes in ${freshLane.roleName}. Commit or discard them, then re-check and retry.`);
+          }
+          if (freshLane.headSha !== target.headSha) {
+            throw new Error(`Branch tip changed for ${freshLane.roleName}. Reopen Merge back to refresh the lanes.`);
+          }
+        }
+        if (channel === IPC.fanoutCheckMerge) {
+          const result = await checkLocalMergePlan(repoPath, baseBranch, req.targets, {
+            ...binding,
+            requireCleanLaneWorktrees: true,
+          });
+          if (result.ok) {
+            if (!doesMergeCheckMatchSelection(result, expected)) throw new Error("Branch tips changed. Reopen Merge back to refresh the lanes.");
+            entry.check = result;
+          }
+          return result;
+        }
+        const result = await executeLocalMergeBack(repoPath, baseBranch, req.targets, req.cleanupAfterMerge as boolean, {
+          ...binding,
+          verifiedCheck: check,
+          requireCleanLaneWorktrees: true,
+        });
+        if (result.ok) {
+          const mergedBranches = [...entry.run.mergedBranches, ...result.mergedBranches];
+          entry.run = { ...entry.run, mergedBranches };
+          if (entry.run.lanes.every(l => l.reportOnly || mergedBranches.includes(l.branch))) runs?.delete(run.id);
+        }
+        return result;
+      } finally {
+        entry.busy = false;
+      }
+    });
+  }
+}
+
 export function registerIpc(deps: IpcDependencies): void {
   const redact = deps.redact;
   redactError = redact === undefined ? (text) => text : (text) => redact(text);
+  registerFanout(deps);
   handle(IPC.appInfo, () => deps.info);
   handle(IPC.hostsList, () => deps.hosts.list());
-  handle(IPC.hostsRefresh, () => deps.hosts.refreshAll());
+  handle(IPC.hostsDiscover, (_event, source) => {
+    if (source !== "ssh" && source !== "tailscale") throw new Error("bad request");
+    return deps.discoverMachines?.(source) ?? { available: false, reason: "Discovery unavailable." };
+  });
   handle(IPC.hostsAdd, (_event, request) => {
     if (!isAddHostRequest(request)) throw new Error("bad request");
     return deps.addHost(request);
   });
   handle(IPC.hostsUpdate, (_event, request) => {
     if (!isEditHostRequest(request)) throw new Error("bad request");
+    const backend = deps.hosts.backend(request.id);
+    if (backend !== null) clearPaneSend(backend);
     return deps.updateHost(request);
   });
   handle(IPC.hostsRemove, (_event, hostId) => {
     if (!isId(hostId)) throw new Error("bad request");
+    const backend = deps.hosts.backend(hostId);
+    if (backend !== null) clearPaneSend(backend);
     return deps.removeHost(hostId);
   });
   handle(IPC.hostsSettings, (_event, hostId) => {
@@ -580,6 +844,15 @@ export function registerIpc(deps: IpcDependencies): void {
   handle(IPC.hostsRetry, (_event, hostId) => {
     if (!isId(hostId)) throw new Error("bad request");
     return deps.retryHost(hostId);
+  });
+  handle(IPC.hostsDoctor, async (_event, hostId) => {
+    if (!isId(hostId)) throw new Error("bad request");
+    if (deps.checkHostDoctor !== undefined) return deps.checkHostDoctor(hostId);
+    const backend = typeof deps.hosts.backend === "function" ? deps.hosts.backend(hostId) : null;
+    if (backend === null || backend.checkDoctor === undefined) {
+      throw new Error("Machine Doctor is not available for this host.");
+    }
+    return backend.checkDoctor();
   });
   // The answer to a machine's new host key, naming the question it answers. Only a
   // fingerprint in OpenSSH's form crosses; the main process pins only the key it asked about, and only
@@ -866,7 +1139,7 @@ export function registerIpc(deps: IpcDependencies): void {
         if (agyBoxEmpty(screen)) return null;
         const draft = agyBoxDraft(screen);
         if (draft === null) return "Not sent: Antigravity CLI's box is not on its screen now (a dialog or a list). Check its terminal.";
-        return "Not sent: Antigravity CLI's box has text in it. Send or clear it, then pick again.";
+        return agyPickDraftText;
       };
       const shows = async (): Promise<TypedScreenRead> => {
         try {
@@ -1294,11 +1567,72 @@ export function registerIpc(deps: IpcDependencies): void {
     void deps.hosts.refresh(hostId);
     return result.type === "refused" ? { ...result, note: redactError(result.note) } : result;
   });
+  // Run-bound guard validator for bulk Stop all (ordinary manual Stop leaves guard undefined).
+  const isStopRunGuard = (value: unknown): value is StopRunGuard => {
+    if (!fanoutFields(value, ["connection", "run", "terminalID", "kind", "session", "episode"])) return false;
+    const isCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+    const isDigits = (s: unknown): s is string | null => s === null || (typeof s === "string" && s.length <= 40 && /^-?\d+$/.test(s));
+    if (!isCount(value.connection)) return false;
+    if (value.run !== undefined) {
+      if (!fanoutFields(value.run, ["connection", "arrival"]) || !isCount(value.run.connection) || !isCount(value.run.arrival)) return false;
+    }
+    if (typeof value.terminalID !== "string" || value.terminalID.trim() === "" || value.terminalID.length > 512) return false;
+    if (typeof value.kind !== "string" || value.kind.trim() === "" || value.kind !== value.kind.toLowerCase() || value.kind.length > 64) return false;
+    if (value.session !== null && (typeof value.session !== "string" || value.session.length > 512)) return false;
+    if (!fanoutFields(value.episode, ["status", "seq", "since"])) return false;
+    return value.episode.status === "working" && isDigits(value.episode.seq) && isDigits(value.episode.since);
+  };
   // Stop: one plain Esc to the pane the user sees, every press (stop.ts).
-  handle(IPC.paneStop, async (_event, hostId, paneId, binding) => {
-    if (!isId(hostId) || !isId(paneId) || !isStopBinding(binding)) throw new Error("bad request");
+  // When a bulk Stop all guard is supplied, verify the live pane still matches that exact bound working run first.
+  handle(IPC.paneStop, async (_event, hostId, paneId, binding, guard, ...rest) => {
+    if (
+      rest.length > 0 ||
+      !isId(hostId) ||
+      !isId(paneId) ||
+      !isStopBinding(binding) ||
+      (guard !== undefined && !isStopRunGuard(guard))
+    ) {
+      throw new Error("bad request");
+    }
     const backend = deps.hosts.backend(hostId);
     if (backend === null) return stopTexts.notListed;
+    if (guard !== undefined) {
+      if (
+        guard.terminalID !== binding.terminalID ||
+        guard.kind !== binding.kind ||
+        guard.connection !== binding.connection ||
+        binding.episode.status !== "working"
+      ) {
+        return null;
+      }
+      const machine = deps.hosts.name(hostId) ?? "the machine";
+      const identity = deps.hosts.connectionIdentity(hostId);
+      const liveConnection = deps.hosts.connection(hostId);
+      if (identity === null || liveConnection === null) return stopTexts.offline(machine);
+      if (identity.incarnation !== binding.incarnation) return stopTexts.machineChanged(machine);
+      if (liveConnection !== guard.connection) return null;
+      if (binding.epoch !== null && identity.epoch !== null && identity.epoch !== binding.epoch) return null;
+      const liveRun = deps.hosts.run?.(hostId, paneId) ?? null;
+      if (guard.run !== undefined) {
+        if (liveRun === null || liveRun.connection !== guard.run.connection || liveRun.arrival !== guard.run.arrival) return null;
+      } else if (liveRun !== null) {
+        return null;
+      }
+      const pane = deps.hosts.pane(hostId, paneId);
+      const agent = deps.hosts.agent?.(hostId, paneId) ?? null;
+      if (pane === null || pane.terminalID === "" || pane.terminalID !== guard.terminalID) return null;
+      if (!runsAgent(pane, agent) || agentKind(agent, pane) !== guard.kind) return null;
+      if (agentSession(agent) !== guard.session) return null;
+      if (agent?.inputPending === true || deps.startScreens?.shows(hostId, paneId) === true) return null;
+      const liveEpisode = episodeOf(pane, agent);
+      if (
+        liveEpisode.status !== "working" ||
+        liveEpisode.seq !== guard.episode.seq ||
+        liveEpisode.since !== guard.episode.since
+      ) {
+        return null;
+      }
+    }
     // An Esc on the pane: the next Claude send reads its box first.
     boxChecks.mark(backend, paneId);
     const note = await stopAgent(
@@ -1347,16 +1681,24 @@ export function registerIpc(deps: IpcDependencies): void {
     void deps.hosts.refresh(hostId);
     return { sent: note === null, note: note === null ? null : redactError(note) };
   });
-  // After an Esc, Chat's last send put back in Claude's box (cancelled before any answer), the box emptied.
+  // The pane still holds the terminal the page showed, and Antigravity CLI runs there.
+  const agyShown = (hostId: string, paneId: string, binding: { terminalID: string; kind: string | null }): boolean => {
+    if (binding.kind?.toLowerCase() !== "agy") return false;
+    const pane = deps.hosts.pane(hostId, paneId);
+    return pane !== null && (binding.terminalID === "" || pane.terminalID === binding.terminalID);
+  };
+  // After an Esc, Chat's last send put back in Claude's or Antigravity CLI's box (or cancelled before any answer).
   // `unsettled`: the page's bubbles for the pane the transcript has not settled (their texts), and its last send settled
-  // into a message nothing answered yet: only for one of them may Claude Code's placeholder for pasted text stand in the box.
+  // into a message nothing answered yet.
   handle(IPC.paneAfterStop, async (event, hostId, paneId, binding, unsettled) => {
     if (!isId(hostId) || !isId(paneId) || !isStopBinding(binding) || !isUnsettled(unsettled)) throw new Error("bad request");
     const backend = deps.hosts.backend(hostId);
-    if (backend === null || !claudeShown(hostId, paneId, binding)) return { cancelled: null, cleared: false, working: null };
+    const isClaude = claudeShown(hostId, paneId, binding);
+    const isAgy = !isClaude && agyShown(hostId, paneId, binding);
+    if (backend === null || (!isClaude && !isAgy)) return { cancelled: null, cleared: false, working: null };
     const site = boxSite(hostId, paneId, backend);
     if (site === null) return { cancelled: null, cleared: false, working: null };
-    // The read that shows Claude's working line gone tells the page at once (before any clear).
+    // The read that shows the agent's working line gone tells the page at once (before any clear).
     let working: boolean | null = null;
     const seen = (now: boolean): void => {
       if (working === false) return;
@@ -1393,8 +1735,11 @@ export function registerIpc(deps: IpcDependencies): void {
     const known = new Promise<AfterStop>((resolve) => {
       answer = resolve;
     });
-    const all = afterStopOnce(backend, paneId, boundBoxSite(site, bound.holds), sentTexts, afterStopTurns, seen, bound.run, (found) => {
-      if (found.cancelled !== null && !found.cleared) pulledRows.set(backend, paneId, { spare: [found.cancelled], note: claudeBoxTexts.leftNotSent, loose: true, run: leftoverRun });
+    const runAfter = isAgy ? afterAgyStopOnce : afterStopOnce;
+    const all = runAfter(backend, paneId, boundBoxSite(site, bound.holds), sentTexts, afterStopTurns, seen, bound.run, (found) => {
+      if (isClaude && found.cancelled !== null && !found.cleared) {
+        pulledRows.set(backend, paneId, { spare: [found.cancelled], note: claudeBoxTexts.leftNotSent, loose: true, run: leftoverRun });
+      }
       answer(found);
     }, unsettled ?? []);
     const found = await Promise.race([known, all]);
@@ -1410,7 +1755,8 @@ export function registerIpc(deps: IpcDependencies): void {
     const ref = sessionRefFromAgentSession(named);
     const reader = backend.transcripts();
     if (ref === null || ref.format !== "claude" || reader === null) return undefined;
-    return transcriptQueueRecord(reader, ref);
+    const knownPath = deps.chat?.transcriptPath?.(hostId, paneId, session) ?? undefined;
+    return transcriptQueueRecord(reader, ref, knownPath);
   };
   // The user's messages still waiting in Claude's queue, taken back: Up, then Ctrl+U (claude-box.ts
   // takeBackQueued). Bound before the first read as the reads after an Esc are (the page's binding, the machine's
@@ -1643,6 +1989,18 @@ export function registerIpc(deps: IpcDependencies): void {
     if (deps.updates === undefined) throw new Error("Updates are not available here.");
     return deps.updates;
   };
+  handle(IPC.catalogState, (_event, ...rest) => {
+    if (rest.length) throw new Error("bad request");
+    return deps.catalog?.state() ?? null;
+  });
+  handle(IPC.setCatalogAutoRefresh, (_event, on, ...rest) => {
+    if (typeof on !== "boolean" || rest.length || !deps.catalog) throw new Error("bad request");
+    return deps.catalog.setAutoRefresh(on);
+  });
+  handle(IPC.refreshCatalogNow, (_event, ...rest) => {
+    if (rest.length || !deps.catalog) throw new Error("bad request");
+    return deps.catalog.refreshNow();
+  });
   handle(IPC.updateState, (_event, ...rest) => updates(rest).view());
   handle(IPC.updateDownload, (_event, ...rest) => updates(rest).download());
   handle(IPC.updateInstall, (_event, ...rest) => updates(rest).requestInstall());
@@ -1822,9 +2180,17 @@ export function registerIpc(deps: IpcDependencies): void {
       );
       const flags = await flagsRead;
       const commands = await commandsRead;
-      // The machine's name for New agent's lines, and its home for a `~` folder (folder-cwd.ts).
+      // The machine's name for New agent's lines, its home for a `~` folder (folder-cwd.ts), and known agents
+      // from the current snapshot on the same connection so New agent skips a redundant agent.list round-trip.
       const home = backend.homeFolder?.bind(backend);
-      const machine = { name: host.name, link, ...(home === undefined ? {} : { home }) };
+      const snapshotTopology = typeof deps.hosts.topology === "function" ? deps.hosts.topology(hostId) : host.topology;
+      const knownAgents = link.check() === null && snapshotTopology !== null ? snapshotTopology.agents : undefined;
+      const machine = {
+        name: host.name,
+        link,
+        ...(home === undefined ? {} : { home }),
+        ...(knownAgents === undefined ? {} : { knownAgents }),
+      };
       const place = request.where?.type === "split" ? "pane" : "tab";
       let startedAt: number | null = null;
       const start = async (herdr: NewAgentHerdr): Promise<NewAgentResult> => {
@@ -1934,6 +2300,25 @@ export function registerIpc(deps: IpcDependencies): void {
     if (!isId(hostId) || !isDrawerShellRequest(request) || rest.length > 0) throw new Error("bad request");
     return openDrawerShell(deps.hosts, hostId, request);
   });
+  const files = new FileIndex();
+  const workspaceRunner = (hostId: string) => {
+    const host = deps.hosts.list().find(item => item.id === hostId);
+    if (host?.state !== "connected" || host.kind === "demo") return null;
+    return deps.hosts.backend(hostId)?.changesRunner?.() ?? null;
+  };
+  handle(IPC.fileIndex, (_event, hostId, paneId, ...rest) => {
+    if (!isId(hostId) || !isId(paneId) || rest.length) throw new Error("bad request");
+    const runner = workspaceRunner(hostId);
+    const pane = deps.hosts.pane(hostId, paneId);
+    if (!runner || !pane) return [];
+    const cwd = effectiveCWD(pane) ?? deps.hosts.agent(hostId, paneId)?.cwd;
+    return cwd ? files.list(hostId, cwd, runner) : [];
+  });
+  handle(IPC.listeningPorts, (_event, hostId, ...rest) => {
+    if (!isId(hostId) || rest.length) throw new Error("bad request");
+    const runner = workspaceRunner(hostId);
+    return runner ? listeningPorts(runner) : [];
+  });
   // The folder field's list: one folder on a machine that answers now, over its own connection (read
   // only, never recursive: folder-browse.ts). A machine not listed or not answering says so instead of failing.
   handle(IPC.folderBrowse, (_event, hostId, directory, ...rest) => {
@@ -2002,7 +2387,7 @@ export function registerIpc(deps: IpcDependencies): void {
   // An inline picture left out of a relay read; main fetches only one its window's chat shows:
   // that chat, by its machine and slot.
   handle(IPC.chatBlobImage, (event, blob, hostId, slot) => {
-    if (!isChatImageBlob(blob) || !isId(hostId) || (slot !== undefined && !isSlot(slot))) throw new Error("bad request");
+    if (!isChatImageBlob(blob) || !isId(hostId) || (slot !== undefined && slot !== "" && !isSlot(slot))) throw new Error("bad request");
     return deps.chat.blobImage(event.sender, blob, { hostId, slot: slot ?? "" });
   });
 
@@ -2023,15 +2408,15 @@ export function registerIpc(deps: IpcDependencies): void {
     if (!isId(sessionId) || typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes <= 0) return;
     deps.terminals.parsed(event.sender, sessionId, bytes);
   });
-  // A tile's Chat names its slot; none is the one pane view's chat.
+  // A tile's Chat names its slot; none or empty string is the one pane view's chat (or a legacy resync).
   on(IPC.chatOpen, (event, hostId, paneId, slot, follow) => {
-    if (!isId(hostId) || !isId(paneId) || (slot !== undefined && !isSlot(slot))) return;
+    if (!isId(hostId) || !isId(paneId) || (slot !== undefined && slot !== "" && !isSlot(slot))) return;
     if (follow !== undefined && !(Number.isSafeInteger(follow) && (follow as number) >= 0)) return;
     deps.chat.open(event.sender, hostId, paneId, slot ?? "", follow as number | undefined);
   });
   on(IPC.chatClose, (event, slot) => {
     if (slot === undefined) deps.chat.close(event.sender);
-    else if (isSlot(slot)) deps.chat.close(event.sender, slot);
+    else if (slot === "" || isSlot(slot)) deps.chat.close(event.sender, slot);
   });
   on(IPC.changesClose, (event) => deps.changes.close(event.sender));
   // The pane the window shows (null: none); its tab's layout follows on IPC.layoutUpdate (layouts.ts).
@@ -2048,10 +2433,16 @@ export function registerIpc(deps: IpcDependencies): void {
   on(IPC.clipboardWrite, (_event, text) => {
     if (typeof text === "string" && Buffer.byteLength(text) <= maxCopyBytes) deps.copyText(text);
   });
-  // A link in Chat or the Terminal: http and https only (the window's own guard's rule), never the window.
-  on(IPC.openLink, (_event, url) => {
-    if (typeof url === "string" && isSafeExternalUrl(url)) deps.openLink?.(url);
+  // A link in Chat or the Terminal: http and https only (the window's own guard's rule), never the window. Its
+  // context names the machine that showed it; a context that is not one is dropped (the link then has no machine).
+  on(IPC.openLink, (_event, url, context) => {
+    if (typeof url === "string" && isSafeExternalUrl(url)) deps.openLink?.(url, linkContext(context));
   });
+  handle(IPC.portForwardStop, (_event, hostId, remotePort) => {
+    if (!isId(hostId) || !isPort(remotePort)) throw new Error("invalid port forward");
+    return deps.stopPortForward?.(hostId, remotePort) ?? false;
+  });
+  handle(IPC.portForwardList, () => deps.listPortForwards?.() ?? []);
   // About's Report a problem and Send feedback: only the kind is taken (an address, or anything else, is ignored);
   // main builds the new issue's address and opens only that (feedback.ts).
   on(IPC.openFeedback, (_event, kind, ...rest) => {
@@ -2066,8 +2457,71 @@ export function registerIpc(deps: IpcDependencies): void {
   });
   // Settings' Copy speed timings: no arguments; main writes the clipboard and answers how many records it copied.
   handle(IPC.copySpeedTimings, (_event, ...rest) => (rest.length === 0 ? (deps.copySpeedTimings?.() ?? 0) : 0));
+  // On-demand Usage & Quota Deck snapshot and optional HTTP JSON v1 quota feed URL.
+  handle(IPC.usageSnapshot, (_event, request, ...rest) => {
+    if (rest.length > 0 || !isUsageSnapshotRequest(request)) throw new Error("bad request");
+    if (deps.usage === undefined) return { checkedAt: new Date().toISOString(), providers: [] };
+    return deps.usage.snapshot(request);
+  });
+  handle(IPC.usageFeedUrl, (_event, ...rest) => {
+    if (rest.length > 0) throw new Error("bad request");
+    return deps.usage?.feedUrl() ?? null;
+  });
+  handle(IPC.usageFeedUrlSet, (_event, url, ...rest) => {
+    if (rest.length > 0 || (url !== null && typeof url !== "string")) throw new Error("bad request");
+    const checked = validateUsageFeedUrl(url);
+    if (!checked.ok) throw new Error(checked.reason);
+    if (deps.usage === undefined) return checked.url;
+    return deps.usage.setFeedUrl(checked.url);
+  });
+  handle(IPC.usagePrefs, (_event, ...rest) => {
+    if (rest.length > 0) throw new Error("bad request");
+    return deps.usage?.prefs?.() ?? defaultUsageDeckPrefs();
+  });
+  handle(IPC.usagePrefsSet, (_event, patch, ...rest) => {
+    if (rest.length > 0 || !isUsageDeckPrefsPatch(patch)) throw new Error("bad request");
+    if (patch.feedUrl !== undefined) {
+      const checked = validateUsageFeedUrl(patch.feedUrl);
+      if (!checked.ok) throw new Error(checked.reason);
+    }
+    if (deps.usage?.setPrefs === undefined) return defaultUsageDeckPrefs();
+    return deps.usage.setPrefs(patch);
+  });
   on(IPC.appCommandDone, (_event, id) => {
     if (isId(id)) deps.commandDone(id);
+  });
+  on(IPC.windowTitle, (event, title, ...rest) => {
+    if (rest.length !== 0 || typeof title !== "string") return;
+    // Strip control characters and clamp length to keep window titles clean.
+    let cleaned = "";
+    for (let i = 0; i < title.length && cleaned.length < 200; i += 1) {
+      const code = title.charCodeAt(i);
+      cleaned += code < 0x20 || code === 0x7f ? " " : title[i]!;
+    }
+    cleaned = cleaned.trim();
+    if (cleaned !== "") deps.setWindowTitle?.(event.sender, cleaned);
+  });
+  on(IPC.windowReload, (event, ...rest) => {
+    if (rest.length === 0) deps.reloadWindow?.(event.sender);
+  });
+  handle(IPC.moshStatus, (_event, ...rest) => {
+    if (rest.length > 0) throw new Error("bad request");
+    if (deps.mosh === undefined) return null;
+    return deps.mosh.detectMoshStatus();
+  });
+  handle(IPC.moshInstall, (_event, ...rest) => {
+    if (rest.length > 0) throw new Error("bad request");
+    if (deps.mosh === undefined) {
+      return {
+        installed: false,
+        path: null,
+        version: null,
+        brewAvailable: false,
+        installInProgress: false,
+        lastError: "Mosh install is unavailable in this mode.",
+      };
+    }
+    return deps.mosh.installMoshViaHomebrew();
   });
 }
 

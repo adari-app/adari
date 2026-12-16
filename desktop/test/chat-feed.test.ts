@@ -228,19 +228,32 @@ describe("ChatFeed: live", () => {
     feed.stop();
   });
 
-  it("one failed poll while live is tolerated and three in a row are not", async () => {
+  it("preserves a live timeline across transient poll failures and recovers automatically", async () => {
     const reader = new FakeTranscriptReader();
     reader.put(claudePath, line("hi", "u1", "2026-11-01T03:00:00.000Z"), claudePath);
     const feed = makeFeed(reader);
+    const states: ChatFeedUpdate[] = [];
+    const unsubscribe = feed.subscribe((u) => states.push(u));
     feed.start(claudeSession);
     expect(await eventually(() => feed.state.status === "live")).toBe(true);
+    expect(feed.timeline.turns).toHaveLength(1);
     reader.failNextSizes(1);
     expect(await eventually(() => reader.pendingSizeFailures === 0)).toBe(true);
     await sleep(30);
     expect(feed.state).toEqual({ status: "live" });
+    expect(feed.reconnecting).toBe(false);
+    // Repeated transient failures while live with turns keep the timeline visible instead of dropping to unavailable.
     reader.failNextSizes(liveFailureLimit);
-    expect(await eventually(() => isState(feed.state, unavailable("unreadable")))).toBe(true);
-  });
+    expect(await eventually(() => feed.reconnecting === true, 30_000)).toBe(true);
+    expect(feed.state).toEqual({ status: "live" });
+    expect(feed.timeline.turns).toHaveLength(1);
+    expect(states.some((u) => u.state.status === "unavailable")).toBe(false);
+    // Recovers automatically once reads succeed again.
+    reader.append(claudePath, line("back", "u2", "2026-11-01T03:00:05.000Z"));
+    expect(await eventually(() => !feed.reconnecting && feed.timeline.turns.length === 2, 30_000)).toBe(true);
+    unsubscribe();
+    feed.stop();
+  }, 35_000);
 });
 
 describe("ChatFeed: stop and switching panes", () => {

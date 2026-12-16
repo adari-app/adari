@@ -53,6 +53,11 @@ export class LiveRows {
     return this.panes.get(draftKey(hostId, paneId))?.merge.row(timeline) ?? null;
   }
 
+  /** The live thinking text over `timeline` (the pane's own, as the transcript has it); null: none. */
+  thinkingRow(hostId: string, paneId: string, timeline: ChatTimeline): string | null {
+    return this.panes.get(draftKey(hostId, paneId))?.merge.thinkingRow(timeline) ?? null;
+  }
+
   /** The merge for the pane (tests). */
   merge(hostId: string, paneId: string): ChatLiveMerge | null {
     return this.panes.get(draftKey(hostId, paneId))?.merge ?? null;

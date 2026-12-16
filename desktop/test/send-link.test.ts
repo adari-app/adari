@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HerdrClient } from "../src/main/herdr/client";
@@ -350,7 +352,7 @@ describe("sending from Chat on a slow link", () => {
 
   it.each([
     ["codex", hookReview, "asking whether to trust"],
-    ["agy", "A question is waiting", "waiting for an answer"],
+    ["agy", readFileSync(new URL("./fixtures/antigravity/command-ask.txt", import.meta.url), "utf8"), "waiting for an answer"],
   ] as const)("keeps %s text out when the last pre-write screen shows a question", async (kind, before, refusal) => {
     const test = link(kind, { before, session: kind !== "codex" });
     test.submit(kind === "codex" ? "/status" : "/context");
@@ -358,6 +360,15 @@ describe("sending from Chat on a slow link", () => {
     expect(test.requests).toEqual([["session.snapshot", 0], ["pane.read", 300]]);
     expect(test.input).toEqual([]);
     expect(test.drafts.get(key).error).toContain(refusal);
+  });
+
+  it("rechecks an unrecognized Antigravity screen once before refusing without input", async () => {
+    const test = link("agy", { before: "A question is waiting", session: true });
+    test.submit("/context");
+    await vi.runAllTimersAsync();
+    expect(test.requests).toEqual([["session.snapshot", 0], ["pane.read", 300], ["pane.read", 850]]);
+    expect(test.input).toEqual([]);
+    expect(test.drafts.get(key).error).toContain("could not read the agent's screen");
   });
 
   it("a newer start-screen check that sees a hook review after Codex text still stops Return", async () => {

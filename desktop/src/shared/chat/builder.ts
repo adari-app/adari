@@ -12,6 +12,7 @@ import {
   itemWithID,
   makeTurn,
   runningIn,
+  settlingThinking,
   stoppingAllWork,
   stoppingForegroundAgents,
   taskWork,
@@ -21,10 +22,12 @@ import {
   type ChatAgentMessage,
   type ChatAgentText,
   type ChatItem,
+  type ChatQueuePop,
   type ChatRunningWork,
   type ChatSubagent,
   type ChatSubagents,
   type ChatTaskNoticeStatus,
+  type ChatThinking,
   type ChatTimeline,
   type ChatToolCall,
   type ChatToolOutput,
@@ -312,6 +315,7 @@ export class ChatTimelineBuilder {
    * takes it in, as one parse of the file would have.
    */
   private queuedItems = new Set<string>();
+  private queuePopped: readonly ChatQueuePop[] = [];
   private showsAllHeld = false;
 
   constructor(maxItems: number = defaultMaxItems, historyCap: number = defaultHistoryCap) {
@@ -355,6 +359,7 @@ export class ChatTimelineBuilder {
     copy.prependSerial = this.prependSerial;
     copy.finishedBy = new Map(this.finishedBy);
     copy.queuedItems = new Set(this.queuedItems);
+    copy.queuePopped = this.queuePopped;
     copy.showsAllHeld = this.showsAllHeld;
     return copy;
   }
@@ -366,7 +371,10 @@ export class ChatTimelineBuilder {
     const held = runningIn(this.turns);
     const shown = runningIn(turns);
     const hiddenRunning = { background: held.background - shown.background, foreground: held.foreground - shown.foreground };
-    return { turns, title: this.customTitle ?? this.aiTitle, earlier: "none", newerWaiting: false, hiddenRunning, running: this.runningWork() };
+    return {
+      turns, title: this.customTitle ?? this.aiTitle, earlier: "none", newerWaiting: false, hiddenRunning, running: this.runningWork(),
+      ...(this.queuePopped.length === 0 ? {} : { queuePopped: this.queuePopped }),
+    };
   }
 
   /**
@@ -476,6 +484,12 @@ export class ChatTimelineBuilder {
 
   applyEvent(event: TranscriptEvent): void {
     switch (event.type) {
+      case "queuePopped": {
+        const { id, content, time } = event;
+        const afterItemId = this.turns.findLast((turn) => turn.items.length > 0)?.items.at(-1)?.value.id ?? null;
+        this.queuePopped = [...this.queuePopped, { id, content, time, afterItemId }].slice(-32);
+        return;
+      }
       case "userMessage":
         this.open(event.message, event.queued === true);
         break;
@@ -484,12 +498,77 @@ export class ChatTimelineBuilder {
         break;
       case "agentText": {
         const index = this.ensureRunningTurn(event.text.time);
+        this.settleStreamingThinking(index, event.text.time);
         this.append({ type: "agentText", value: event.text }, index, event.text.time);
         break;
       }
       case "agentProgress": {
         const index = this.ensureRunningTurn(event.text.time);
+        this.settleStreamingThinking(index, event.text.time);
         this.append({ type: "progress", value: event.text }, index, event.text.time);
+        break;
+      }
+      case "agentThinking": {
+        const { thinking } = event;
+        const index = this.ensureRunningTurn(thinking.time);
+        const items = this.turns[index]!.items;
+        const existingIndex = items.findLastIndex((item) => item.type === "thinking" && item.value.id === thinking.id);
+        if (existingIndex >= 0) {
+          const held = items[existingIndex]!.value as ChatThinking;
+          items[existingIndex] = {
+            type: "thinking",
+            value: {
+              ...held,
+              text: thinking.text,
+              finishedAt: thinking.finishedAt ?? thinking.time ?? held.finishedAt ?? null,
+              streaming: thinking.streaming ?? false,
+            },
+          };
+          this.touch(index, thinking.finishedAt ?? thinking.time);
+          return;
+        }
+        this.settleStreamingThinking(index, thinking.time);
+        this.append({ type: "thinking", value: { ...thinking, streaming: thinking.streaming ?? false } }, index, thinking.time);
+        break;
+      }
+      case "agentThinkingChunk": {
+        const { thinking, replace } = event;
+        const index = this.ensureRunningTurn(thinking.time);
+        const items = this.turns[index]!.items;
+        if (replace === true) {
+          const existingIndex = items.findLastIndex((item) => item.type === "thinking" && item.value.id === thinking.id);
+          if (existingIndex >= 0) {
+            const held = items[existingIndex]!.value as ChatThinking;
+            items[existingIndex] = {
+              type: "thinking",
+              value: {
+                ...held,
+                text: thinking.text,
+                finishedAt: thinking.finishedAt ?? thinking.time ?? held.finishedAt ?? null,
+                streaming: thinking.streaming ?? true,
+              },
+            };
+            this.touch(index, thinking.time);
+            return;
+          }
+        } else {
+          const last = items[items.length - 1];
+          if (last !== undefined && last.type === "thinking" && (last.value.id === thinking.id || last.value.streaming === true)) {
+            items[items.length - 1] = {
+              type: "thinking",
+              value: {
+                ...last.value,
+                text: last.value.text + thinking.text,
+                finishedAt: thinking.finishedAt ?? thinking.time ?? last.value.finishedAt ?? null,
+                streaming: thinking.streaming ?? true,
+              },
+            };
+            this.touch(index, thinking.time);
+            return;
+          }
+        }
+        this.settleStreamingThinking(index, thinking.time);
+        this.append({ type: "thinking", value: { ...thinking, streaming: thinking.streaming ?? true } }, index, thinking.time);
         break;
       }
       case "toolStarted": {
@@ -526,6 +605,7 @@ export class ChatTimelineBuilder {
           }
         }
         const index = this.ensureRunningTurn(call.time);
+        this.settleStreamingThinking(index, call.time);
         this.append({ type: "toolCall", value: call }, index, call.time);
         break;
       }
@@ -641,18 +721,30 @@ export class ChatTimelineBuilder {
         break;
       }
       case "agentTextChunk": {
-        // A part of the reply (or the thinking) joins the running turn's newest item of its id.
-        const { text, progress } = event;
+        // A part of the reply (or progress text) joins (or replaces) the running turn's item of its id.
+        const { text, progress, replace } = event;
         const index = this.ensureRunningTurn(text.time);
+        this.settleStreamingThinking(index, text.time);
         const items = this.turns[index]!.items;
-        const last = items[items.length - 1];
-        if (last !== undefined && last.value.id === text.id && last.type === (progress ? "progress" : "agentText")) {
-          const held = last.value as ChatAgentText;
-          items[items.length - 1] = { type: last.type, value: { ...held, markdown: held.markdown + text.markdown } } as ChatItem;
-          this.touch(index, text.time);
-          return;
+        const kind = progress ? "progress" : "agentText";
+        if (replace === true) {
+          const existingIndex = items.findLastIndex((item) => item.type === kind && item.value.id === text.id);
+          if (existingIndex >= 0) {
+            const held = items[existingIndex]!.value as ChatAgentText;
+            items[existingIndex] = { type: kind, value: { ...held, markdown: text.markdown } } as ChatItem;
+            this.touch(index, text.time);
+            return;
+          }
+        } else {
+          const last = items[items.length - 1];
+          if (last !== undefined && last.value.id === text.id && last.type === kind) {
+            const held = last.value as ChatAgentText;
+            items[items.length - 1] = { type: last.type, value: { ...held, markdown: held.markdown + text.markdown } } as ChatItem;
+            this.touch(index, text.time);
+            return;
+          }
         }
-        this.append(progress ? { type: "progress", value: text } : { type: "agentText", value: text }, index, text.time);
+        this.append({ type: kind, value: text }, index, text.time);
         break;
       }
       case "userMessageAmended": {
@@ -727,6 +819,7 @@ export class ChatTimelineBuilder {
         return;
       }
       case "sessionChanged": {
+        this.queuePopped = [];
         this.stopAllWork(event.time);
         return;
       }
@@ -1003,6 +1096,12 @@ export class ChatTimelineBuilder {
     return this.openTurn(time, this.turns.length === 0);
   }
 
+  private settleStreamingThinking(index: number, time: number | null): void {
+    const turn = this.turns[index]!;
+    if (!turn.items.some((item) => item.type === "thinking" && item.value.streaming === true)) return;
+    turn.items = settlingThinking(turn.items, time ?? turn.lastEventAt);
+  }
+
   private finish(index: number, time: number | null, duration: number | null): void {
     const turn = this.turns[index]!;
     if (this.currentOffset !== null) this.finishedBy.set(turn.id, this.currentOffset);
@@ -1011,6 +1110,7 @@ export class ChatTimelineBuilder {
     turn.isFinished = true;
     if (time !== null) this.touch(index, time);
     turn.endedAt = time ?? turn.lastEventAt ?? turn.startedAt;
+    this.settleStreamingThinking(index, turn.endedAt);
     // A measure read before its end (turnMeasured) stays when the end brings none.
     turn.reportedDuration = duration ?? turn.reportedDuration;
   }
@@ -1055,24 +1155,29 @@ export class ChatTimelineBuilder {
     return id === original ? item : itemWithID(item, id);
   }
 
-  /** The markdown of the held reply (or thinking) row `id`, or null. */
+  /** The markdown/text of the held reply, progress, or thinking row `id`, or null. */
   textOf(id: string): string | null {
     for (const turn of this.turns) {
       for (const item of turn.items) {
         if ((item.type === "agentText" || item.type === "progress") && item.value.id === id) return item.value.markdown;
+        if (item.type === "thinking" && item.value.id === id) return item.value.text;
       }
     }
     return null;
   }
 
-  /** `markdown` added to the end of the held reply (or thinking) row `id` (a run a seam cut). */
+  /** `markdown` added to the end of the held reply, progress, or thinking row `id` (a run a seam cut). */
   extendText(id: string, markdown: string): void {
     for (const turn of this.turns) {
-      turn.items = turn.items.map((item) =>
-        (item.type === "agentText" || item.type === "progress") && item.value.id === id
-          ? ({ type: item.type, value: { ...item.value, markdown: item.value.markdown + markdown } } as ChatItem)
-          : item,
-      );
+      turn.items = turn.items.map((item) => {
+        if ((item.type === "agentText" || item.type === "progress") && item.value.id === id) {
+          return { type: item.type, value: { ...item.value, markdown: item.value.markdown + markdown } } as ChatItem;
+        }
+        if (item.type === "thinking" && item.value.id === id) {
+          return { type: "thinking", value: { ...item.value, text: item.value.text + markdown } };
+        }
+        return item;
+      });
     }
   }
 

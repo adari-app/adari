@@ -31,6 +31,16 @@ body.resizing-down .tdr .term-host { pointer-events: none; }
 .tdr-note-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .tdr-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.tdr .term-frame:has(.tdr-review) { flex-direction: column; }
+.tdr .term-frame:has(.tdr-review) .term-host { min-height: 30px; height: auto; }
+.tdr-review {
+  order: -1; max-height: calc(100% - 30px); overflow-y: auto;
+  display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+  padding: 8px; border: 1px solid var(--line-2); border-radius: 8px;
+  background: var(--bg-raise-2); color: var(--ink-3); font-size: 12px;
+}
+.tdr-review textarea { flex: 1 1 100%; min-width: 0; font: 12px/1.4 var(--mono); color: var(--ink); background: var(--bg-main); resize: none; user-select: text; }
+.tdr-review span { margin-right: auto; }
 .tdr-empty { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 12.5px; color: var(--ink-3); outline: none; }
 
 /* The switch: Chat · <the agent's own name> · Changes, each as wide as its words. */

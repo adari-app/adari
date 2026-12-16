@@ -69,7 +69,8 @@ describe("the restart's keys", () => {
   it("types the resume command only once the shell shows, never before", async () => {
     const m = fakeMachine(agentState(), { leavesAfter: 5 });
     expect(await restartAgent(m.site, "w1:p1", bindingFor(agentState()))).toBeNull();
-    expect(m.elapsed()).toBe(5_000);
+    // Fast-poll ramp: 100 + 150 + 250 + 500 + 1000 = 2000 ms for 5 polls (down from 5000 ms).
+    expect(m.elapsed()).toBe(2_000);
     expect(m.writes.filter((write) => write[0] === "sendInput")).toHaveLength(1);
   });
 

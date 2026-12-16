@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { HostRegistry } from "../src/main/hosts";
 import { PromptService } from "../src/main/prompt/prompts";
 import { stopBindingOf } from "../src/shared/agent-stop";
+import { answerPrompt } from "../src/shared/prompt/answerer";
 import { cardContent, keptLines } from "../src/shared/prompt/card";
 import { matchPrompt, needsTallRead, promptReadLines, promptTallReadLines, readingMatch, readPromptScreen } from "../src/shared/prompt/matcher";
 import type { AnswerRequest } from "../src/shared/prompt/view";
@@ -109,5 +110,202 @@ describe("main reads an agy pane taller once and answers only the frame it showe
     const { service, sizes } = await donePane(taller);
     expect(sizes()).toEqual([40, 200]);
     expect(service.list()[0]?.reading?.type).toBe("unmatched");
+  });
+});
+
+describe("tall and clipped 4-option agy command approval with (Persist to settings.json)", () => {
+  const width = 100;
+  const model = "auto · Gemini 4 Neon · high";
+  const cancelRow = `esc to cancel${" ".repeat(width - "esc to cancel".length - model.length)}${model}`;
+  const commandFooter = "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command";
+
+  /** A 4-option agy run_command prompt with a long multi-line command and wrapped (Persist to settings.json) sub-label. */
+  function tallCommandAsk(options: {
+    readonly cmdRows?: number;
+    readonly persistIndent?: number;
+    readonly extraChoice3Wraps?: readonly string[];
+    readonly marked?: 1 | 2 | 3 | 4;
+  } = {}): string {
+    const cmdRows = options.cmdRows ?? 44;
+    const indent = " ".repeat(options.persistIndent ?? 5);
+    const marked = options.marked ?? 1;
+    const wraps = options.extraChoice3Wraps ?? [];
+    const prefix = (digit: 1 | 2 | 3 | 4) => (digit === marked ? `> ${digit}. ` : `  ${digit}. `);
+    const choice3Rows =
+      wraps.length === 0
+        ? [`${prefix(3)}Yes, and always allow for commands that start with 'echo'`, `${indent}(Persist to settings.json)`]
+        : [
+            `${prefix(3)}Yes, and always allow for commands that start with 'echo`,
+            ...wraps.slice(0, -1).map((line) => `${indent}${line}`),
+            `${indent}${wraps[wraps.length - 1]}'`,
+            `${indent}(Persist to settings.json)`,
+          ];
+    return [
+      "Command",
+      "─".repeat(width),
+      "",
+      "Requesting permission for:",
+      ...Array.from({ length: cmdRows }, (_, i) => `   echo "step ${i + 1}" && \\`),
+      "   echo done",
+      "",
+      "Run this command?",
+      `${prefix(1)}Yes, run command`,
+      `${prefix(2)}Yes, and always allow in this conversation for commands that start with 'echo'`,
+      ...choice3Rows,
+      `${prefix(4)}No, cancel`,
+      "",
+      commandFooter,
+      cancelRow,
+      "",
+    ].join("\n");
+  }
+
+  it("the exact same long-choice 4-option screen escalates from its clipped 40-row tail and parses whole on its 200-row read", async () => {
+    // 35 wrapped continuation lines under choice 3 + (Persist to settings.json) push choices 1..3 above row 0 of the 40-row read.
+    const longChoiceScreen = tallCommandAsk({
+      cmdRows: 20,
+      persistIndent: 2,
+      extraChoice3Wraps: Array.from({ length: 35 }, (_, i) => `--arg-${i + 1}`),
+    });
+    const first40 = lastRows(longChoiceScreen, promptReadLines);
+    expect(first40).not.toContain("1. Yes, run command");
+    expect(first40).not.toContain("3. Yes, and always allow");
+    expect(first40).toContain("(Persist to settings.json)");
+    expect(first40).toContain("4. No, cancel");
+    expect(matchPrompt(first40, "w1:p1", "agy").type).toBe("unmatched");
+    expect(needsTallRead(first40, "agy")).toBe(true);
+
+    // The exact same long-choice screen parses cleanly on the 200-row read and answers via PromptService.
+    const whole200 = readingMatch(matchPrompt(lastRows(longChoiceScreen, promptTallReadLines), "w1:p1", "agy"));
+    expect(whole200?.kind).toBe("agyAsk");
+    expect(whole200?.question).toBe("Run this command?");
+    expect(whole200?.options.map((o) => [o.key, o.isSessionWide])).toEqual([
+      ["1", false],
+      ["2", true],
+      ["3", true],
+      ["4", false],
+    ]);
+    expect(whole200?.options[2]?.label).toContain("(Persist to settings.json)");
+
+    const { herdr, service, request, sizes } = await donePane(longChoiceScreen);
+    expect(sizes()).toEqual([40, 200]);
+    expect(readingMatch(service.list()[0]!.reading)?.question).toBe("Run this command?");
+    expect(await service.answer(request("4"))).toEqual({ type: "sent", label: "No, cancel" });
+    expect(herdr.sent("pane.send_keys")).toEqual([{ pane_id: "w1:p1", keys: ["4"] }]);
+    expect(sizes()).toEqual([40, 200, 40, 200]);
+
+    // Also verify a tall multi-line command body with a normal 2-line choice 3 escalates and parses whole.
+    const tallCmd = tallCommandAsk({ cmdRows: 48, persistIndent: 2 });
+    expect(matchPrompt(lastRows(tallCmd, promptReadLines), "w1:p1", "agy").type).toBe("unmatched");
+    expect(needsTallRead(lastRows(tallCmd, promptReadLines), "agy")).toBe(true);
+    const tallWhole = readingMatch(matchPrompt(lastRows(tallCmd, promptTallReadLines), "w1:p1", "agy"));
+    expect(tallWhole?.kind).toBe("agyAsk");
+    expect(tallWhole?.options[2]?.label).toBe("Yes, and always allow for commands that start with 'echo' (Persist to settings.json)");
+  });
+
+  it("rejects contradictory overlapping redraws with a duplicate or marked choice connected above choice 1, while keeping ordinary indented questions", async () => {
+    const clean = tallCommandAsk({ cmdRows: 3, persistIndent: 2 });
+    const cleanMatch = readingMatch(matchPrompt(clean, "w1:p1", "agy"))!;
+    expect(cleanMatch.kind).toBe("agyAsk");
+
+    const overlappingRedraw = [
+      "Command",
+      "─".repeat(width),
+      "",
+      "Requesting permission for:",
+      "   echo done",
+      "",
+      "Run this command?",
+      "> 1. Yes, run",
+      "     continued from earlier draw",
+      "  1. Yes, run command",
+      "> 2. Yes, and always allow in this conversation for commands that start with 'echo'",
+      "  3. Yes, and always allow for commands that start with 'echo'",
+      "  (Persist to settings.json)",
+      "  4. No, cancel",
+      "",
+      commandFooter,
+      cancelRow,
+      "",
+    ].join("\n");
+    expect(matchPrompt(overlappingRedraw, "w1:p1", "agy").type).toBe("unmatched");
+    expect(needsTallRead(overlappingRedraw, "agy")).toBe(false);
+
+    // Zero keys can be sent on reread if the pane turns into the overlapping redraw.
+    const sent: string[][] = [];
+    const outcome = await answerPrompt(
+      { read: async () => overlappingRedraw, sendKeys: async (keys) => void sent.push([...keys]) },
+      cleanMatch.options[0]!,
+      cleanMatch,
+    );
+    expect(outcome.type).toBe("changed");
+    expect(sent).toEqual([]);
+
+    // Ordinary indented question text (with blank row above, no duplicate choice) still matches cleanly.
+    const indentedQuestion = [
+      "Workspace action",
+      "─".repeat(width),
+      "",
+      "Target: /tmp/demo",
+      "",
+      "  Choose how to continue:",
+      "> 1. Run once",
+      "  2. Cancel",
+      "",
+      "  ↑/↓ Navigate · enter Confirm",
+      cancelRow,
+      "",
+    ].join("\n");
+    const indentedMatch = readingMatch(matchPrompt(indentedQuestion, "w1:p1", "agy"));
+    expect(indentedMatch?.kind).toBe("agyAsk");
+    expect(indentedMatch?.question).toBe("Choose how to continue:");
+    expect(indentedMatch?.options.map((o) => o.label)).toEqual(["Run once", "Cancel"]);
+  });
+
+  it("supports varied indentation on wrapped (Persist to settings.json) and never makes a wider grant the Return default", () => {
+    for (const persistIndent of [0, 1, 2, 5, 6, 8]) {
+      const screen = tallCommandAsk({ cmdRows: 3, persistIndent, marked: 3 });
+      const match = readingMatch(matchPrompt(screen, "w1:p1", "agy"));
+      expect(match?.kind, `indent=${persistIndent}`).toBe("agyAsk");
+      expect(match?.options.map((o) => o.isSessionWide), `indent=${persistIndent}`).toEqual([false, true, true, false]);
+      const card = cardContent(match!, "agy");
+      expect(card.returnIndex, `indent=${persistIndent}`).toBe(0);
+      expect(card.options[card.returnIndex]!.isSessionWide).toBe(false);
+    }
+  });
+
+  it("preserves safety invariants: incomplete 200-row read stays unmatched and slash/model pickers never escalate or match", async () => {
+    const tooTall = tallCommandAsk({ cmdRows: 220, persistIndent: 2 });
+    const pane = reader(tooTall);
+    const screen = await readPromptScreen(pane.read, "agy");
+    expect(pane.sizes).toEqual([40, 200]);
+    expect(matchPrompt(screen, "w1:p1", "agy").type).toBe("unmatched");
+
+    // Slash / model picker footers (esc Close, enter Select) never escalate or match.
+    const pickerRows = [
+      ...Array.from({ length: 35 }, (_, i) => `  model-${i + 1}`),
+      "  4. Gemini 4 Neon",
+      "",
+      "  ↑/↓ Navigate · enter Select · esc Close",
+      cancelRow,
+      "",
+    ].join("\n");
+    expect(needsTallRead(pickerRows, "agy")).toBe(false);
+    expect(matchPrompt(pickerRows, "w1:p1", "agy").type).toBe("unmatched");
+
+    // Clipped question row (row 0 is choice 1, question row above row 0) escalates only when marker is present.
+    const clippedQuestion = [
+      "> 1. Yes, run command",
+      ...Array.from({ length: 33 }, (_, i) => `     cont-${i + 1}`),
+      "  2. Yes, and always allow in this conversation for commands that start with 'echo'",
+      "  3. Yes, and always allow for commands that start with 'echo'",
+      "  (Persist to settings.json)",
+      "  4. No, cancel",
+      commandFooter,
+      cancelRow,
+      "",
+    ].join("\n");
+    expect(needsTallRead(clippedQuestion, "agy")).toBe(true);
+    expect(needsTallRead(clippedQuestion.replace("> 1.", "  1."), "agy")).toBe(false);
   });
 });

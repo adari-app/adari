@@ -2,32 +2,55 @@
 // pane's switch, Chat · <the agent's own name> · Changes
 // (its middle tab is the agent's own screen,
 // "Claude Code", "Codex"…; a plain shell shows its terminal with no switch).
-// Chat is the agent's transcript (src/renderer/chat) under the
-// message box, which floats over the column's bottom as T3 Code's composer does
-// (its controls in one row: the agent, the workspace, the machine, attach, Send). Terminal is the pane's live terminal filling the area, keys
-// going straight to it; the header's box button (and ⇧⌘T) brings the message
-// box over it and hides it again. The box sends by the main process's rule
-// (src/main/herdr/send.ts); what it sends to an agent shows in Chat at once.
-// Under an agent pane's view, its terminal drawer (⌘J, the header's terminal
-// button; src/renderer/terminal/TerminalDrawer.tsx): real shells in its
-// workspace's folder, T3 Code's drawer under its chat.
+// Chat shows the transcript with a floating composer. The terminal has its own
+// optional message box. An agent's drawer opens shells in its workspace.
+//
+// In the window the pane is a tile of the pane area (split/SplitView.tsx): the
+// tab's only tile shown keeps this full header; one of several gets a tile's
+// slim header (its number for ⌘1-⌘4, name, the switch as icons, its drawer
+// button, Focus tile, the split menu, close). The same component either way, so
+// its Chat, terminal and box are never made again when the tab goes from one
+// tile to several, or a tile fills the area and back. The area draws the
+// focused pane's drawer under the tiles.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { GhosttyAvailability, HostView, MainTab } from "../../shared/ipc-contract";
-import { bindingOf, runBindingOf } from "../../shared/send-binding";
+import { turnToolCalls } from "../../shared/chat/model";
+import { bindingOf, runBindingOf, type SendBinding } from "../../shared/send-binding";
+import { appendToComposerDraft, formatTerminalSnippet } from "../../shared/chat/markdown-qol";
 import type { SidebarRow } from "../../shared/sidebar-model";
 import { pickerAccept } from "../../shared/attachments";
 import { agentSessionKey } from "../../shared/changes/content";
 import { shownTab } from "../../shared/changes/tabs";
-import { ChangesIcon, ChatIcon, CloseIcon, ExternalIcon, FileIcon, FolderIcon, ImageIcon, MessageBoxIcon, MonitorIcon, MoreIcon, PaperclipIcon, SendIcon, SplitIcon, TerminalDrawerIcon, TerminalIcon } from "../icons";
-import { ChangesView } from "../changes/ChangesView";
+import {
+  ChangesIcon,
+  ChatIcon,
+  CloseIcon,
+  ExternalIcon,
+  FileIcon,
+  FolderIcon,
+  ImageIcon,
+  MessageBoxIcon,
+  MonitorIcon,
+  MoreIcon,
+  PaperclipIcon,
+  SendIcon,
+  SplitIcon,
+  TerminalDrawerIcon,
+  TerminalIcon,
+  ZoomIcon,
+} from "../icons";
+import { ChangesView, type ReviewRunTarget } from "../changes/ChangesView";
 import { ChatView } from "../chat/ChatView";
 import { RunningStrip } from "../chat/RunningStrip";
+import { cacheWarm, lastMessageMs } from "../../shared/cache-warm";
+import { useLiveSecond } from "./live-tick";
 import { chatSends, chatUpdates, pendingMessages, sendWithPending, subscribePending } from "../chat/chat-state";
 import { withoutTakenBack, type PendingMessage } from "../../shared/chat/pending";
 import { commandRows, sendCommandRow } from "../chat/command-rows";
 import { readsReady, sendsAsCommand } from "../../shared/slash-command";
+import { registerComposerTypedInput, useFileMentionMenu } from "./FileMentionMenu";
 import { useSlashMenu } from "./SlashMenu";
 import { scopeKey } from "../chat/slash-menu-entries";
 import { RemoteTerminalPort } from "../terminal/remote-port";
@@ -35,6 +58,7 @@ import { commandAnswerWord, sendTimes, TerminalTimes } from "../speed-watches";
 import { TerminalView } from "../terminal/TerminalView";
 import { TerminalDrawer, type DrawerView } from "../terminal/TerminalDrawer";
 import { AgentGlyph, agentName, agentOwnName, agentScreenTitle, ChatEarlyBadge } from "./agent-kind";
+import { sameDrawerView, sameGhostty, samePaneHost, sameSidebarRow, sameTileChrome } from "./pane-memo";
 import { pasteStyle } from "./paste-style";
 import { attachFiles, attachLongPaste, attachPasted, dragOverFiles, dropFiles, matchStyleKeys, matchStyleLabel, pasteBecomesFile, pasteTakesFiles } from "./attachments";
 import { composerDrafts, draftKey, isSendable, sendDraft, sendsAfterUploadText, subscribeComposerDrafts, type AttachmentChip } from "./composer-drafts";
@@ -54,6 +78,7 @@ import { useResumeOffer } from "./resume";
 import { agentGeneration, agentStops, armedStops, escTurns, justSentMs, keyOrigins, squareHolds, turnEpisodeOf, windowEscStops, type ArmedScope } from "./agent-stop";
 import { isStopKey, stopBindingOf, stopEpisodeKey, stopPossible } from "../../shared/agent-stop";
 import { escapeOwners, useEscapeOwner } from "./escape-owners";
+import { agyBoxStillHasText } from "../../shared/agy-input";
 import { takeBackAfterStop, WorkEdges } from "../chat/esc-back";
 import { queuedSends, sayNoQueue, takeBackDeps, takeBacks } from "../chat/take-back";
 import { escGoes } from "../../shared/claude-screen";
@@ -67,7 +92,7 @@ import { restartCardLabel, restartMenuLabel } from "../../shared/agent-restart";
 import { isUpdateCommandKind } from "../../shared/agent-update";
 import { AgentUpdateButton, useUpdateCommand } from "./agent-update";
 import { needsCards } from "../chat/needs-card-store";
-import { needsCardShown } from "../chat/NeedsCard";
+import { needsCardShown, shortAgentName } from "../chat/NeedsCard";
 import { boxAnswer } from "../../shared/prompt/box";
 import { boxStartScreenNote } from "../../shared/prompt/start-screen";
 import { notAnswering, type PaneMenuContext } from "../../shared/pane-manage";
@@ -100,12 +125,16 @@ export function TerminalTab({
   fontSize,
   focusSignal,
   autoFocus = true,
+  onAddToChat,
+  review,
 }: {
+  review?: DrawerView["review"];
   host: HostView;
   row: SidebarRow;
   fontSize: number;
   focusSignal: number;
   autoFocus?: boolean;
+  onAddToChat?: (selectedText: string) => void;
 }) {
   const [note, setNote] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -158,10 +187,12 @@ export function TerminalTab({
       )}
       <TerminalView
         port={port}
+        review={!row.isAgent && host.state === "connected" && note === null ? review : undefined}
         fontSize={fontSize}
         focusSignal={focusSignal}
         autoFocus={autoFocus}
         onNote={setToast}
+        onAddToChat={onAddToChat}
         onScreen={(text) => {
           // The reading is kept with the run shown and the transcript's baseline then.
           const key = draftKey(host.id, row.paneID);
@@ -181,7 +212,7 @@ export interface ComposerProps {
   /** Over the terminal: takes the keyboard when shown; Escape hides it. */
   readonly overlay?: boolean;
   readonly onDismiss?: () => void;
-  /** Floating over the bottom of the chat column (T3 Code's composer); its height goes to `onHeight`. */
+  /** Floating over the bottom of the chat column; its height goes to `onHeight`. */
   readonly floating?: boolean;
   readonly onHeight?: (height: number) => void;
   /** A tile's box: no strip or hint line. */
@@ -193,6 +224,39 @@ export interface ComposerProps {
   readonly onShowTerminal?: () => void;
   /** Chat's box: Stop stands in Send's place while the agent works and the box is empty. */
   readonly stops?: boolean;
+}
+
+/** Ordinary messages and reviews share the bound send, transcript and pending bubble. */
+function sendMessage(h: string, p: string, t: string, binding: SendBinding, row: SidebarRow): Promise<void> {
+  const bridge = window.herdrDesktop;
+  return sendWithPending(
+    // The pane's bubbles the transcript has not settled go along only when there are some.
+    async (hostId, paneId, text, unsettled) => {
+      const receipt = await (unsettled.length === 0
+        ? bridge.sendToPane(hostId, paneId, text, binding)
+        : bridge.sendToPane(hostId, paneId, text, binding, unsettled));
+      commandRows.clearAnswers(draftKey(hostId, paneId));
+      return receipt;
+    },
+    h,
+    p,
+    t,
+    row.isAgent,
+    { terminalID: binding.terminalID, session: binding.session },
+    Date.now,
+    // This pane's own Chat says its transcript is not found as the message goes (not written yet).
+    chatUpdates.transcriptNotFound(h, p),
+    // The check after a picture message's Return (main's), asked by its receipt's id.
+    bridge.sendCheck === undefined ? {} : { check: (checkId) => bridge.sendCheck!(checkId) },
+    // A `!` line to Claude Code settles into its command row, never Queued.
+    binding.kind ?? row.kind,
+  );
+}
+
+function messageStarted(key: string, isAgent: boolean) {
+  if (isAgent) chatSends.sent(key);
+  armedStops.disarm(key);
+  escTurns.sent(key);
 }
 
 const agentPlaceholder = "Ask for changes, send follow-ups, or attach images";
@@ -324,28 +388,31 @@ export function Composer({
     pickCaret.current = null;
     box.current?.setSelectionRange?.(at, at);
   }, [text]);
+  const menuScope = scopeKey({
+    connection: host.run?.connection ?? 0,
+    kind: slashBinding.kind ?? row.kind ?? null,
+    session: slashBinding.session,
+    arrival: host.run?.arrivals[row.paneID] ?? 0,
+    folder: slashAgent?.cwd ?? slashPane?.cwd ?? null,
+  });
+  const put = (next: string, caret?: number) => {
+    pickCaret.current = caret ?? null;
+    composerDrafts.edit(key, next);
+    box.current?.focus();
+  };
   const slashMenu = useSlashMenu({
     hostId: host.id,
     paneId: row.paneID,
-    scope: scopeKey({
-      connection: host.run?.connection ?? 0,
-      kind: slashBinding.kind ?? row.kind ?? null,
-      session: slashBinding.session,
-      arrival: host.run?.arrivals[row.paneID] ?? 0,
-      folder: slashAgent?.cwd ?? slashPane?.cwd ?? null,
-    }),
+    scope: menuScope,
     kind: slashBinding.kind ?? row.kind,
     isAgent: row.isAgent,
     attachments: chips.length,
     blocked: boxAnswering !== null,
     text,
-    put: (next, caret) => {
-      // Set before the edit: the box shows the new text (and the caret goes there) on the render it brings.
-      pickCaret.current = caret ?? null;
-      composerDrafts.edit(key, next);
-      box.current?.focus();
-    },
+    put,
   });
+  const mentions = useFileMentionMenu(host.id, row.paneID, JSON.stringify([menuScope, slashPane?.foregroundCWD, slashPane?.cwd]), text,
+    row.isAgent && boxAnswering === null && host.state === "connected" && typeof window !== "undefined" && !!window.herdrDesktop?.fileIndex && !slashMenu.view, put);
   // Bound to the pane as shown when you pressed Send: main sends only while it still is.
   const send = (): void => {
     // Send makes a recalled prompt shown in the box the person's own, then sends it as any message.
@@ -405,40 +472,13 @@ export function Composer({
               p,
               t,
             )
-          : sendWithPending(
-              // The pane's bubbles the transcript has not settled go along only when there are some.
-              (hh, pp, tt, unsettled) =>
-                (unsettled.length === 0 ? bridge.sendToPane(hh, pp, tt, binding) : bridge.sendToPane(hh, pp, tt, binding, unsettled)).then((receipt) => {
-                  // The message was accepted: the pane's command chips go with their answers.
-                  commandRows.clearAnswers(`${hh}/${pp}`);
-                  return receipt;
-                }),
-              h,
-              p,
-              t,
-              row.isAgent,
-              { terminalID: binding.terminalID, session: binding.session },
-              Date.now,
-              // This pane's own Chat says its transcript is not found as the message goes (not written yet).
-              chatUpdates.transcriptNotFound(h, p),
-              // The check after a picture message's Return (main's), asked by its receipt's id.
-              bridge.sendCheck === undefined ? {} : { check: (checkId) => bridge.sendCheck!(checkId) },
-              // A `!` line to Claude Code settles into its command row, never Queued.
-              binding.kind ?? row.kind,
-            ),
+          : sendMessage(h, p, t, binding, row),
       host.id,
       row.paneID,
       // The chips uploaded as they were attached (the bridge, composer-drafts.ts bridgeTransport).
       null,
       // When the message goes: at the press, or once a waiting Send's uploads finished.
-      () => {
-        // What you send to an agent adds a row (your bubble, a command's row): its Chat goes to the end.
-        if (row.isAgent) chatSends.sent(key);
-        // A stop armed for the last send is not one for this send.
-        armedStops.disarm(key);
-        // What runs after this send is a new turn: Herdr's status shows it.
-        escTurns.sent(key);
-      },
+      () => messageStarted(key, row.isAgent),
     );
   };
   const canSend = (text.trim() !== "" || sendableCount > 0) && !sending;
@@ -467,15 +507,16 @@ export function Composer({
   workEdges.observe(key, herdrWorking && !endedHere, Date.now());
   const claudePane = stops && !overlay && row.isAgent && online && row.kind === "claude" && row.status !== "blocked";
   const canStop = herdrStops || (claudePane && escGoes({ herdrWorking: false, screenWorking: false, lastWorkingMs: workEdges.endedAt(key), nowMs: Date.now() }));
-  // After an Esc went to Claude, its box is read: Chat's last send put back there comes back to this box.
+  // After an Esc went to Claude or Antigravity CLI, check its box (or cancelled unanswered send) and restore to our box.
   const afterEsc = (binding: ReturnType<typeof stopBindingOf>): void => {
     const bridge = window.herdrDesktop;
-    if (row.kind !== "claude" || bridge.afterStop === undefined) return;
-    // The bubbles the transcript has not settled, and a settled last send nothing answered: only these may show as
-    // Claude Code's placeholder for pasted text.
+    const isClaude = row.kind === "claude";
+    const isAgy = row.kind === "agy";
+    if ((!isClaude && !isAgy) || bridge.afterStop === undefined) return;
+    // The bubbles the transcript has not settled, and a settled last send nothing answered.
     void bridge.afterStop(host.id, row.paneID, binding, pendingMessages.afterEscTexts(key)).then(
       (found) => {
-        // The reads ended with Claude's working line gone (told at that read too, by onEscScreen).
+        // The reads ended with the agent's working line gone (told at that read too, by onEscScreen).
         if (found.working === false) escTurns.screenIdle(key);
         takeBackAfterStop(
           {
@@ -486,6 +527,8 @@ export function Composer({
           },
           key,
           found,
+          isAgy ? agyBoxStillHasText : undefined,
+          isAgy ? (text) => pendingMessages.afterEscTexts(key).includes(text) : undefined,
         );
       },
       () => undefined,
@@ -528,6 +571,7 @@ export function Composer({
   useSyncExternalStore(armedStops.subscribe, armedStops.version);
   const pending = useSyncExternalStore(subscribePending, () => pendingMessages.forPane(key));
   const shownBinding = stopBindingOf(host, row.paneID, agentName(row.kind));
+  const queued = row.isAgent && row.status === "working" ? queuedSends(pending, shownBinding.terminalID) : [];
   // A dialog or a pending menu shown for the pane, by any word Herdr gives.
   const shownAgent = host.topology?.agents.find((agent) => agent.paneID === row.paneID) ?? null;
   const shownPane = host.topology?.panes.find((pane) => pane.paneID === row.paneID) ?? null;
@@ -766,6 +810,24 @@ export function Composer({
   }, []);
   // Text that changed without typing (sent, another pane's draft) and a resized window fit again.
   useEffect(() => fit(), [text, fit]);
+  const applyEdited = (nextValue: string, caret: number, typed: boolean, deleting: boolean): void => {
+    slashMenu.edited(text, nextValue, caret, typed);
+    mentions.edited(nextValue, caret, typed, deleting);
+    // Any edit ends a recall: the text is yours now, kept as any draft (composerDrafts.edit).
+    composerDrafts.edit(key, nextValue);
+    fit();
+  };
+  const applyTypedRef = useRef<(character: string) => void>(() => undefined);
+  applyTypedRef.current = (character: string): void => {
+    const next = `${text}${character}`;
+    pickCaret.current = next.length;
+    applyEdited(next, next.length, true, false);
+  };
+  useEffect(() => {
+    const element = box.current;
+    if (element === null) return;
+    return registerComposerTypedInput(element, (character) => applyTypedRef.current(character));
+  });
   useEffect(() => {
     if (typeof window.addEventListener !== "function") return;
     window.addEventListener("resize", fit);
@@ -912,10 +974,11 @@ export function Composer({
             )}
           </div>
         )}
-        {slashMenu.view}
+        {slashMenu.view ?? mentions.view}
         <textarea
           ref={box}
           rows={1}
+          spellCheck={row.isAgent}
           placeholder={boxAnswering !== null ? boxAnswering.placeholder : row.isAgent ? agentPlaceholder : offer !== null || row.exitedAgent !== undefined ? shellPlaceholder : `Type a command for ${row.name}`}
           value={text}
           autoFocus={overlay}
@@ -923,10 +986,9 @@ export function Composer({
             // Typing "/" (or Codex's "$") first into the empty box opens the menu, or at the start of a word in a
             // message its skills; typing on filters it. A paste, a drop or an input method's text opens nothing there.
             const input = (event.nativeEvent as { inputType?: string; isComposing?: boolean } | undefined) ?? {};
-            slashMenu.edited(text, event.target.value, event.target.selectionStart ?? event.target.value.length, input.isComposing !== true && (input.inputType === undefined || input.inputType === "insertText"));
-            // Any edit ends a recall: the text is yours now, kept as any draft (composerDrafts.edit).
-            composerDrafts.edit(key, event.target.value);
-            fit();
+            const typed = !input.isComposing && (input.inputType === undefined || input.inputType === "insertText");
+            const caret = event.target.selectionStart ?? event.target.value.length;
+            applyEdited(event.target.value, caret, typed, !input.isComposing && input.inputType === "deleteContentBackward");
           }}
           onPaste={(event) => {
             // Paste and Match Style marked this box for this paste (paste-style.ts): it stays text, whatever its size.
@@ -948,7 +1010,8 @@ export function Composer({
             if (!macKeys && matchStyleKeys(event)) pasteStyle.mark(event.currentTarget, 0);
             // While the menu shows rows, Up, Down, Return, Tab and Esc are its own.
             // A held repeat of the Return or Tab that made a pick is taken too (it never sends the picked text).
-            if (slashMenu.keyDown({ key: event.key, shiftKey: event.shiftKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, isComposing: event.nativeEvent.isComposing, repeat: event.repeat })) {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            if (mentions.keyDown(event) || slashMenu.keyDown({ key: event.key, shiftKey: event.shiftKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, isComposing: event.nativeEvent.isComposing, repeat: event.repeat })) {
               event.preventDefault();
               event.stopPropagation();
               return;
@@ -992,9 +1055,13 @@ export function Composer({
               send();
             }
           }}
-          onKeyUp={(event) => slashMenu.keyUp(event.key)}
-          onSelect={(event) => slashMenu.moved(event.currentTarget.selectionStart, event.currentTarget.selectionEnd)}
-          onBlur={() => slashMenu.blur()}
+          onKeyUp={(event) => { slashMenu.keyUp(event.key); mentions.keyUp(event.key); }}
+          onSelect={({ currentTarget: field }) => {
+            slashMenu.moved(field.selectionStart, field.selectionEnd);
+            mentions.moved(field.selectionStart, field.selectionEnd);
+          }}
+          onCompositionStart={mentions.blur}
+          onBlur={() => { slashMenu.blur(); mentions.blur(); }}
         />
         <div className="cmp-bar">
           <span className="chip agent" title={row.isAgent ? `The agent: ${agentName(row.kind)}` : "A shell"}>
@@ -1011,7 +1078,20 @@ export function Composer({
             <span className="ct">{host.name}</span>
           </span>
           <span className="sp" />
-          {/* The context ring, just left of the paperclip. */}
+          {queued.length > 0 ? (
+            <details className="cmp-queue" key={key}>
+              <summary aria-label={`${queued.length} queued`} title={`${queued.length} queued`}>
+                {queued.length}
+                <span className="q-l"> queued</span>
+              </summary>
+              <div className="queue-list">
+                <ol>{queued.map(item => <li key={item.id}>{item.text}</li>)}</ol>
+                {takesBack && takeBackItems().length > 0 ? (
+                  <button className="btn sm" onClick={() => takeBack(sayNoQueue(takeBackDeps, key))}>Take back to edit</button>
+                ) : null}
+              </div>
+            </details>
+          ) : null}
           <ContextRing host={host} row={row} />
           {/* The paperclip opens the picker. */}
           <button className="cmp-ib" aria-label="Attach files" title="Attach images or files" onClick={() => picker.current?.click()}>
@@ -1054,6 +1134,7 @@ export function Composer({
 }
 
 export interface MainPaneProps {
+  onReviewCommand?(hostId: string, paneId: string, text: string): void;
   readonly host: HostView;
   readonly row: SidebarRow;
   readonly tab: MainTab;
@@ -1067,14 +1148,8 @@ export interface MainPaneProps {
   /** Open in Ghostty for this pane: hidden when Ghostty is not installed; greyed, with the reason, when it cannot open. */
   readonly ghostty: GhosttyAvailability;
   onOpenInGhostty(): void;
-  /** Herdr has this pane zoomed in its tab. */
-  readonly zoomed?: boolean;
-  /** The quiet line under the header (a tab with more panes than the main area shows). */
-  readonly note?: string | null;
   /** The split menu at the header's Split button; no button without it. */
   onSplitMenu?(x: number, y: number): void;
-  /** Ends Herdr's zoom: the Zoomed chip becomes its button. */
-  onUnzoom?(): void;
   /**
    * What More is about, taken when it opens (the pane's binding and the name shown); Close pane
    * and Rename… get it, so a pane changed or a machine reconnected while it was open is refused (null: not listed).
@@ -1088,11 +1163,179 @@ export interface MainPaneProps {
   readonly drawer?: DrawerView | null;
   /** Opens a pane (the Update button's new shell tab); no Update button beside the mark without it. */
   onOpenPane?(hostId: string, paneId: string): void;
+  /** A tile of the pane area (the area draws the drawer); absent: the pane standing alone, its drawer under it. */
+  readonly tile?: TileChrome;
 }
 
-export function MainPane(props: MainPaneProps) {
-  const { host, row, tab: picked, onTab, mac, fontSize, boxShown, onBoxShown, ghostty, onOpenInGhostty, zoomed = false, note = null, onSplitMenu, onUnzoom, onClose, onRename, menuContext } = props;
+/** The pane as a tile of the pane area. */
+export interface TileChrome {
+  /** The tab's only tile shown: the full header, no tile frame. */
+  readonly lone: boolean;
+  /** Herdr's order (0 for ⌘1). */
+  readonly index: number;
+  /** It has the ring and takes the keys. */
+  readonly focused: boolean;
+  /** A change gives it the keys (⌘1-⌘4, ⌃⌘ arrows, a click off its fields). */
+  readonly focusSignal: number;
+  /** It fills the area (Focus tile, or Herdr's zoom shown so). */
+  readonly maximized: boolean;
+  /** Another tile fills the area: this tile stays mounted, hidden and inert. */
+  readonly covered?: boolean;
+  /** Its drawer is open, and a shell of it needs you (the drawer button of a tile not focused). */
+  readonly drawerOpen?: boolean;
+  readonly drawerNeedsYou?: boolean;
+  /** Focus it; `keys`: give it the keyboard too. */
+  onFocus(keys: boolean): void;
+  /** Focus tile, and back to the split (the header's button, a double-click on the header). */
+  onToggleMaximize(): void;
+  /** Its drawer button: focus it, open or hide its drawer. */
+  onToggleDrawer?(): void;
+}
+
+/** The menu's place under a header button. */
+function under(event: React.MouseEvent): { x: number; y: number } {
+  const box = (event.currentTarget as { getBoundingClientRect?: () => { left: number; bottom: number } } | null)?.getBoundingClientRect?.();
+  return box === undefined ? { x: event.clientX, y: event.clientY } : { x: box.left, y: box.bottom + 4 };
+}
+
+/** A double-click on a header's own surface, not one of its buttons. */
+function onHeaderSurface(event: React.MouseEvent): boolean {
+  const target = event.target as { closest?: (selector: string) => unknown } | null;
+  return target?.closest?.("button, input, textarea, a") == null;
+}
+
+/** A click that should hand the tile the keys: not in a field, the terminal, a button, or ending a text selection. */
+function wantsKeys(event: React.MouseEvent): boolean {
+  const target = event.target as { closest?: (selector: string) => unknown } | null;
+  if (target?.closest?.("textarea, input, button, .term-host") != null) return false;
+  const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+  return selection === null || selection.isCollapsed;
+}
+
+function sameMainPaneProps(prev: MainPaneProps, next: MainPaneProps): boolean {
+  return (
+    prev.onReviewCommand === next.onReviewCommand &&
+    prev.tab === next.tab &&
+    prev.onTab === next.onTab &&
+    prev.mac === next.mac &&
+    prev.fontSize === next.fontSize &&
+    prev.boxShown === next.boxShown &&
+    prev.onBoxShown === next.onBoxShown &&
+    prev.onOpenInGhostty === next.onOpenInGhostty &&
+    prev.onSplitMenu === next.onSplitMenu &&
+    prev.menuContext === next.menuContext &&
+    prev.onClose === next.onClose &&
+    prev.onRename === next.onRename &&
+    prev.onOpenPane === next.onOpenPane &&
+    sameGhostty(prev.ghostty, next.ghostty) &&
+    sameTileChrome(prev.tile, next.tile) &&
+    sameDrawerView(prev.drawer, next.drawer) &&
+    sameSidebarRow(prev.row, next.row) &&
+    samePaneHost(prev.host, next.host, next.row.paneID)
+  );
+}
+
+function subscribeVisibility(listener: () => void): () => void {
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+}
+
+export function CacheIndicator({ hostId, paneId }: { hostId: string; paneId: string }) {
+  const visible = useSyncExternalStore(subscribeVisibility, () => !document.hidden, () => false);
+  const timeline = useSyncExternalStore(chatUpdates.subscribe, () => chatUpdates.forPane(hostId, paneId)?.timeline, () => null);
+  const last = useMemo(() => lastMessageMs(timeline), [timeline]);
+  const state = cacheWarm("claude", last);
+  useLiveSecond(visible && state.warm);
+  return visible && state.warm ? <span className="cache-warm" title="Estimated Claude prompt cache remaining">{state.label}</span> : null;
+}
+
+/** Count successful edits in the pane's loaded conversation without opening a second Changes reader. */
+function ChangeCounts({ hostId, paneId }: { hostId: string; paneId: string }) {
+  const timeline = useSyncExternalStore(chatUpdates.subscribe, () => chatUpdates.forPane(hostId, paneId)?.timeline, () => null);
+  let added = 0;
+  let removed = 0;
+  for (const turn of timeline?.turns ?? []) {
+    for (const call of turnToolCalls(turn)) {
+      if (call.kind !== "edit" || call.state !== "ok" || call.isUserShell || call.detail.type !== "diff") continue;
+      added += call.detail.diff.added;
+      removed += call.detail.diff.removed;
+    }
+  }
+  if (!added && !removed) return null;
+  return <span className="change-counts" title="Edits in loaded chat"><span>+{added}</span><span>−{removed}</span></span>;
+}
+
+export const MainPane = memo(function MainPane(props: MainPaneProps) {
+  const { host, row, tab: picked, onTab, mac, fontSize, boxShown, onBoxShown, ghostty, onOpenInGhostty, onSplitMenu, onClose, onRename, menuContext, tile } = props;
   const drawer = row.isAgent ? (props.drawer ?? null) : null;
+  // One of several tiles (the slim header), and whether it is the focused one (alone, it always is).
+  const slim = tile !== undefined && !tile.lone;
+  const focused = tile === undefined || tile.focused;
+  const covered = tile?.covered === true;
+  const paneKey = draftKey(host.id, row.paneID);
+  const reviewCommand = useCallback((text: string) => props.onReviewCommand?.(host.id, row.paneID, text),
+    [props.onReviewCommand, host.id, row.paneID]);
+  const chatArea = useRef<HTMLDivElement>(null);
+  const focusChat = useRef<string | null>(null);
+  const openChat = () => {
+    focusChat.current = paneKey;
+    onTab("chat");
+  };
+  useEffect(() => {
+    if (picked === "chat" && focused && !covered && focusChat.current === paneKey) {
+      chatArea.current?.querySelector<HTMLTextAreaElement>(".cmp textarea")?.focus();
+    }
+    focusChat.current = null;
+  }, [picked, focused, covered, paneKey]);
+  const reviewSession = agentSessionKey(host.topology, row.paneID);
+  const reviewPane = host.topology?.panes.find(item => item.paneID === row.paneID);
+  const reviewRunTarget: ReviewRunTarget | null = reviewSession !== null ? null : {
+    terminalID: reviewPane?.terminalID ?? "",
+    connection: host.run?.connection ?? host.connection ?? null,
+    arrival: host.run?.arrivals[row.paneID] ?? null,
+  };
+  const sendReview = async (prompt: string, expectedRun?: ReviewRunTarget | null): Promise<boolean> => {
+    // A review is never an answer to a pending question or a replacement for the user's draft.
+    const agent = host.topology?.agents.find(item => item.paneID === row.paneID);
+    const pane = host.topology?.panes.find(item => item.paneID === row.paneID);
+    const binding = runBindingOf(host, row.paneID, true);
+    if (expectedRun != null && binding.session === null) {
+      const currentTerminal = pane?.terminalID ?? "";
+      const currentConnection = host.run?.connection ?? host.connection ?? null;
+      const currentArrival = host.run?.arrivals[row.paneID] ?? null;
+      if (
+        currentTerminal !== expectedRun.terminalID ||
+        currentConnection !== expectedRun.connection ||
+        currentArrival !== expectedRun.arrival
+      ) {
+        return false;
+      }
+    }
+    if (!row.isAgent || covered || host.state !== "connected" || host.catchingUp || !pane?.terminalID ||
+        !prompt.trim() || composerDrafts.get(paneKey).sending || agent?.inputPending ||
+        agent?.agentStatus === "blocked" || pane.agentStatus === "blocked" ||
+        needsCardShown(row, needsCards.forPane(host.id, row.paneID)) || boxStartScreenNote(host, row.paneID)) return false;
+    try {
+      await sendMessage(host.id, row.paneID, prompt, binding, row);
+      messageStarted(paneKey, true);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const showTerminal = useCallback(() => onTab("terminal"), [onTab]);
+  const addTerminalSelectionToChat = useCallback(
+    (selectedText: string): void => {
+      const snippet = formatTerminalSnippet(selectedText);
+      if (snippet === "") return;
+      const key = draftKey(host.id, row.paneID);
+      const next = appendToComposerDraft(composerDrafts.get(key).text, snippet);
+      handoffStore.expectLanding(key, next.length);
+      composerDrafts.edit(key, next);
+      onTab("chat");
+    },
+    [host.id, row.paneID, onTab],
+  );
   // Changes is an agent pane's; a plain shell shows its terminal (always, with no switch).
   const tab = shownTab(picked, row.isAgent);
   // The Resume chip over the terminal while its box is hidden: a tap brings the box up holding the command.
@@ -1101,18 +1344,22 @@ export function MainPane(props: MainPaneProps) {
   const restart = useRestart(host, row);
   // Update beside the mark, while the machine has an update command for the pane's CLI.
   const updateKind = row.updateReady === true && typeof row.kind === "string" && isUpdateCommandKind(row.kind.toLowerCase()) ? row.kind.toLowerCase() : null;
-  const updateCommand = useUpdateCommand(host, updateKind, updateKind !== null);
+  const updateCommand = useUpdateCommand(host, updateKind, updateKind !== null && !slim);
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number; kept: PaneMenuContext | null | undefined } | null>(null);
   // More is about the pane it opened on: another pane shown closes it.
   useEffect(() => setMoreMenu(null), [host.id, row.paneID]);
   // Hiding the box gives the terminal the keyboard back: one handoff for every
   // way it hides (the button, Escape, ⇧⌘T and the View menu, an app command).
-  const [focusSignal, setFocusSignal] = useState(0);
+  const [boxSignal, setBoxSignal] = useState(0);
   const wasShown = useRef(boxShown);
   useEffect(() => {
-    if (wasShown.current && !boxShown) setFocusSignal((n) => n + 1);
+    if (wasShown.current && !boxShown) setBoxSignal((n) => n + 1);
     wasShown.current = boxShown;
   }, [boxShown]);
+  // A tile takes the keys only while focused: its own signal (⌘1-⌘4, a click on it) and the box's.
+  const focusSignal = focused ? (tile?.focusSignal ?? 0) + boxSignal : 0;
+  // The message box over the terminal: the focused tile's only.
+  const boxOver = focused && boxShown;
   const showBox = (shown: boolean): void => onBoxShown(shown);
   // The floating box's height: the chat keeps its end clear by it.
   const [boxHeight, setBoxHeight] = useState(0);
@@ -1158,11 +1405,15 @@ export function MainPane(props: MainPaneProps) {
           },
         ]),
   ];
-  return (
-    <main className="main">
-      <div className="mh">
-        {/* T3 Code's breadcrumb: the project, then the agent. */}
-        <span className="crumb" title={`${row.workspaceLabel} / ${row.name}`}>
+  const cache = focused && !covered && tab === "chat" && row.isAgent && row.kind === "claude"
+    ? <CacheIndicator hostId={host.id} paneId={row.paneID} /> : null;
+  const fullHeader = (
+    <div className="mh">
+      <div className="pane-title">
+        <span className="pane-status" role="status" aria-label={statusLabel[row.glyph]} title={statusLabel[row.glyph]}>
+          <Glyph glyph={row.glyph} />
+        </span>
+        <span className="crumb" title={[`${row.workspaceLabel} / ${row.name}`, row.cwd].filter(Boolean).join("\n")}>
           <span className="proj">{row.workspaceLabel}</span>
           <span className="sl">/</span>
           <span className="nm">{row.name}</span>
@@ -1174,19 +1425,9 @@ export function MainPane(props: MainPaneProps) {
         {updateKind === null || updateCommand === null || props.onOpenPane === undefined ? null : (
           <AgentUpdateButton compact bridge={window.herdrDesktop} host={host} kind={updateKind} command={updateCommand} workspaceId={row.workspaceID} onOpened={props.onOpenPane} />
         )}
-        <span className={row.glyph === "needsYou" ? "stt ny" : "stt"}>
-          <Glyph glyph={row.glyph} />
-          {statusLabel[row.glyph]}
-        </span>
-        <span className="path">{shortPath(row.cwd)}</span>
-        {zoomed && onUnzoom !== undefined ? (
-          <button className="zoomed-chip" title="Zoomed in Herdr: show the tab's panes again" onClick={onUnzoom}>
-            Zoomed · Unzoom
-          </button>
-        ) : zoomed ? (
-          <span className="zoomed-chip">Zoomed</span>
-        ) : null}
-        <span className="sp" />
+        {cache}
+      </div>
+      <div className="pane-actions">
         {onSplitMenu === undefined ? null : (
           <button
             className="ib"
@@ -1252,42 +1493,134 @@ export function MainPane(props: MainPaneProps) {
             <MoreIcon size={16} />
           </button>
         ) : null}
-        {/* Chat · <the agent's own name> · Changes; a plain shell has no switch. */}
+      </div>
+      {row.isAgent ? (
+        <div className="seg sm three agent-seg">
+          <button className={tab === "chat" ? "on" : ""} aria-pressed={tab === "chat"} onClick={() => onTab("chat")}>
+            <ChatIcon />
+            Chat
+            {/* An early kind's Chat tab says Early (supported kinds show nothing new). */}
+            <ChatEarlyBadge kind={row.kind} />
+          </button>
+          <button className={tab === "terminal" ? "on" : ""} aria-pressed={tab === "terminal"} title={agentScreenTitle(row.kind)} onClick={() => onTab("terminal")}>
+            <AgentGlyph kind={row.kind} size={14} />
+            <span className="seg-t">{agentOwnName(row.kind)}</span>
+          </button>
+          <button className={tab === "changes" ? "on" : ""} aria-pressed={tab === "changes"} title={mac ? "Changes (⌃⌘C)" : "Changes (Ctrl+Alt+C)"} onClick={() => onTab("changes")}>
+            <ChangesIcon />
+            Changes
+            <ChangeCounts hostId={host.id} paneId={row.paneID} />
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+  const focusKey = mac ? "⌥⌘↩" : "Ctrl+Alt+Enter";
+  // A tile's slim header: a double-click on it is Focus tile and back, as on a window's title bar.
+  const tileHeader =
+    tile === undefined ? null : (
+      <div
+        className="tile-h"
+        title={row.cwd ?? row.name}
+        onDoubleClick={(event) => {
+          if (onHeaderSurface(event)) tile.onToggleMaximize();
+        }}
+      >
+        <span className="tn">{tile.index + 1}</span>
+        <Glyph glyph={row.glyph} />
+        <span className="nm">{row.name}</span>
+        <span className="kd">{row.kind}</span>
+        {cache}
+        {/* A split tile's header has no Chat word; the Early badge sits beside its agent's kind. */}
+        {row.isAgent ? <ChatEarlyBadge kind={row.kind} /> : null}
+        <span className="sp" />
+        {/* Chat · <the agent's own name> · Changes as icons; a shell tile has no switch. */}
         {row.isAgent ? (
-          <div className="seg sm three agent-seg">
-            <button className={tab === "chat" ? "on" : ""} onClick={() => onTab("chat")}>
-              <ChatIcon />
-              Chat
-              {/* An early kind's Chat tab says Early (supported kinds show nothing new). */}
-              <ChatEarlyBadge kind={row.kind} />
+          <div className="seg xs">
+            <button className={tab === "chat" ? "on" : ""} aria-label="Chat" aria-pressed={tab === "chat"} title="Chat" onClick={() => onTab("chat")}>
+              <ChatIcon size={13} />
             </button>
-            <button className={tab === "terminal" ? "on" : ""} title={agentScreenTitle(row.kind)} onClick={() => onTab("terminal")}>
-              <TerminalIcon />
-              <span className="seg-t">{agentOwnName(row.kind)}</span>
+            <button
+              className={tab === "terminal" ? "on" : ""}
+              aria-label={agentOwnName(row.kind)}
+              aria-pressed={tab === "terminal"}
+              title={agentScreenTitle(row.kind)}
+              onClick={() => onTab("terminal")}
+            >
+              <TerminalIcon size={13} />
             </button>
-            <button className={tab === "changes" ? "on" : ""} title={mac ? "Changes (⌃⌘C)" : "Changes (Ctrl+Alt+C)"} onClick={() => onTab("changes")}>
-              <ChangesIcon />
-              Changes
+            <button className={tab === "changes" ? "on" : ""} aria-label="Changes" aria-pressed={tab === "changes"} title="Changes" onClick={() => onTab("changes")}>
+              <ChangesIcon size={13} />
             </button>
           </div>
         ) : null}
+        {row.isAgent && tile.onToggleDrawer !== undefined ? (
+          <button
+            className={tile.drawerOpen === true ? "ib xs on tdr-btn" : "ib xs tdr-btn"}
+            title={`${tile.drawerOpen === true ? "Hide the terminal" : "Terminal: a shell in this agent's folder"}${tile.drawerNeedsYou === true ? " · a shell needs you" : ""}`}
+            aria-label={`Terminal drawer for ${row.name}`}
+            aria-pressed={tile.drawerOpen === true}
+            data-drawer-toggle=""
+            onClick={tile.onToggleDrawer}
+          >
+            <TerminalDrawerIcon size={14} />
+            {tile.drawerNeedsYou === true ? <span className="tdr-ny" aria-hidden="true" /> : null}
+          </button>
+        ) : null}
+        {/* This window's own Focus tile (Herdr's zoom is the split menu's Zoom in Herdr). */}
+        <button
+          className={tile.maximized ? "ib xs on" : "ib xs"}
+          title={tile.maximized ? `Restore split (${focusKey} or Esc)` : `Focus tile: fill this window's split with it (${focusKey})`}
+          aria-label={tile.maximized ? `Restore split from ${row.name}` : `Focus tile ${row.name}`}
+          aria-pressed={tile.maximized}
+          data-focus-tile=""
+          onClick={tile.onToggleMaximize}
+        >
+          <ZoomIcon size={14} />
+        </button>
+        {onSplitMenu === undefined ? null : (
+          <button
+            className="ib xs"
+            title="Split"
+            aria-label={`Split ${row.name}`}
+            onClick={(event) => {
+              const at = under(event);
+              onSplitMenu(at.x, at.y);
+            }}
+          >
+            <SplitIcon size={14} />
+          </button>
+        )}
+        {onClose === undefined ? null : (
+          <button className="ib xs" title="Close this pane" aria-label={`Close ${row.name}`} onClick={() => onClose()}>
+            <CloseIcon size={14} />
+          </button>
+        )}
       </div>
-      {note === null ? null : <div className="split-note">{note}</div>}
-      {restart.note === null || tab === "chat" ? null : (
+    );
+  return (
+    <div
+      className={slim ? "tile-in" : "main pane"}
+      onMouseDownCapture={() => {
+        if (tile !== undefined && !tile.focused) tile.onFocus(false);
+      }}
+      onClick={(event) => {
+        if (slim && wantsKeys(event)) tile.onFocus(true);
+      }}
+    >
+      {slim ? tileHeader : fullHeader}
+      {slim || restart.note === null || tab === "chat" ? null : (
         <div className="split-note restart-note" role="status">
           {restart.note}
         </div>
       )}
-      {moreMenu === null ? null : (
-        <ContextMenu
-          x={moreMenu.x}
-          y={moreMenu.y}
-          items={moreItems}
-          onClose={() => setMoreMenu(null)}
-        />
-      )}
+      {moreMenu === null ? null : <ContextMenu x={moreMenu.x} y={moreMenu.y} items={moreItems} onClose={() => setMoreMenu(null)} />}
       {tab === "changes" ? (
         <ChangesView
+          agentName={shortAgentName(row.kind)}
+          paneKey={paneKey}
+          onSendReviewPrompt={sendReview}
+          onOpenChat={openChat}
           bridge={window.herdrDesktop}
           hostId={host.id}
           paneId={row.paneID}
@@ -1295,31 +1628,52 @@ export function MainPane(props: MainPaneProps) {
           folder={row.cwd ?? null}
           working={row.status === "working"}
           online={host.state !== "offline"}
-          session={agentSessionKey(host.topology, row.paneID)}
+          session={reviewSession}
+          runTarget={reviewRunTarget}
         />
       ) : tab === "terminal" ? (
-        <div className="term-area">
-          <TerminalTab key={`${host.id}/${row.paneID}`} host={host} row={row} fontSize={fontSize} focusSignal={focusSignal} />
-          {boxShown ? <Composer host={host} row={row} overlay onDismiss={() => showBox(false)} /> : null}
-          {!boxShown && offer !== null ? (
+        <div className="term-area" data-region="tile">
+          <TerminalTab
+            key={`${host.id}/${row.paneID}`}
+            host={host}
+            row={row}
+            fontSize={fontSize}
+            focusSignal={focusSignal}
+            autoFocus={focused}
+            {...(row.isAgent ? { onAddToChat: addTerminalSelectionToChat } : {})}
+          />
+          {boxOver ? <Composer host={host} row={row} overlay compact={slim} takesKeys={slim} focusSignal={focusSignal} onDismiss={() => showBox(false)} /> : null}
+          {!boxOver && offer !== null ? (
             <ResumeChip
               offer={offer}
               boxEmpty={composerDrafts.get(draftKey(host.id, row.paneID)).text === ""}
               floating
               onFill={() => {
                 fillResume(host.id, row.paneID, offer);
+                if (tile !== undefined && !tile.focused) tile.onFocus(false);
                 showBox(true);
               }}
             />
           ) : null}
         </div>
       ) : (
-        <div className="chat-area">
-          <ChatView key={`${host.id}/${row.paneID}`} host={host} row={row} onShowTerminal={() => onTab("terminal")} bottomInset={boxHeight} />
-          <Composer host={host} row={row} floating stops onHeight={setBoxHeight} onShowTerminal={() => onTab("terminal")} />
+        <div className="chat-area" ref={chatArea} data-region="tile">
+          {/* In the pane area every Chat has its own feed (a tile's), alone or not, so going between one tile and several keeps it. */}
+          <ChatView onReviewCommand={row.isAgent && props.onReviewCommand && host.state === "connected" ? reviewCommand : undefined} key={`${host.id}/${row.paneID}`} host={host} row={row} tile={tile !== undefined} keysActive={focused} covered={covered} mac={mac} onShowTerminal={showTerminal} bottomInset={slim ? 0 : boxHeight} />
+          <Composer
+            host={host}
+            row={row}
+            floating={!slim}
+            compact={slim}
+            stops
+            takesKeys={slim && focused}
+            focusSignal={focusSignal}
+            onHeight={slim ? undefined : setBoxHeight}
+            onShowTerminal={showTerminal}
+          />
         </div>
       )}
-      {drawer === null || !drawer.state.open ? null : <TerminalDrawer host={host} drawer={drawer} fontSize={fontSize} mac={mac} />}
-    </main>
+      {tile !== undefined || drawer === null || !drawer.state.open ? null : <TerminalDrawer host={host} drawer={drawer} fontSize={fontSize} mac={mac} />}
+    </div>
   );
-}
+}, sameMainPaneProps);
