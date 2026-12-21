@@ -1,0 +1,42 @@
+name: Sync Model and Pricing Catalog
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-catalog
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Only the public repository's main branch publishes the catalog.
+    if: github.repository == 'adari-app/adari' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Sync catalog from upstream feeds
+        run: node scripts/sync-catalog.mjs
+
+      - name: Validate and commit catalog updates
+        run: |
+          if git diff --quiet -- catalog/models.json catalog/pricing.json; then
+            echo "No catalog changes."
+            exit 0
+          fi
+          node scripts/sync-catalog.mjs --validate
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- catalog/models.json catalog/pricing.json
+          git commit -m "chore(catalog): sync model and pricing catalog" -- catalog/models.json catalog/pricing.json
+          git push
