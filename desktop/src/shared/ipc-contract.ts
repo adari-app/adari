@@ -4,6 +4,7 @@
 // sender is this app's own page. Nothing else crosses: no generic invoke,
 // no Node in the renderer (contextIsolation on, sandbox on, nodeIntegration off).
 
+import type { PairingMachine } from "./qr-pairing";
 import type { CatalogState } from "./dynamic-catalog";
 import type { AgyCommandAnswer, AgyStatusRow } from "./agy-input";
 export type { AgyCommandAnswer } from "./agy-input";
@@ -45,6 +46,8 @@ import type { ModeAgent } from "./approval-modes";
 import type { CompactOutcome, DraftInput, DraftsChangedEvent, DraftsState, KeptDraft, KeptDraftAction } from "./drafts";
 import type { UpdateView } from "./updates";
 import type { FeedbackKind } from "./feedback";
+import type { CodexAsyncOpened, CodexAsyncOpenRequest, CodexAsyncQuestions } from "./prompt/codex-async";
+import type { ScreenCardPane, ScreenPressRequest, ScreenPressResult, ScreenReadResult } from "./prompt/screen-keys";
 import type { AnswerRequest, AnswerResult, PanePrompt } from "./prompt/view";
 import type { SettingsSection, UploadsDeleteResult, UploadsInventory } from "./settings";
 import type { AgentUpdateAnswer, AgentUpdateRequest } from "./agent-update";
@@ -194,6 +197,13 @@ export const IPC = {
   promptsList: "herdr:prompts-list",
   promptsChanged: "herdr:prompts-changed",
   promptAnswer: "herdr:prompt-answer",
+  /** The card for a question no reader knows: its read, one click, and the end of its clicks. */
+  screenCardRead: "herdr:screen-card-read",
+  screenCardPress: "herdr:screen-card-press",
+  screenCardDrop: "herdr:screen-card-drop",
+  /** Main to page: the window is in sight again, or minimized or hidden. */
+  windowSight: "herdr:window-sight",
+  codexQuestionsOpen: "herdr:codex-questions-open",
   /** Settings' count of a machine's uploads (its id only; no path crosses). */
   uploadsCount: "herdr:uploads-count",
   /** Settings' Delete now for a machine's uploads, after its confirmation (its id only; no path crosses). */
@@ -289,10 +299,20 @@ export const IPC = {
   quitGuardState: "herdr:quit-guard-state",
   /** Main to renderer: quiet banner after automatic renderer crash/unresponsive recovery. */
   recoveryNotice: "herdr:recovery-notice",
+  qrPairingStart: "qr-pairing:start",
+  qrPairingStatus: "qr-pairing:status",
+  qrPairingCancel: "qr-pairing:cancel",
+  qrPairingThisMacInfo: "qr-pairing:this-mac-info",
+  qrPairingPendingState: "qr-pairing:pending-state",
+  qrPairingEvent: "qr-pairing:event",
   /** Read-only check for mosh-server and Homebrew availability on This Mac. */
   moshStatus: "mosh:status",
   /** Explicit user-initiated Homebrew install of mosh on This Mac. */
   moshInstall: "mosh:install",
+  pushWatcherStatus: "push-watcher:status",
+  pushWatcherStart: "push-watcher:start",
+  pushWatcherStop: "push-watcher:stop",
+  pushWatcherRemove: "push-watcher:remove",
 } as const;
 
 export type LoopbackFamily = "ipv4" | "ipv6";
@@ -462,6 +482,70 @@ export interface AgyCompactOverrideView {
 export interface AgyCompactOverrideChange {
   readonly hostId: string;
   readonly view: AgyCompactOverrideView;
+}
+
+export interface PushWatcherStatus {
+  readonly machineId: string;
+  readonly state: "stopped" | "starting" | "running" | "error";
+  readonly backend: "herdr" | "tmux" | null;
+  readonly relayOrigin: string | null;
+  readonly savedHostId: string | null;
+  readonly revision?: string;
+  readonly lastError: string | null;
+}
+
+export interface PushWatcherBridge {
+  status(): Promise<PushWatcherStatus[]>;
+  start(machineId: string, expectedSavedHostId: string, expectedRevision: string): Promise<PushWatcherStatus>;
+  stop(machineId: string, expectedSavedHostId: string, expectedRevision: string): Promise<PushWatcherStatus>;
+  remove(machineId: string, expectedSavedHostId: string, expectedRevision: string): Promise<PushWatcherStatus>;
+}
+
+export interface ThisMacPairingInfo {
+  readonly machine: PairingMachine;
+  readonly remoteLoginEnabled: boolean;
+  readonly moshInstalled: boolean;
+}
+
+export interface PairingSelection {
+  readonly id: string;
+  readonly moshAuto: boolean;
+}
+
+export type PairingProvision =
+  | { id: string; status: "provisioned" }
+  | { id: string; status: "failed"; reason: string };
+
+export interface PairingStart {
+  readonly hosts: readonly PairingProvision[];
+  readonly code: { uri: string; exp: number; pid: string } | null;
+  readonly error?: string;
+  readonly revocationPending?: boolean;
+  readonly thisMac?: ThisMacPairingInfo | null;
+}
+
+export interface PairingStatus {
+  readonly hosts: readonly { id: string; consumed: boolean; unavailable?: boolean }[];
+  readonly paired: boolean;
+}
+
+export interface QrPairingPendingState {
+  readonly pendingCount: number;
+  readonly labels: readonly string[];
+  readonly earliestExp: number | null;
+}
+
+export type QrPairingEvent =
+  | { readonly kind: "dismiss" }
+  | { readonly kind: "pending"; readonly state: QrPairingPendingState };
+
+export interface QrPairingBridge {
+  thisMacInfo(): Promise<ThisMacPairingInfo | null>;
+  start(selection: readonly PairingSelection[]): Promise<PairingStart>;
+  status(pid: string): Promise<PairingStatus | null>;
+  cancel(): Promise<void>;
+  pendingState?(): Promise<QrPairingPendingState>;
+  onEvent?(listener: (event: QrPairingEvent) => void): () => void;
 }
 
 export interface MoshStatus {
@@ -654,6 +738,7 @@ export interface EditHostRequest extends AddHostRequest {
 
 /** A saved SSH machine as Edit shows it. No secret: only whether one is saved. */
 export interface HostSettings {
+  readonly hostKeyFp?: string;
   readonly id: string;
   readonly name: string;
   readonly host: string;
@@ -869,7 +954,8 @@ export type ModePickResult =
     };
 
 export type ChatLiveEvent =
-  | { readonly type: "block"; readonly hostId: string; readonly paneId: string; readonly follow?: number; readonly block: ChatLiveBlock | null }
+  /** `asks`: the questions Codex asks while it works, on the same screen (absent: none, or it was not read). */
+  | { readonly type: "block"; readonly hostId: string; readonly paneId: string; readonly follow?: number; readonly block: ChatLiveBlock | null; readonly asks?: CodexAsyncQuestions }
   | { readonly type: "stop"; readonly hostId: string; readonly paneId: string; readonly follow?: number; readonly keeping: boolean };
 
 /**
@@ -1091,7 +1177,15 @@ export interface StopRunGuard {
   };
 }
 
+/**
+ * Optional newest unanswered user message from the live timeline passed with `afterStop` for cross-device or
+ * post-reload recovery when main has no in-memory send recorded. Plain-string form stays accepted for older callers;
+ * `{ text, id }` carries the user row identity for identity-scoped deduplication.
+ */
+export type AfterStopFallback = string | { readonly text: string; readonly id: string };
+
 export interface HerdrDesktopBridge {
+  readonly pushWatcher?: PushWatcherBridge;
   fanoutPreflight(request: { readonly hostId: string; readonly repoPath: string }): Promise<FanoutRepoPreflight>;
   fanoutCreate(brief: FanoutBrief): Promise<FanoutRun>;
   fanoutInspect(request: FanoutRunRequest & { readonly patchLaneId?: string; readonly dismiss?: true }): Promise<FanoutRun & { readonly patch?: string }>;
@@ -1179,13 +1273,18 @@ export interface HerdrDesktopBridge {
    * and whether its box was emptied again. Absent in older fakes. `unsettled`: the texts of the page's bubbles for the
    * pane the transcript has not settled, and its last send settled into a message nothing answered yet (pending.ts
    * `afterEscTexts`; at most maxUnsettledTexts, the newest): only for one of them may Claude Code's placeholder for
-   * pasted text stand. Absent: none.
+   * pasted text stand. Absent: none. `fallback`: optional newest unanswered user message from the live timeline for
+   * cross-device or post-reload recovery when main has no in-memory send recorded (matched strictly literally).
    */
-  afterStop?(hostId: string, paneId: string, binding: StopBinding, unsettled?: readonly string[]): Promise<{
+  afterStop?(hostId: string, paneId: string, binding: StopBinding, unsettled?: readonly string[], fallback?: AfterStopFallback | null): Promise<{
     readonly cancelled: string | null;
     readonly cleared: boolean;
+    /** User row identity when claimed with an identified timeline fallback (omitted when none was carried). */
+    readonly cancelledId?: string;
     /** Claude's working line by the reads (false once one showed it gone; null: no read showed the box). */
     readonly working?: boolean | null;
+    /** Antigravity CLI: which of `unsettled` its box holds after the stop, not sent (pending.ts `heldInBox`). */
+    readonly held?: readonly string[];
   }>;
   /**
    * The read after an Esc that showed Claude's working
@@ -1212,6 +1311,16 @@ export interface HerdrDesktopBridge {
   onPromptsChanged?(listener: (prompts: PanePrompt[]) => void): () => void;
   /** An option of the question the page showed (and the box's text with "No, tell…"), sent only while the pane still shows it. */
   answerPrompt?(request: AnswerRequest): Promise<AnswerResult>;
+  /** The last rows of a pane whose question no reader knows (src/main/prompt/screen-card.ts). Absent in older fakes. */
+  readScreenCard?(pane: ScreenCardPane): Promise<ScreenReadResult>;
+  /** One click of that card: its one key goes only while a fresh read shows the rows the card showed. */
+  pressScreenKey?(request: ScreenPressRequest): Promise<ScreenPressResult>;
+  /** The card went away: none of `visit`'s clicks sends a key any more. */
+  dropScreenCard?(visit: string): void;
+  /** The window went out of sight (minimized, hidden: false) or came back. Absent in older fakes. */
+  onWindowSight?(listener: (shown: boolean) => void): () => void;
+  /** Opens the questions Codex asks while it works, in its pane: one key, only while a fresh read still shows them. */
+  openCodexQuestions?(request: CodexAsyncOpenRequest): Promise<CodexAsyncOpened>;
   /**
    * Follows the pane's transcript for this window's Chat; updates come on
    * onChatUpdate. A tile's Chat passes its own `slot` (one
@@ -1510,6 +1619,7 @@ export interface HerdrDesktopBridge {
   onQuitGuardState?(listener: (state: { readonly visible: boolean; readonly workingCount: number }) => void): () => void;
   /** Subscribes to renderer crash/unresponsive auto-recovery notices (absent in older fakes). */
   onRecoveryNotice?(listener: (notice: { readonly reason: string; readonly atMs: number }) => void): () => void;
+  readonly qrPairing?: QrPairingBridge;
   /** Read-only check for mosh-server and Homebrew availability on This Mac (null when unavailable, absent in older fakes). */
   moshStatus?(): Promise<MoshStatus | null>;
   /** Explicit user-initiated Homebrew install of mosh on This Mac (absent in older fakes). */

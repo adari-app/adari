@@ -44,6 +44,7 @@ import {
   terminalLinkProvider,
 } from "./terminal-links";
 import { safePasteLine } from "../../shared/chat/markdown-qol";
+import { agyAskDialog } from "../../shared/prompt/agy-ask";
 import type { DrawerView } from "./TerminalDrawer";
 import { bracketed, TerminalInput, type TerminalSurface, type WheelEventLike } from "./terminal-input";
 import { installTerminalMouse, MouseReports, pointIn, type MouseSurface, type PointerLike } from "./terminal-mouse";
@@ -76,9 +77,11 @@ const noClipboardFiles: ClipboardFiles = { files: [], refused: [], excess: [], f
 /** How long "Copied" shows after a copy (the app's code-block Copy, T3 Code's 1.2 s). */
 export const copiedMs = 1_200;
 
-/** ghostty-web's Terminal as the input needs it; the selection reads as the copy reads it. */
-function surfaceOf(terminal: Terminal, host: HTMLElement, copy: SelectionCopy | null): TerminalSurface {
+/** ghostty-web's Terminal as the input needs it; the selection reads as the copy reads it. `agy`: the pane runs Antigravity CLI. */
+function surfaceOf(terminal: Terminal, host: HTMLElement, copy: SelectionCopy | null, agy: () => boolean): TerminalSurface {
   return {
+    // Scrolled back, the dialog is not what is on show.
+    questionShown: () => agy() && Math.floor(terminal.getViewportY()) <= 0 && agyAskDialog(visibleText(terminal)) !== null,
     getMode: (mode) => terminal.getMode(mode),
     alternateScreen: () => terminal.buffer.active.type === "alternate",
     mouseTracking: () => terminal.hasMouseTracking(),
@@ -128,6 +131,8 @@ export interface TerminalViewProps {
   readonly onNote?: (text: string) => void;
   /** The visible screen as text, about once a second after new output (the context ring reads it). */
   readonly onScreen?: (text: string) => void;
+  /** The pane runs Antigravity CLI: over its question dialog the wheel is arrow keys. */
+  readonly agy?: boolean;
   /** Drops selected terminal text as a fenced code snippet into this pane's chat composer. */
   readonly onAddToChat?: (selectedText: string) => void;
 }
@@ -186,7 +191,7 @@ function ReviewCommand({ review, paste }: { review: NonNullable<DrawerView["revi
   );
 }
 
-export function TerminalView({ port, review, autoFocus = true, onSize, fontSize = terminalFontSize, focusSignal = 0, onNote, onScreen, onAddToChat }: TerminalViewProps) {
+export function TerminalView({ port, review, autoFocus = true, onSize, fontSize = terminalFontSize, focusSignal = 0, onNote, onScreen, agy = false, onAddToChat }: TerminalViewProps) {
   const noteListener = useRef(onNote);
   noteListener.current = onNote;
   const frame = useRef<HTMLDivElement>(null);
@@ -203,6 +208,8 @@ export function TerminalView({ port, review, autoFocus = true, onSize, fontSize 
   // The screen listener (after the refs the tests place by their order).
   const screenListener = useRef(onScreen);
   screenListener.current = onScreen;
+  const agyNow = useRef(agy);
+  agyNow.current = agy;
   const addToChatListener = useRef(onAddToChat);
   addToChatListener.current = onAddToChat;
   // "Copied" for a moment after each copy; a new copy shows it afresh.
@@ -429,7 +436,7 @@ export function TerminalView({ port, review, autoFocus = true, onSize, fontSize 
               note: (text) => noteListener.current?.(text),
             });
       const readSelection = (): string => (selectionCopy === null ? term.getSelection() : selectionCopy.text());
-      const input = new TerminalInput(surfaceOf(term, hostElement, selectionCopy), {
+      const input = new TerminalInput(surfaceOf(term, hostElement, selectionCopy, () => agyNow.current), {
         send: (data) => port.input(data),
         copy: (text) => {
           bridge.copyText(text);

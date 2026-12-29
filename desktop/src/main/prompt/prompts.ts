@@ -48,6 +48,12 @@
 //   taller than the read). A frame still cut after it is unmatched, so it is
 //   never answered here. An agy pane's the same, when the 40 end in one of its
 //   permission questions with its title above them.
+// - Antigravity CLI's question dialog (its `ask_question` tool) is answered by
+//   its own drive (shared/prompt/agy-ask-drive.ts), key by key, each key after a
+//   read that shows the expected question, and each through the same last gate.
+//   Herdr may call the pane blocked and done in turn while the dialog moves, so
+//   past the first key the gate asks for the same agent on the same connection,
+//   not for the same block. Whatever the drive left on screen is the reading.
 // - "The same question" is matcher.ts
 //   `sameFingerprint` everywhere here (the card's reading against main's last,
 //   the answerer's fresh read, the claim): the question's words, not how its
@@ -63,9 +69,13 @@ import type { PaneInputs } from "../pane-inputs";
 import type { HostView } from "../../shared/ipc-contract";
 import { agentKind, agentSession } from "../../shared/send-binding";
 import { PaneReadGate } from "../../shared/chat/live-reader";
+import { ChatLiveScreen } from "../../shared/chat/live-screen";
 import { episodeOf, type StopBinding } from "../../shared/agent-stop";
 import { agyInputClear, agyViewHintRow, agyViewOpenText, readAgyView } from "../../shared/agy-input";
-import { answerPrompt } from "../../shared/prompt/answerer";
+import { agyAskAgrees, agyAskDialog, agyAskMatch, agyAskPlan, type AgyAskPlan } from "../../shared/prompt/agy-ask";
+import { agyAskOutcome, agyAskTexts, driveAgyAsk } from "../../shared/prompt/agy-ask-drive";
+import { answerPrompt, grokSettleMs } from "../../shared/prompt/answerer";
+import { codexAsyncOpenKey, codexAsyncQuestions, type CodexAsyncOpened, type CodexAsyncOpenRequest } from "../../shared/prompt/codex-async";
 import { planSend } from "../herdr/send";
 import {
   agyKind,
@@ -74,6 +84,7 @@ import {
   type PromptFingerprint,
   type PromptKind,
   promptReadLines,
+  readingAgyAsk,
   readingForAgent,
   readingMatch,
   readPromptScreen,
@@ -84,7 +95,9 @@ import {
 } from "../../shared/prompt/matcher";
 import { afterRead, marked, type QuietState } from "../../shared/prompt/quiet";
 import { RefusalLog, refusalRecord, type RefusalPlace } from "../../shared/prompt/refusals";
-import { answerTexts, doneAskingPane, paneBlocked, promptEpisode, showsDoneQuestion, type AnswerRequest, type AnswerResult, type PanePrompt } from "../../shared/prompt/view";
+import type { ScreenCardPane } from "../../shared/prompt/screen-keys";
+import { readScreenQuestion } from "../../shared/prompt/screen-question";
+import { answerTexts, doneAskingPane, paneBlocked, promptEpisode, showsDoneQuestion, type AgyAskAnswer, type AnswerRequest, type AnswerResult, type PanePrompt } from "../../shared/prompt/view";
 
 /** What the service needs of the machines (HostRegistry has it all). */
 export interface PromptHosts {
@@ -398,6 +411,11 @@ export class PromptService {
         const anotherQuestion = shown !== null && !sameFingerprint(shown.fingerprint, claim.fingerprint);
         const surveyGone = claim.kind === "agySurvey" && watch.whileNotBlocked && agyInputClear(text);
         if (anotherQuestion || surveyGone) this.claims.delete(key);
+        // Antigravity CLI's questions were answered and the whole screen asks nothing since: still "Sent your answers"
+        // (its working screen ends in "esc to cancel", so its last rows alone do not tell).
+        if (claim.kind === "agyQuestions" && watch.reading.type === "unmatched" && !showsDoneQuestion(watch.reading) && !readScreenQuestion(text, watch.kind).asks) {
+          watch.reading = { type: "unmatched", lines: [] };
+        }
       }
     }
     // Two quiet reads in a row clear the mark; a prompt, or a read that failed, brings it back.
@@ -423,14 +441,21 @@ export class PromptService {
     );
   }
 
-  /** Why the agent the page saw waiting is not the one in the pane now; null when it is. */
-  private refusal(expected: StopBinding, pane: TopologyPaneInfo | null, agent: AgentInfo | null, whileNotBlocked = false): string | null {
+  /** Why the agent in the pane is not the one the page saw; null when it is (asking or not). */
+  private otherAgent(expected: StopBinding, pane: TopologyPaneInfo | null, agent: AgentInfo | null): string | null {
     if (pane === null) return answerTexts.paneGone;
     if (expected.terminalID !== "" && pane.terminalID !== expected.terminalID) return answerTexts.otherAgent;
     const kind = agentKind(agent, pane);
     if (kind === null || (expected.kind !== null && kind !== expected.kind)) return answerTexts.otherAgent;
     const session = agentSession(agent);
     if (expected.session !== null && session !== expected.session) return answerTexts.otherAgent;
+    return null;
+  }
+
+  /** Why the agent the page saw waiting is not the one waiting in the pane now; null when it is. */
+  private refusal(expected: StopBinding, pane: TopologyPaneInfo | null, agent: AgentInfo | null, whileNotBlocked = false): string | null {
+    const other = this.otherAgent(expected, pane, agent);
+    if (other !== null || pane === null) return other;
     // A done or idle pane's question (agy's, Codex's plan list): the pane still done or idle; else blocked.
     if (!(whileNotBlocked ? doneAskingPane(pane, agent) : paneBlocked(pane, agent))) return answerTexts.notAsking(expected.name);
     return null;
@@ -471,10 +496,200 @@ export class PromptService {
     if (this.answering.has(key)) return { type: "refused", note: answerTexts.busy };
     this.answering.add(key);
     try {
-      return await this.answerNow(request);
+      return await (request.ask === undefined ? this.answerNow(request) : this.answerAsk(request, request.ask));
     } finally {
       this.answering.delete(key);
     }
+  }
+
+  /**
+   * A fresh snapshot of the page's connection that still shows its agent in the block `watch` read; why not, or null.
+   * Every answer asks it before its first read of the screen.
+   */
+  private async notReady(request: AnswerRequest, watch: Watch, machine: string): Promise<string | null> {
+    const { hostId, paneId, binding } = request;
+    const checked = await this.hosts.fresh(hostId);
+    const now = this.identity(hostId);
+    if (now === null || now.incarnation !== binding.incarnation) return answerTexts.connectionChanged(machine);
+    if (now.connection === null) return answerTexts.offline(machine);
+    if (!checked) return answerTexts.unchecked(binding.name);
+    if (!this.onPageConnection(hostId, binding) || this.hosts.snapshotEpoch(hostId) !== binding.epoch) return answerTexts.connectionChanged(machine);
+    return this.stale(hostId, paneId, binding, watch);
+  }
+
+  /** The plan for the dialog main read last: the call the page asked, when that dialog is one of its questions, else the dialog's own question, when it is the one the page showed. */
+  private askPlan(watch: Watch | undefined, request: AnswerRequest, ask: AgyAskAnswer): AgyAskPlan | null {
+    const dialog = watch === undefined || watch.episode !== request.episode ? null : readingAgyAsk(watch.reading);
+    if (dialog === null) return null;
+    if (ask.call !== null) return agyAskAgrees(dialog, ask.call) ? agyAskPlan({ type: "call", call: ask.call }, ask.picks) : null;
+    return sameFingerprint(agyAskMatch(dialog, request.paneId).fingerprint, request.fingerprint) ? agyAskPlan({ type: "screen", dialog }, ask.picks) : null;
+  }
+
+  /** The answer to Antigravity CLI's question dialog: every key by its drive, none on a screen it does not expect. */
+  private async answerAsk(request: AnswerRequest, ask: AgyAskAnswer): Promise<AnswerResult> {
+    const { hostId, paneId, binding } = request;
+    const key = keyOf(hostId, paneId);
+    const typedAt = this.inputs?.generation(hostId, paneId);
+    const machine = this.hosts.name(hostId) ?? "the machine";
+    const refused = (note: string): AnswerResult => ({ type: "refused", note });
+    const calls = this.hosts.backend(hostId)?.promptIO?.();
+    if (this.claims.has(key)) return refused(answerTexts.answered);
+    if (calls === undefined || (this.identity(hostId)?.connection ?? null) === null) return refused(answerTexts.offline(machine));
+    if (!this.onPageConnection(hostId, binding)) return refused(answerTexts.connectionChanged(machine));
+    const watch = this.watches.get(key);
+    const plan = this.askPlan(watch, request, ask);
+    const asked = { kind: "agyQuestions" as const, fingerprint: request.fingerprint };
+    if (watch === undefined || plan === null) {
+      this.noteRefusal(watch?.kind ?? binding.kind, "shown", asked, watch === undefined ? null : readingMatch(watch.reading));
+      return { type: "changed", note: answerTexts.changed, now: watch?.reading ?? { type: "unmatched", lines: [] } };
+    }
+    const notReady = await this.notReady(request, watch, machine);
+    if (notReady !== null) return refused(notReady);
+    // What closed the gate, and whether a key has gone.
+    let late = null as string | null;
+    let typed = false;
+    let going = false;
+    const run = await driveAgyAsk(plan, {
+      read: () => this.gate.reading(key, () => readPromptScreen((lines) => calls.paneRead(paneId, lines), watch.kind)),
+      send: (name) => calls.paneSendKeys(paneId, [name]),
+      settle: () => this.clock.sleep(grokSettleMs),
+      maySend: () => {
+        if (!this.onPageConnection(hostId, binding) || this.hosts.snapshotEpoch(hostId) !== binding.epoch) late = answerTexts.connectionChanged(machine);
+        else late = going ? this.otherAgent(binding, this.hosts.pane(hostId, paneId), this.hosts.agent(hostId, paneId)) : this.stale(hostId, paneId, binding, watch);
+        typed = typedAt !== undefined && this.inputs?.generation(hostId, paneId) !== typedAt;
+        going ||= late === null && !typed;
+        return late === null && !typed;
+      },
+    });
+    const outcome = agyAskOutcome(run, typed ? agyAskTexts.typed : (late?.replace(/^Not sent: /u, "") ?? null));
+    const reading: PromptReading | null = run.screen === null ? null : readingForAgent(matchPrompt(run.screen, paneId, watch.kind), watch.kind);
+    // The pane's watch now (its block may have moved under the keys): the card follows the screen the drive left.
+    const current = this.watches.get(key);
+    const show = (next: PromptReading | null): void => {
+      if (next === null || current === undefined || current.connection !== watch.connection || current.incarnation !== watch.incarnation) return;
+      current.reading = next;
+      this.emit();
+    };
+    const claim = (fingerprint: PromptFingerprint): void => {
+      this.claims.set(key, { hostId, episode: (current ?? watch).episode, kind: "agyQuestions", fingerprint });
+    };
+    if (run.keys.length > 0) void this.hosts.refresh(hostId);
+    switch (outcome.type) {
+      case "sent":
+        // The dialog is gone: a read made while the drive moved it is not kept as what the pane shows.
+        if (!(current ?? watch).whileNotBlocked) claim(request.fingerprint);
+        show(reading?.type === "matched" && reading.match.kind !== "agyQuestions" ? reading : { type: "unmatched", lines: [] });
+        return { type: "sent", label: agyAskTexts.label };
+      case "moved":
+        show(reading);
+        return { type: "sent", label: agyAskTexts.label, moved: true };
+      case "unsettled": {
+        // Bound to the question the screen still shows: answered once, the rest is the Terminal's.
+        const left = run.screen === null ? null : agyAskDialog(run.screen);
+        claim(left === null ? request.fingerprint : agyAskMatch(left, paneId).fingerprint);
+        show(reading);
+        return { type: "unsettled", label: agyAskTexts.label, note: outcome.note };
+      }
+      case "changed":
+        this.noteRefusal(watch.kind ?? binding.kind, "fresh", asked, readingMatch(reading));
+        show(reading);
+        return { type: "changed", note: answerTexts.changed, now: reading ?? { type: "unmatched", lines: [] } };
+      case "unread":
+        return refused(answerTexts.unread("the pane could not be read"));
+      case "withdrawn":
+        return typed ? { type: "refused", note: answerTexts.typedMeanwhile, terminal: true } : refused(late ?? answerTexts.connectionChanged(machine));
+      case "refused":
+        show(reading);
+        return { type: "refused", note: outcome.note, terminal: true };
+    }
+  }
+
+  /**
+   * "Answer in Terminal" on the questions Codex asks while it works: a fresh read, then the key that opens them, only
+   * while it still shows their two rows above its message box, on the page's connection, with the page's agent in the
+   * pane and nothing typed in its Terminal since the press. The page shows the Terminal after it either way.
+   */
+  async openCodexQuestions({ hostId, paneId, binding }: CodexAsyncOpenRequest): Promise<CodexAsyncOpened> {
+    const key = keyOf(hostId, paneId);
+    const typedAt = this.inputs?.generation(hostId, paneId);
+    const calls = this.hosts.backend(hostId)?.promptIO?.();
+    if (calls === undefined) return "unread";
+    if (this.answering.has(key)) return "withdrawn";
+    this.answering.add(key);
+    try {
+      const screen = await this.gate.reading(key, () => calls.paneRead(paneId, ChatLiveScreen.readLines)).catch(() => null);
+      if (screen === null) return "unread";
+      if (codexAsyncQuestions(screen) === null) return "gone";
+      const pane = this.hosts.pane(hostId, paneId);
+      const agent = this.hosts.agent(hostId, paneId);
+      if (!this.onPageConnection(hostId, binding) || this.otherAgent(binding, pane, agent) !== null || agentKind(agent, pane!) !== "codex") return "withdrawn";
+      if (typedAt !== undefined && this.inputs?.generation(hostId, paneId) !== typedAt) return "withdrawn";
+      return await calls.paneSendKeys(paneId, [codexAsyncOpenKey]).then(
+        () => "opened" as const,
+        () => "unconfirmed" as const,
+      );
+    } finally {
+      this.answering.delete(key);
+    }
+  }
+
+  // The card for a question no reader knows (screen-card.ts).
+
+  /** An answer, or a key of that card, is on its way to the pane. */
+  isAnswering(hostId: string, paneId: string): boolean {
+    return this.answering.has(keyOf(hostId, paneId));
+  }
+
+  /** Runs `run` as the pane's one answer under way; null, with nothing run, while there is one already. */
+  async alone<T>(hostId: string, paneId: string, run: () => Promise<T>): Promise<T | null> {
+    const key = keyOf(hostId, paneId);
+    if (this.answering.has(key)) return null;
+    this.answering.add(key);
+    try {
+      return await run();
+    } finally {
+      this.answering.delete(key);
+    }
+  }
+
+  /** The pane's last reading is a question no reader knows, in the block the page saw: that card's pane. */
+  showsUnknownQuestion({ hostId, paneId, episode }: ScreenCardPane): boolean {
+    const watch = this.watches.get(keyOf(hostId, paneId));
+    return watch !== undefined && watch.episode === episode && watch.reading?.type === "unmatched";
+  }
+
+  /** `text`, just read for that card, is a question a reader here knows: its own card's, not that one's. */
+  knowsScreen({ hostId, paneId }: ScreenCardPane, text: string): boolean {
+    const watch = this.watches.get(keyOf(hostId, paneId));
+    return watch !== undefined && readingMatch(readingForAgent(matchPrompt(text, paneId, watch.kind), watch.kind)) !== null;
+  }
+
+  /** The watch's own read of the pane now, not at its next turn (left out while another read of it is under way). */
+  async look({ hostId, paneId }: ScreenCardPane): Promise<void> {
+    const watch = this.watches.get(keyOf(hostId, paneId));
+    if (watch !== undefined && !watch.inFlight) await this.read(watch);
+  }
+
+  /** `text` still shows the question of Antigravity CLI's that an answer went to, its last key in doubt: the rest is the Terminal's. */
+  private showsAnsweredAsk(hostId: string, paneId: string, text: string): boolean {
+    const claim = this.claims.get(keyOf(hostId, paneId));
+    const dialog = claim?.kind === "agyQuestions" ? agyAskDialog(text) : null;
+    return claim !== undefined && dialog !== null && sameFingerprint(agyAskMatch(dialog, paneId).fingerprint, claim.fingerprint);
+  }
+
+  /**
+   * Whether that card may type into the pane now, by the last snapshot and the text just read (synchronous: called
+   * right before the key): its reading is one no reader knows, of the block, agent and connection the page saw. A
+   * blocked pane: yes (the card's own reader still says whether the screen asks). A done or idle one: only while the
+   * text is what such a pane is read for, so a message box or a finished reply never gets a key. A working one: no.
+   */
+  takesScreenKeys(pane: ScreenCardPane, text: string): boolean {
+    const { hostId, paneId, binding } = pane;
+    const watch = this.watches.get(keyOf(hostId, paneId));
+    if (watch === undefined || !this.showsUnknownQuestion(pane)) return false;
+    if (!this.onPageConnection(hostId, binding) || this.hosts.snapshotEpoch(hostId) !== binding.epoch) return false;
+    if (this.stale(hostId, paneId, binding, watch) !== null || this.showsAnsweredAsk(hostId, paneId, text)) return false;
+    return !watch.whileNotBlocked || showsDoneQuestion(readingForAgent(matchPrompt(text, paneId, watch.kind), watch.kind));
   }
 
   private async answerNow(request: AnswerRequest): Promise<AnswerResult> {
@@ -510,14 +725,8 @@ export class PromptService {
       if (!option.opensComposer) return refused(answerTexts.noText(option.label));
       if (text.trim() === "") return refused(answerTexts.emptyText);
     }
-    const checked = await this.hosts.fresh(hostId);
-    const now = this.identity(hostId);
-    if (now === null || now.incarnation !== binding.incarnation) return refused(answerTexts.connectionChanged(machine));
-    if (now.connection === null) return refused(answerTexts.offline(machine));
-    if (!checked) return refused(answerTexts.unchecked(binding.name));
-    if (!this.onPageConnection(hostId, binding) || this.hosts.snapshotEpoch(hostId) !== binding.epoch) return refused(answerTexts.connectionChanged(machine));
-    const refusal = this.stale(hostId, paneId, binding, watch);
-    if (refusal !== null) return refused(refusal);
+    const notReady = await this.notReady(request, watch, machine);
+    if (notReady !== null) return refused(notReady);
     let late = null as string | null;
     let typed = false;
     const outcome = await answerPrompt(

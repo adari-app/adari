@@ -1,5 +1,5 @@
 import { execFileSync, execSync } from "node:child_process";
-import { mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +11,22 @@ import { defaultChangesLimits, fingerprintCommand, gitOutput, notARepositoryMark
 import type { ReadOnlyCommandRunner } from "../src/shared/changes/reader";
 import type { ChangesUpdatedEvent, HostView } from "../src/shared/ipc-contract";
 
-afterEach(() => { vi.useRealTimers(); });
+/** Set by a test: stands in for the system's own file watcher. */
+const systemWatch = vi.hoisted(() => ({ replaced: null as ((...args: never[]) => unknown) | null }));
+vi.mock("node:fs", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, watch: (...args: never[]) => ((systemWatch.replaced ?? actual.watch) as (...args: never[]) => unknown)(...args) };
+});
+
+/** The two reads a local watch makes: the git folder, and a fingerprint that never changes. */
+const gitFolder = (git: string): ReadOnlyCommandRunner => ({
+  runReadOnlyCommand: async cmd => cmd.includes("--absolute-git-dir") ? git : "123 45",
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  systemWatch.replaced = null;
+});
 
 describe("Changes notifications", () => {
   it("gates remote reads on the fingerprint, debounces and stops after close", async () => {
@@ -71,22 +86,64 @@ describe("Changes notifications", () => {
     }
   });
 
-  it("handles atomic index replacement and HEAD writes on the local filesystem", async () => {
+  it("pushes once for an atomic index replacement and once for a HEAD write, and for no other file", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "watch-")));
+    const git = join(root, ".git");
+    mkdirSync(git);
+    let event: ((type: string, file: string | null) => void) | null = null;
+    const close = vi.fn();
+    const watched = vi.fn((_dir: string, _options: object, listener: typeof event) => {
+      event = listener;
+      return { on: () => undefined, close };
+    });
+    systemWatch.replaced = watched;
+    const notify = vi.fn();
+    const watcher = watchChanges(root, true, gitFolder(git), undefined, notify, 20);
+    try {
+      await vi.waitFor(() => expect(event).not.toBeNull());
+      expect(watched.mock.calls[0]![0]).toBe(git);
+      for (const file of ["index.lock", "index.lock", "index"]) event!("rename", file);
+      await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+      event!("change", "HEAD");
+      await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+      for (const file of ["index.lock", "HEAD.lock", "config", "objects"]) event!("rename", file);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      expect(notify).toHaveBeenCalledTimes(2);
+    } finally {
+      watcher.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("handles atomic index replacement and HEAD writes on the local filesystem", { timeout: 30_000 }, async ctx => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "watch-")));
     const git = join(root, ".git");
     execFileSync("git", ["init", "-q", root], { env: { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: "1" } });
     const notify = vi.fn();
-    const watcher = watchChanges(root, true, {
-      runReadOnlyCommand: async cmd => cmd.includes("--absolute-git-dir") ? git : "123 45",
-    }, undefined, notify, 20);
+    // A bare watcher on the same folder: what the system itself says. A Mac whose event service is overloaded sends
+    // events many seconds late or never, to any watcher. Only then is this skipped, never when the system sent one.
+    const heard = new Set<string | null>();
+    const control = watch(git, { persistent: false }, (_, file) => void heard.add(file));
+    const watcher = watchChanges(root, true, gitFolder(git), undefined, notify, 20);
+    const pushedAfter = async (file: string, write: () => void) => {
+      heard.clear();
+      notify.mockClear();
+      write();
+      const said = () => heard.has(file) || notify.mock.calls.length > 0;
+      await vi.waitFor(() => expect(said()).toBe(true), { timeout: 5000 }).catch(() => undefined);
+      if (!said()) ctx.skip("the system sent no file event within 5 s");
+      await vi.waitFor(() => expect(notify).toHaveBeenCalled(), { timeout: 5000 });
+    };
     try {
       await new Promise(resolve => setTimeout(resolve, 80));
-      writeFileSync(join(git, "index.lock"), "fixture");
-      renameSync(join(git, "index.lock"), join(git, "index"));
-      await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
-      writeFileSync(join(git, "HEAD"), "ref: refs/heads/test\n");
-      await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+      await pushedAfter("index", () => {
+        writeFileSync(join(git, "index.lock"), "fixture");
+        renameSync(join(git, "index.lock"), join(git, "index"));
+      });
+      await pushedAfter("HEAD", () => writeFileSync(join(git, "HEAD"), "ref: refs/heads/test\n"));
     } finally {
+      control.close();
       watcher.close();
       rmSync(root, { recursive: true, force: true });
     }

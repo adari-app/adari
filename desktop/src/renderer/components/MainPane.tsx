@@ -93,7 +93,9 @@ import { isUpdateCommandKind } from "../../shared/agent-update";
 import { AgentUpdateButton, useUpdateCommand } from "./agent-update";
 import { needsCards } from "../chat/needs-card-store";
 import { needsCardShown, shortAgentName } from "../chat/NeedsCard";
+import { agyAskCards } from "../chat/agy-ask-cards";
 import { boxAnswer } from "../../shared/prompt/box";
+import { agyKind } from "../../shared/prompt/matcher";
 import { boxStartScreenNote } from "../../shared/prompt/start-screen";
 import { notAnswering, type PaneMenuContext } from "../../shared/pane-manage";
 import type { MenuItem } from "./ContextMenu";
@@ -192,6 +194,7 @@ export function TerminalTab({
         focusSignal={focusSignal}
         autoFocus={autoFocus}
         onNote={setToast}
+        agy={row.isAgent && row.kind?.toLowerCase() === agyKind}
         onAddToChat={onAddToChat}
         onScreen={(text) => {
           // The reading is kept with the run shown and the transcript's baseline then.
@@ -374,7 +377,9 @@ export function Composer({
   const asking = !overlay && needsCardShown(row, needsCards.forPane(host.id, row.paneID));
   const prompt = asking ? needsCards.forPane(host.id, row.paneID) : null;
   const promptCard = needsCards.card(host.id, row.paneID);
-  const boxAnswering = boxAnswer({ asking, reading: prompt?.reading ?? null, kind: row.kind, busy: promptCard.busy || promptCard.sent !== null });
+  useSyncExternalStore(agyAskCards.subscribe, agyAskCards.version, agyAskCards.version);
+  const askAnswer = asking && row.kind?.toLowerCase() === agyKind ? agyAskCards.answerState(host.id, row.paneID, prompt) : null;
+  const boxAnswering = boxAnswer({ asking, reading: prompt?.reading ?? null, kind: row.kind, busy: promptCard.busy || promptCard.sent !== null, ask: askAnswer });
   // The menu of the agent's own commands and skills above the box ("/", and "$" for Codex's skills). A pick
   // only puts its text in the box.
   const slashBinding = bindingOf(host.topology, row.paneID, row.isAgent);
@@ -514,7 +519,13 @@ export function Composer({
     const isAgy = row.kind === "agy";
     if ((!isClaude && !isAgy) || bridge.afterStop === undefined) return;
     // The bubbles the transcript has not settled, and a settled last send nothing answered.
-    void bridge.afterStop(host.id, row.paneID, binding, pendingMessages.afterEscTexts(key)).then(
+    const unsettled = pendingMessages.afterEscTexts(key);
+    const fallback = isClaude ? pendingMessages.unansweredTimelineSend(key) : null;
+    const request =
+      fallback === null
+        ? bridge.afterStop(host.id, row.paneID, binding, unsettled)
+        : bridge.afterStop(host.id, row.paneID, binding, unsettled, fallback);
+    void request.then(
       (found) => {
         // The reads ended with the agent's working line gone (told at that read too, by onEscScreen).
         if (found.working === false) escTurns.screenIdle(key);
@@ -530,6 +541,7 @@ export function Composer({
           isAgy ? agyBoxStillHasText : undefined,
           isAgy ? (text) => pendingMessages.afterEscTexts(key).includes(text) : undefined,
         );
+        if (found.held !== undefined) pendingMessages.heldInBox(key, found.held);
       },
       () => undefined,
     );

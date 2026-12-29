@@ -7,12 +7,14 @@
 // transcript's own text lands. When the reads stop because only the work
 // ended (`keeping`), the row stays at most 2 s for its text to land (it goes
 // the moment it does); any other stop ends it at once, as does the Chat
-// leaving the pane.
+// leaving the pane. The questions Codex asks while it works come with the same
+// reads (`asks`), and go with the first read without them or the reads' stop.
 
 import { liveLandingMs } from "../../shared/chat/live-reader";
 import { ChatLiveMerge } from "../../shared/chat/live-screen";
 import { emptyTimeline, type ChatTimeline } from "../../shared/chat/model";
 import type { ChatLiveEvent, HerdrDesktopBridge } from "../../shared/ipc-contract";
+import { sameCodexAsync, type CodexAsyncQuestions } from "../../shared/prompt/codex-async";
 import { draftKey } from "../components/composer-drafts";
 import { chatUpdates } from "./chat-state";
 
@@ -21,6 +23,8 @@ export { liveLandingMs };
 interface LivePane {
   merge: ChatLiveMerge;
   landing: ReturnType<typeof setTimeout> | null;
+  /** The questions Codex asks while it works, as the last read showed them; the same object while they stay the same. */
+  asks: CodexAsyncQuestions | null;
 }
 
 export class LiveRows {
@@ -58,6 +62,11 @@ export class LiveRows {
     return this.panes.get(draftKey(hostId, paneId))?.merge.thinkingRow(timeline) ?? null;
   }
 
+  /** The questions Codex asks while it works, off the pane's last read; null: none. */
+  asks(hostId: string, paneId: string): CodexAsyncQuestions | null {
+    return this.panes.get(draftKey(hostId, paneId))?.asks ?? null;
+  }
+
   /** The merge for the pane (tests). */
   merge(hostId: string, paneId: string): ChatLiveMerge | null {
     return this.panes.get(draftKey(hostId, paneId))?.merge ?? null;
@@ -66,8 +75,11 @@ export class LiveRows {
   receive(event: ChatLiveEvent): void {
     if (!this.chats.accepts(event)) return;
     const key = draftKey(event.hostId, event.paneId);
-    const pane = this.panes.get(key) ?? { merge: new ChatLiveMerge(), landing: null };
+    const pane = this.panes.get(key) ?? { merge: new ChatLiveMerge(), landing: null, asks: null };
     const before = pane.merge.clone();
+    const asks = event.type === "block" ? (event.asks ?? null) : null;
+    const asksChanged = !sameCodexAsync(asks, pane.asks);
+    if (asksChanged) pane.asks = asks;
     this.endLanding(pane);
     if (event.type === "block") {
       const shown = this.chats.forPane(event.hostId, event.paneId);
@@ -83,7 +95,7 @@ export class LiveRows {
       pane.merge = new ChatLiveMerge();
     }
     this.panes.set(key, pane);
-    if (!pane.merge.equals(before)) this.changed();
+    if (asksChanged || !pane.merge.equals(before)) this.changed();
   }
 
   /** The pane's Chat left the screen: its row goes, unless another Chat of it is still on screen. */
@@ -94,7 +106,7 @@ export class LiveRows {
     if (pane === undefined) return;
     this.endLanding(pane);
     this.panes.delete(key);
-    if (pane.merge.block !== null) this.changed();
+    if (pane.merge.block !== null || pane.asks !== null) this.changed();
   }
 
   clear(): void {

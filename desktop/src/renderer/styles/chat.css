@@ -3,6 +3,8 @@
 .chat { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 .chat::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 24px; background: linear-gradient(var(--bg-main), transparent); z-index: 2; pointer-events: none; }
 .chat-scroll { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; }
+/* At the end, following: ChatView keeps the end in place, so the browser does not hold a row above it instead. */
+.chat-scroll[data-following] { overflow-anchor: none; }
 .chat-col { width: min(var(--col), calc(100% - 48px)); margin: 0 auto; padding: 24px 0 24px; user-select: text; }
 .chat-col button { user-select: none; }
 /* Copy under a message: faint until the pointer is over the message. */
@@ -33,8 +35,11 @@
 .earlier { display: flex; justify-content: center; align-items: center; gap: 10px; margin: 0 0 16px; }
 .earlier.note { color: var(--ink-4); font-size: 12px; }
 
-.turn { margin: 0; content-visibility: auto; contain-intrinsic-size: auto 120px; }
-.turn:has(.msg-a.live) { content-visibility: visible; }
+/* Contained whether skipped or not: a turn keeps its height (its rows' margins stay inside) as it leaves the tail below. */
+.turn { margin: 0; contain: layout style paint; content-visibility: auto; contain-intrinsic-size: auto 120px; }
+/* The newest 12 turns are always laid out (the live row is in the last): the end is at its true height on the first
+   frame, never at 120px guesses. Counted among turns only, whatever else the column holds (Working, the card, the inset). */
+.turn:nth-last-child(-n + 12 of .turn) { content-visibility: visible; }
 .msg-u { display: flex; flex-direction: column; align-items: flex-end; margin: 20px 0 16px; }
 .turn:first-child > .msg-u:first-child { margin-top: 4px; }
 .msg-u + .msg-u { margin-top: -12px; }

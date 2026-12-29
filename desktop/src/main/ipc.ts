@@ -11,6 +11,7 @@ import { isSafeAbsolutePath, isUploadFileName, isUploadFolderName, maxUploadByte
 import {
   IPC,
   type AddHostRequest,
+  type AfterStopFallback,
   type FanoutMergeRequest,
   type DiscoverySource,
   type DiscoveryResult,
@@ -26,6 +27,7 @@ import {
   type LinkContext,
   type LinkSource,
   type PortForwardView,
+  type PushWatcherBridge,
   type StopRunGuard,
   type TerminalOpenRequest,
   type UploadedAttachment,
@@ -80,9 +82,12 @@ import { grokTypesLine, isSlashCommand } from "../shared/slash-command";
 import { transcriptQueueRecord, type QueueRecord } from "../shared/claude-queue-record";
 import { makeSessionRef, sessionRefFromAgentSession } from "../shared/chat/locator";
 import { lookForKept, type KeptLookQuery } from "../shared/kept-look";
+import { isCodexAsyncOpenRequest } from "../shared/prompt/codex-async";
 import { isAnswerRequest } from "../shared/prompt/view";
 import { promptReadLines } from "../shared/prompt/matcher";
+import { isScreenCardPane, isScreenPressRequest, isScreenVisit } from "../shared/prompt/screen-keys";
 import type { PromptService } from "./prompt/prompts";
+import type { ScreenCardService } from "./prompt/screen-card";
 import { freshStartCommandsOf, saveStartCommandOf, startCommandsOf, type StartCommandsSource } from "./start-commands";
 import { runAgentUpdate } from "./herdr/agent-update";
 import { isAgentUpdateRequest, isUpdateCommandKind } from "../shared/agent-update";
@@ -126,12 +131,16 @@ import { isClearLine } from "../shared/chat/cleared";
 import { isSharedArrangement, isSharedIntent, isSharedPlace, type SidebarSharedService } from "./sidebar-shared";
 import { defaultUsageDeckPrefs, isUsageDeckPrefsPatch, isUsageSnapshotRequest, validateUsageFeedUrl } from "../shared/usage-quota";
 import type { UsageService } from "./usage-service";
+import type { QrPairingBridge, PairingSelection } from "../shared/ipc-contract";
+import { pairingMachineLimit } from "../shared/qr-pairing";
 import type { MoshInstallService } from "./mosh-install";
 
 export interface IpcDependencies {
   readonly info: AppInfo;
   /** The needs-you card's questions and answers; absent in older tests. */
-  readonly prompts?: Pick<PromptService, "list" | "answer"> & Partial<Pick<PromptService, "sendRead" | "pickRead">>;
+  readonly prompts?: Pick<PromptService, "list" | "answer"> & Partial<Pick<PromptService, "sendRead" | "pickRead" | "openCodexQuestions">>;
+  /** The card for a question no reader knows: its reads and clicks; absent in older tests. */
+  readonly screenCards?: Pick<ScreenCardService, "read" | "press" | "drop" | "setCovered">;
   /**
    * Where a picture message past its Return is kept until the transcript settles it (drafts.json, DraftStore
    * reserveUnproved, keepUnproved and unprovedOutcome); absent in older tests: not kept.
@@ -249,6 +258,10 @@ export interface IpcDependencies {
   reloadWindow?(owner: WebContents): void;
   /** Read-only Mosh status and explicit Homebrew installer for This Mac (absent in older tests). */
   readonly mosh?: Pick<MoshInstallService, "detectMoshStatus" | "installMoshViaHomebrew">;
+  readonly qrPairing?: QrPairingBridge;
+  /** True when the sender window is visible and allowed to start Instant QR pairing. */
+  isQrPairingVisible?(owner: WebContents): boolean;
+  readonly pushWatcher?: PushWatcherBridge;
 }
 
 /** What the page may ask of the updater (src/main/updates.ts UpdateController). */
@@ -277,6 +290,21 @@ function isUnsettled(value: unknown): value is readonly string[] | undefined {
   return (
     value === undefined ||
     (Array.isArray(value) && value.length <= maxUnsettledTexts && value.every((text) => typeof text === "string" && Buffer.byteLength(text) <= maxTextBytes))
+  );
+}
+
+/** Absent, null, a text string within maxTextBytes, or `{ text, id }` with bounded text and non-empty id. */
+function isAfterStopFallback(value: unknown): value is AfterStopFallback | null | undefined {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return Buffer.byteLength(value) <= maxTextBytes;
+  if (typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as { readonly text?: unknown; readonly id?: unknown };
+  return (
+    typeof candidate.text === "string" &&
+    Buffer.byteLength(candidate.text) <= maxTextBytes &&
+    typeof candidate.id === "string" &&
+    candidate.id.trim() !== "" &&
+    candidate.id.length <= maxIdLength
   );
 }
 const maxIdLength = 256;
@@ -328,6 +356,10 @@ function sameWindow(a: unknown, b: unknown): boolean {
 
 function isId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= maxIdLength;
+}
+
+function isPushWatcherToken(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 && !value.includes("\0");
 }
 
 /** A TCP port, 1 to 65535. */
@@ -1689,9 +1721,16 @@ export function registerIpc(deps: IpcDependencies): void {
   };
   // After an Esc, Chat's last send put back in Claude's or Antigravity CLI's box (or cancelled before any answer).
   // `unsettled`: the page's bubbles for the pane the transcript has not settled (their texts), and its last send settled
-  // into a message nothing answered yet.
-  handle(IPC.paneAfterStop, async (event, hostId, paneId, binding, unsettled) => {
-    if (!isId(hostId) || !isId(paneId) || !isStopBinding(binding) || !isUnsettled(unsettled)) throw new Error("bad request");
+  // into a message nothing answered yet. `fallback`: optional newest unanswered user message from the live timeline for
+  // cross-device or post-reload recovery when main has no recorded send.
+  handle(IPC.paneAfterStop, async (event, hostId, paneId, binding, unsettled, fallback) => {
+    if (!isId(hostId) || !isId(paneId) || !isStopBinding(binding) || !isUnsettled(unsettled) || !isAfterStopFallback(fallback)) throw new Error("bad request");
+    const normalizedFallback: AfterStopFallback | null =
+      fallback === undefined || fallback === null
+        ? null
+        : typeof fallback === "string"
+          ? fallback
+          : { text: fallback.text, id: fallback.id };
     const backend = deps.hosts.backend(hostId);
     const isClaude = claudeShown(hostId, paneId, binding);
     const isAgy = !isClaude && agyShown(hostId, paneId, binding);
@@ -1735,13 +1774,16 @@ export function registerIpc(deps: IpcDependencies): void {
     const known = new Promise<AfterStop>((resolve) => {
       answer = resolve;
     });
-    const runAfter = isAgy ? afterAgyStopOnce : afterStopOnce;
-    const all = runAfter(backend, paneId, boundBoxSite(site, bound.holds), sentTexts, afterStopTurns, seen, bound.run, (found) => {
+    const onKnown = (found: AfterStop): void => {
       if (isClaude && found.cancelled !== null && !found.cleared) {
         pulledRows.set(backend, paneId, { spare: [found.cancelled], note: claudeBoxTexts.leftNotSent, loose: true, run: leftoverRun });
       }
       answer(found);
-    }, unsettled ?? []);
+    };
+    const boundSite = boundBoxSite(site, bound.holds);
+    const all = isAgy
+      ? afterAgyStopOnce(backend, paneId, boundSite, sentTexts, afterStopTurns, seen, bound.run, onKnown, unsettled ?? [])
+      : afterStopOnce(backend, paneId, boundSite, sentTexts, afterStopTurns, seen, bound.run, onKnown, unsettled ?? [], normalizedFallback);
     const found = await Promise.race([known, all]);
     return { ...found, working };
   });
@@ -1920,6 +1962,26 @@ export function registerIpc(deps: IpcDependencies): void {
       if (!isAnswerRequest(request)) throw new Error("bad request");
       const result = await prompts.answer(request);
       return result.type === "sent" || result.type === "changed" ? result : { ...result, note: redactError(result.note) };
+    });
+    handle(IPC.codexQuestionsOpen, (_event, request) => {
+      if (!isCodexAsyncOpenRequest(request)) throw new Error("bad request");
+      return prompts.openCodexQuestions?.(request) ?? "unread";
+    });
+  }
+  // The card for a question no reader knows (src/main/prompt/screen-card.ts).
+  if (deps.screenCards !== undefined) {
+    const cards = deps.screenCards;
+    handle(IPC.screenCardRead, (_event, pane) => {
+      if (!isScreenCardPane(pane)) throw new Error("bad request");
+      return cards.read(pane);
+    });
+    handle(IPC.screenCardPress, async (_event, request) => {
+      if (!isScreenPressRequest(request)) throw new Error("bad request");
+      const result = await cards.press(request);
+      return result.type === "refused" ? { ...result, note: redactError(result.note) } : result;
+    });
+    on(IPC.screenCardDrop, (_event, visit) => {
+      if (isScreenVisit(visit)) cards.drop(visit);
     });
   }
   handle(IPC.ghosttyInfo, (_event, hostId, paneId) => {
@@ -2428,7 +2490,9 @@ export function registerIpc(deps: IpcDependencies): void {
     if (typeof following === "boolean") deps.chat.setFollowingNewest(event.sender, following, isSlot(slot) ? slot : "");
   });
   on(IPC.chatCovered, (event, covered) => {
-    if (typeof covered === "boolean") deps.chat.setCovered(event.sender, covered);
+    if (typeof covered !== "boolean") return;
+    deps.chat.setCovered(event.sender, covered);
+    deps.screenCards?.setCovered(covered);
   });
   on(IPC.clipboardWrite, (_event, text) => {
     if (typeof text === "string" && Buffer.byteLength(text) <= maxCopyBytes) deps.copyText(text);
@@ -2503,6 +2567,58 @@ export function registerIpc(deps: IpcDependencies): void {
   });
   on(IPC.windowReload, (event, ...rest) => {
     if (rest.length === 0) deps.reloadWindow?.(event.sender);
+  });
+  handle(IPC.pushWatcherStatus, (_event, ...args) => {
+    if (args.length !== 0) throw new Error("bad request");
+    return deps.info.demo ? [] : deps.pushWatcher?.status() ?? [];
+  });
+  for (const [channel, action] of [
+    [IPC.pushWatcherStart, "start"], [IPC.pushWatcherStop, "stop"], [IPC.pushWatcherRemove, "remove"],
+  ] as const) {
+    handle(channel, (_event, id, expectedSavedHostId, expectedRevision, ...rest) => {
+      if (!isPushWatcherToken(id) || !isPushWatcherToken(expectedSavedHostId) || !isPushWatcherToken(expectedRevision) ||
+          rest.length !== 0 || deps.info.demo || !deps.pushWatcher) {
+        throw new Error("bad request");
+      }
+      return deps.pushWatcher[action](id, expectedSavedHostId, expectedRevision);
+    });
+  }
+  handle(IPC.qrPairingThisMacInfo, (_event, ...args) => {
+    if (args.length) throw new Error("bad request");
+    return deps.info.demo ? null : deps.qrPairing?.thisMacInfo() ?? null;
+  });
+  handle(IPC.qrPairingPendingState, (_event, ...args) => {
+    if (args.length) throw new Error("bad request");
+    if (deps.info.demo || !deps.qrPairing?.pendingState) {
+      return { pendingCount: 0, labels: [], earliestExp: null };
+    }
+    return deps.qrPairing.pendingState();
+  });
+  handle(IPC.qrPairingStart, (event, selection, ...rest) => {
+    if (rest.length || !Array.isArray(selection) || !selection.length || selection.length > pairingMachineLimit
+      || deps.info.demo || !deps.qrPairing) throw new Error("bad request");
+    if (deps.isQrPairingVisible && !deps.isQrPairingVisible(event.sender)) {
+      throw new Error("Pairing window is not visible.");
+    }
+    const ids = new Set<string>();
+    const checked: PairingSelection[] = [];
+    for (const item of selection) {
+      if (!item || typeof item !== "object" || Array.isArray(item) || Object.keys(item).length !== 2
+        || typeof item.id !== "string" || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(item.id) || ids.has(item.id)
+        || typeof item.moshAuto !== "boolean") throw new Error("bad request");
+      ids.add(item.id);
+      checked.push({ id: item.id, moshAuto: item.moshAuto });
+    }
+    return deps.qrPairing.start(checked);
+  });
+  handle(IPC.qrPairingStatus, (_event, pid, ...rest) => {
+    if (rest.length || typeof pid !== "string" || !/^[a-f0-9]{16,32}$/.test(pid)
+      || deps.info.demo || !deps.qrPairing) throw new Error("bad request");
+    return deps.qrPairing.status(pid);
+  });
+  handle(IPC.qrPairingCancel, (_event, ...args) => {
+    if (args.length) throw new Error("bad request");
+    if (!deps.info.demo) return deps.qrPairing?.cancel();
   });
   handle(IPC.moshStatus, (_event, ...rest) => {
     if (rest.length > 0) throw new Error("bad request");

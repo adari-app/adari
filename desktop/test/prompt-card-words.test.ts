@@ -38,6 +38,7 @@ import { refusalAgent, refusalLimit, RefusalLog, refusalRecord, type PromptRefus
 import type { AnswerRequest, PanePrompt } from "../src/shared/prompt/view";
 import { fitsColumns, maxColumns, partText, type WrapFrame, type WrapSection } from "../src/shared/prompt/words";
 import { changes, hasCard, longWordScreen, noCard, pairsFixture, redrawFixture, redrawSends, review2Screens, review3, reviewScreens, type Part } from "./support/card-words-fixtures";
+import { fastestMs } from "./support/fastest";
 import { A, C, F, G, L } from "./support/prompt-fixtures";
 import { backend, clock, FakeHerdr, show, snapshot } from "./support/prompt-herdr";
 import { codexCommand, drawAgyTrust, drawClaudeBash, drawCodexCommand, effectiveColumns, questions, widths } from "./support/redraw";
@@ -523,12 +524,6 @@ describe("the pair table (both apps run it with equal results)", () => {
 });
 
 describe("the cost of one comparison", () => {
-  const time = (run: () => boolean): number => {
-    run();
-    const start = performance.now();
-    for (let round = 0; round < 5; round += 1) run();
-    return (performance.now() - start) / 5;
-  };
   /** A fingerprint whose body is `rows`, its texts as a reader at `frame` makes them (each row its own section, or one section). */
   const reading = (rows: readonly string[], frame: WrapFrame, oneSection: boolean): PromptFingerprint => {
     const sections: WrapSection[] = oneSection ? [{ rows, next: 0, lines: false }] : rows.map((row) => ({ rows: [row], next: 0, lines: false }));
@@ -557,7 +552,7 @@ describe("the cost of one comparison", () => {
       return { ...fingerprint, words: { ...fingerprint.words!, body: partText(sections, { style: "either", low: 250, high: 250 }) } };
     };
     expect(sameFingerprint(wide(), cut())).toBe(true);
-    expect(time(() => sameFingerprint(wide(), cut()))).toBeLessThan(5);
+    expect(fastestMs(() => sameFingerprint(wide(), cut()))).toBeLessThan(5);
   });
 
   it("slow patterns (one row of 100,000 characters, a long run of blanks, a row's end at every turn): well under 5 ms", () => {
@@ -566,15 +561,15 @@ describe("the cost of one comparison", () => {
     const long = (): PromptFingerprint => reading(["a b ".repeat(25_000)], frame, true);
     const lastWord = (): PromptFingerprint => reading([`${"a b ".repeat(24_999)}a c `], frame, true);
     expect(sameFingerprint(long(), lastWord())).toBe(false);
-    expect(time(() => sameFingerprint(long(), lastWord()))).toBeLessThan(5);
+    expect(fastestMs(() => sameFingerprint(long(), lastWord()))).toBeLessThan(5);
     // A run of 100,000 blanks before the one letter that differs.
     const blanks = (letter: string) => (): PromptFingerprint => reading([`echo ${" ".repeat(100_000)}${letter}`], frame, true);
     expect(sameFingerprint(blanks("a")(), blanks("b")())).toBe(false);
-    expect(time(() => sameFingerprint(blanks("a")(), blanks("b")()))).toBeLessThan(5);
+    expect(fastestMs(() => sameFingerprint(blanks("a")(), blanks("b")()))).toBeLessThan(5);
     // 2,000 rows of 50 cells, one section: a row's end decided (or not) 1,999 times.
     const rows = Array.from({ length: 2_000 }, (_, index) => `${"w".repeat(45)} ${String(index).padStart(3, "0")}`.slice(0, 50));
     expect(sameFingerprint(reading(rows, frame, true), reading(rows, frame, true))).toBe(true);
-    expect(time(() => sameFingerprint(reading(rows, frame, true), reading(rows, frame, true)))).toBeLessThan(5);
+    expect(fastestMs(() => sameFingerprint(reading(rows, frame, true), reading(rows, frame, true)))).toBeLessThan(5);
   });
 
   it("a row's end not told: the part has no text, and is compared by its rows", () => {

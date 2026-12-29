@@ -200,13 +200,13 @@ describe("the recorded and built screens, read on a Codex pane at 120 columns: t
       "  Tab to add notes | enter to submit answer | ←/→ to navigate questions | esc to interrupt",
       `  ${codexQuestionFooters.last}`,
       `  ${codexQuestionFooters.only}`,
-      "  option 1/4 | tab to add notes | enter to submit answer | ←/→ to navigate questions | esc to interrupt",
+      "  option 2/4 | tab to add notes | enter to submit answer | ←/→ to navigate questions | esc to interrupt",
     ]) {
       expect(codexQuestion(E.row(CQ.q1of2, footer, () => other), pane)).toBeNull();
     }
     expect(codexQuestion(`${CQ.q1of2}  • Working (1s • esc to interrupt)\n`, pane)).toBeNull();
-    // The header without its count (every question answered), or numbers that cannot be.
-    for (const other of ["  Question 1/2", "  Question 3/2 (1 unanswered)", "  Question 1/2 (3 unanswered)", "  Question 1/2 (0 unanswered)"]) {
+    // Numbers in the header that cannot be (without a count every question is answered: codex-question-shapes.test.ts).
+    for (const other of ["  Question 3/2 (1 unanswered)", "  Question 1/2 (3 unanswered)", "  Question 1/2 (0 unanswered)"]) {
       expect(codexQuestion(E.row(CQ.q1of2, header, () => other), pane)).toBeNull();
     }
     // Two marks, or none (Codex then draws no "tab to add notes").
@@ -378,11 +378,11 @@ describe("the card rendered", () => {
     expect(html).not.toContain("Answer in Terminal");
   });
 
-  it("the notes row open: the unmatched card and Answer in Terminal, as before", () => {
+  it("the notes row open: the unknown question's card and Open Terminal", () => {
     needsCards.receive([shown(CQ.notes)]);
     const html = render();
     expect(html).toContain('data-needs-card="unmatched"');
-    expect(html).toContain("Answer in Terminal");
+    expect(html).toContain("Open Terminal");
   });
 });
 

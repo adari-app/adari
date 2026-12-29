@@ -1,0 +1,24 @@
+initial version?
+? How should the app store and manage trip data?
+
+Question
+───────────────────────────────────────────────────────
+
+Question 1/3: What platform or tech stack would you
+like to use for your trip planner app?
+
+> 1. (Recommended) Web app (React or Next.js) — This
+option builds a responsive browser-based application
+that works across desktop and mobile devices without
+requiring installation. It is ideal for quick
+iteration, easy sharing via links, and deploying to
+platforms like Vercel or Netlify.
+  2. iOS native app (SwiftUI) — This option creates a
+native iPhone and iPad experience using Apple's
+modern declarative UI framework. It provides smooth
+animations, offline-first capabilities, and seamless
+integration with Apple Maps and Calendar.
+  ↓ 4 more
+
+  ↑/↓ Navigate · → Next · enter Select · esc Skip
+esc to cancel              ⚑ 1 needs you · alt+[ agents

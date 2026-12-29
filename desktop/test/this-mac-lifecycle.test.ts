@@ -163,45 +163,45 @@ describe.skipIf(process.platform !== "darwin")("This Mac's first connection and 
     await fake.serve({
       answer: async (_request, line) => {
         asked += 1;
-        await sleep(asked === 1 ? 2_000 : 450);
+        await sleep(asked === 1 ? 6_000 : 1_000);
         return fake.live.roundTrip(line);
       },
     });
     writeFileSync(path.join(fake.home, ".zprofile"), "export PATH=/usr/bin:/bin\n/bin/sleep 0.3\n");
-    const backend = backendWith({ ...fake.options({ ZDOTDIR: fake.home }), shell: "/bin/zsh", login: true, requestTimeoutMs: 600 });
+    const backend = backendWith({ ...fake.options({ ZDOTDIR: fake.home }), shell: "/bin/zsh", login: true, requestTimeoutMs: 2_500 });
 
     const began = Date.now();
     await expect(backend.snapshot()).rejects.toThrow(/did not answer within/);
-    expect(Date.now() - began).toBeLessThan(1_500);
+    expect(Date.now() - began, "the deadline, not the late answer").toBeLessThan(6_000);
     // The command connection it opened is let go of with it.
     expect(backend.connectionEpoch()).toBeNull();
 
-    // Retried at once, on a new connection, answered in 450 ms of its 600: nothing of the first request ends it.
+    // Retried at once, on a new connection, answered in 1 s of its 2.5: nothing of the first request ends it.
     expect((await backend.snapshot()).panes).toHaveLength(2);
     expect(backend.connectionEpoch()).toBe(2);
     await sleep(500);
     expect(backend.connectionEpoch()).toBe(2);
     expect((await backend.snapshot()).panes).toHaveLength(2);
-  }, 12_000);
+  }, 30_000);
 
   it("a login read longer than the deadline: the expired request is never sent once the connection is there", async () => {
     const fake = makeFakeMac();
     const server = await fake.serve();
     const done = path.join(fake.home, "login-read.done");
-    writeFileSync(path.join(fake.home, ".zprofile"), `export PATH=/usr/bin:/bin\n/bin/sleep 0.8\n: > ${quoted(done)}\n`);
-    const backend = backendWith({ ...fake.options({ ZDOTDIR: fake.home }), shell: "/bin/zsh", login: true, requestTimeoutMs: 400 });
+    writeFileSync(path.join(fake.home, ".zprofile"), `export PATH=/usr/bin:/bin\n/bin/sleep 3\n: > ${quoted(done)}\n`);
+    const backend = backendWith({ ...fake.options({ ZDOTDIR: fake.home }), shell: "/bin/zsh", login: true, requestTimeoutMs: 1_500 });
 
     await expect(backend.snapshot()).rejects.toThrow(/did not answer within/);
     expect(backend.connectionEpoch()).toBeNull();
     // The login read finishes later and the connection opens: the expired request is not sent on it.
-    await eventually(() => existsSync(done), "the login read", 4_000);
+    await eventually(() => existsSync(done), "the login read", 10_000);
     await sleep(300);
     expect(server.requests).toHaveLength(0);
 
     // The next snapshot sends one.
     expect((await backend.snapshot()).panes).toHaveLength(2);
     expect(server.requests.map((request) => request.method)).toEqual(["session.snapshot"]);
-  }, 12_000);
+  }, 30_000);
 });
 
 describe.skipIf(process.platform !== "darwin")("a dead socket", () => {

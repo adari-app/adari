@@ -296,10 +296,10 @@ describe.skipIf(skip)("the card rendered", () => {
     expect(html).toContain('<button class="nc-opt on" data-key="2"><span class="k">2</span><span class="l">No, go back</span></button>');
   });
 
-  it("the folder trust question keeps today's unmatched card", () => {
+  it("the folder trust question is the unknown question's card", () => {
     const html = render(L.claude2_1_303Trust);
     expect(html).toContain('data-needs-card="unmatched"');
-    expect(html).toContain("The app cannot read this question’s options; its own keys answer it there.");
+    expect(html).toContain("The app cannot read this question’s options; answer it in the Terminal.");
   });
 });
 

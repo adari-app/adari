@@ -701,7 +701,7 @@ describe("Halo v2 sections: General, Machines, Agents, Usage & Quotas, Advanced"
 });
 
 describe("PairPhoneModal v2 layout & hygiene guards", () => {
-  it("renders Halo v2 600 px dialog with 3 numbered steps and privacy footer", () => {
+  it("renders Halo v2 dialog with 3 numbered steps and privacy footer", () => {
     const view = new HookHost<object>(PairPhoneModal as (props: object) => unknown, {
       machines: [{ id: "studio", machine: { label: "Mac Studio", host: "studio.local", user: "dev", backend: "herdr" } }],
       appStoreUrl: "https://adari.ai/ios",
@@ -712,7 +712,7 @@ describe("PairPhoneModal v2 layout & hygiene guards", () => {
     expect(elements(view.tree).some((el) => typeof el.props["className"] === "string" && el.props["className"].includes("pair-dlg"))).toBe(true);
     expect(words).toContain("Pair iPhone or iPad");
     expect(words).toContain("Open Adari on your iPhone or iPad.");
-    expect(words).toContain("Tap Pair from Mac, then Scan QR Code from Mac.");
+    expect(words).toContain("Open Settings > Add a Mac -> Scan QR Code from Mac (or scan with Camera).");
     expect(words).toContain("Point it here. The machines below appear on the phone.");
     expect(words).toContain("Machines in this code");
     expect(words).toContain("Names and addresses only. No passwords or keys.");

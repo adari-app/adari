@@ -108,7 +108,8 @@ afterEach(() => {
 it("exposes only the five typed operations and rejects disabled, remote, unknown and malformed requests before git", async () => {
   expect(Object.keys(preload).filter(k => k.startsWith("fanout"))).toEqual(channels);
   expect([...ipc.handlers.keys()].filter(k => k.includes("fanout"))).toEqual(channels.map(k => IPC[k]));
-  expect(Object.keys(preload).some(k => /push|execGit/i.test(k))).toBe(false);
+  // pushWatcher is the phone's notices (push-watcher.ts), no git push.
+  expect(Object.keys(preload).filter(k => /push|execGit/i.test(k))).toEqual(["pushWatcher"]);
   const req = selection(runFor(brief));
   const requests = [{ hostId, repoPath }, brief, { hostId, runId }, req, { ...req, cleanupAfterMerge: true }];
   for (const [index, key] of channels.entries()) {

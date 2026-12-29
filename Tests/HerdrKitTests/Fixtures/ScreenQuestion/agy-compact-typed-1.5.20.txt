@@ -1,0 +1,10 @@
+| A notice from the CLI (invented text).
+| Its second line.
+  esc to dismiss
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> /compact
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> /compact  Compact the conversation now (summarize history to free up the context window).
+
+  ↑/↓ Navigate · enter Select · tab Complete
+esc to cancel                                                                                                                                                                 auto · Gemini 4 Neon · high

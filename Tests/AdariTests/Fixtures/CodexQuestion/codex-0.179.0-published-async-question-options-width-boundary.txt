@@ -1,0 +1,19 @@
+Full height:
+
+  Second
+
+  › 1. abcdefgh
+       ijklmno
+    2. pqrstuvw
+       xyzabcd
+    3. Other
+
+  enter submit
+  ⌃] skip
+  ⇧→ main prompt
+
+
+Clipped:
+
+  Second
+  › 1. abcdefgh

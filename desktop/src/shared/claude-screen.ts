@@ -15,7 +15,7 @@
 // (chat/live-screen.ts). The twin of Sources/HerdrKit/ClaudeScreenFacts.swift.
 
 import { queuedHint, readClaudeModeScreen } from "./approval-modes";
-import { claudeBoxRules, claudeInputScreen, styledRows } from "./claude-box";
+import { claudeBoxRules, claudeInputScreen, hasTypedBoxCells, styledRows } from "./claude-box";
 import { isClaudeWorkingLine } from "./chat/live-screen";
 import type { ChatTimeline } from "./chat/model";
 
@@ -59,9 +59,10 @@ export interface ClaudeScreenFacts {
  * (one row short per blank line left the message's first row behind).
  */
 export function claudeBoxRows(screen: string): number {
-  const lines = screen.split("\n").map((line) => line.trim());
+  const plain = claudeInputScreen(screen);
+  const lines = plain.split("\n").map((line) => line.trim());
   const rules = claudeBoxRules(lines);
-  if (rules === null || readClaudeModeScreen(screen) === null) return 0;
+  if (rules === null || readClaudeModeScreen(plain) === null) return 0;
   return Math.max(1, rules.bottom - rules.top - 1);
 }
 
@@ -78,7 +79,8 @@ export function readClaudeScreenFacts(raw: string): ClaudeScreenFacts {
       break;
     }
   }
-  return { draft: box?.draft ?? null, working, queued: raw.includes(queuedHint) || raw.includes(queuedSendNow) };
+  const plain = raw.includes("\u001b") ? styledRows(raw).map((cells) => cells.map((cell) => cell.char).join("")).join("\n") : raw;
+  return { draft: box?.draft ?? null, working, queued: plain.includes(queuedHint) || plain.includes(queuedSendNow) };
 }
 
 // MARK: - Text in Claude Code's box, by how it is drawn
@@ -104,7 +106,7 @@ export function typedInBox(styled: string): boolean | null {
   const mark = first.findIndex((cell) => cell.char === "\u276F");
   if (mark < 0 || first.slice(0, mark).some((cell) => cell.char.trim() !== "")) return null;
   const shown = [first.slice(mark + 1), ...box.slice(1)].flat();
-  return shown.some((cell) => cell.char.trim() !== "" && !cell.dim && !cell.inverse);
+  return hasTypedBoxCells(shown);
 }
 
 /** The box's text and a message as the same words: every whitespace aside (the box wraps lines where it likes). */
@@ -451,7 +453,7 @@ export function pullClearKeys(draft: string, rows?: number): string[] {
  * characters; null when no box is at the bottom. A row of the box that wraps is about this wide.
  */
 export function claudeBoxWidth(screen: string): number | null {
-  const lines = screen.split("\n").map((line) => line.trim());
+  const lines = claudeInputScreen(screen).split("\n").map((line) => line.trim());
   const rules = claudeBoxRules(lines);
   return rules === null ? null : [...lines[rules.bottom]!].length;
 }
@@ -727,11 +729,24 @@ export function showsExactly(draft: string, texts: readonly string[], width: num
   return lastEnd(steps.done().walk(box, 0)) === box.length;
 }
 
+/** Opaque Claude Code box chips whose real content cannot be proved from the screen alone. */
+const opaqueImageChip = /\[Image#[0-9]+\]/u;
+const opaquePastedChip = /\[Pastedtext#[0-9]+(?:\+[0-9]+lines?)?\]/u;
+
+/**
+ * Whether `draft` holds an opaque Claude Code chip (`[Image #N]` or `[Pasted text #N ...]`).
+ * Without local send proof, chip-shaped content is never cleared even when a candidate literally spells the marker.
+ */
+export function hasOpaqueBoxChip(draft: string): boolean {
+  const compact = squeezed(draft);
+  return opaqueImageChip.test(compact) || opaquePastedChip.test(compact);
+}
+
 /**
  * Claude's box shows literally `texts` (oldest first, joined by newlines), with word boundaries and visible screen
  * wraps only: no `[Pasted text #N +M lines]` placeholder substitution and no `[Image #N]` chip substitution.
- * Used when Claude's queue record wrote no text (`opaquePopAll`) so an unrelated paste or image chip in Terminal
- * can never authorize clearing the box.
+ * Used when Claude's queue record wrote no text (`opaquePopAll`) or when matching a timeline-only fallback without
+ * local send proof, so an unrelated paste or image chip in Terminal can never authorize clearing the box.
  */
 export function showsLiteral(draft: string, texts: readonly string[], width: number | null): boolean {
   if (draft.trim() === "" || texts.length === 0) return false;
@@ -1202,6 +1217,22 @@ export function pulledStart(left: string, pulled: string): boolean {
   const flat = (text: string): string => text.replace(/\s+/gu, " ").trim();
   const rest = flat(left);
   return rest !== "" && flat(pulled).startsWith(rest);
+}
+
+/**
+ * What a partial Ctrl+U clear left is strictly an exact prefix of whole non-empty drawn rows of `pulled`
+ * (at least one row removed from a multi-row prompt). A single-line box never matches a partial word prefix
+ * (for example, `run` does not match `run tests`).
+ */
+export function remainingDrawnRows(left: string, pulled: string): boolean {
+  const rows = (text: string): string[] =>
+    text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+  const rest = rows(left);
+  const all = rows(pulled);
+  return rest.length > 0 && rest.length < all.length && rest.every((line, index) => line === all[index]);
 }
 
 /** The most of your queued texts a take-back asks for (SentTexts keeps as many sends per pane). */

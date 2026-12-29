@@ -1,0 +1,21 @@
+/* Antigravity CLI's questions in Chat: the needs-you card's own look (needs-card.css, chat.css), with a round or square
+   mark for each option, a page with the picks, and Back, Next and Submit where they are needed. */
+
+.agy-ask .nc-q { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agy-ask .nc-opt { width: 100%; }
+.agy-ask .nc-opt .k { width: 16px; height: 16px; justify-self: center; }
+.ncard.agy-ask .nc-opt .aa-dot { border-radius: 50%; }
+.ncard.agy-ask .nc-opt.on .k { background: var(--accent); box-shadow: none; }
+/* The tick and the dot are drawn, so they sit in the middle at every size. */
+.agy-ask .nc-opt.on .aa-dot::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
+.agy-ask .nc-opt.on .aa-box::after { content: ""; width: 4px; height: 8px; margin-top: -2px; border: solid #fff; border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); }
+
+.aa-review { display: flex; flex-direction: column; gap: 2px; }
+.aa-picked { display: flex; flex-direction: column; gap: 3px; padding: 7px 10px; border-radius: 8px; text-align: left; overflow-wrap: anywhere; }
+.aa-picked:hover:not(:disabled) { background: var(--s3); }
+.aa-asked { color: var(--ink-3); font-size: 12px; line-height: 17px; }
+.aa-answer { color: var(--ink-1); font-size: 13px; line-height: 19px; white-space: pre-line; }
+.aa-answer.none { color: var(--ny-text); }
+
+.aa-foot { display: flex; align-items: center; gap: 8px; }
+.aa-gap { flex: 1; }

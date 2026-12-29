@@ -586,7 +586,7 @@ describe("Deliverable 5: push-based Changes refresh via relay git_watch", () => 
   });
 });
 
-describe("Deliverable 6: WAN wire gzip guards (Card 557) and prefetch priority (Cards 559-564)", () => {
+describe("Deliverable 6: WAN wire gzip guards and prefetch priority", () => {
   it("rejects concatenated gzip members, trailing garbage bytes, and omitted-adjusted overflow", async () => {
     const member1 = gzipSync(Buffer.from("hello"));
     const member2 = gzipSync(Buffer.from("world"));

@@ -547,11 +547,11 @@ describe("Codex's update card rendered", () => {
     expect(html).not.toContain("The app cannot read this question");
   });
 
-  it("a prompt that differs by a word: the unmatched card, Answer in Terminal", () => {
+  it("a prompt that differs by a word: the unknown question's card, Open Terminal", () => {
     needsCards.receive([shown(updateScreen.replace("2. Skip\n", "2. Skip it\n"))]);
     const html = render();
     expect(html).toContain('data-needs-card="unmatched"');
-    expect(html).toContain("Answer in Terminal");
+    expect(html).toContain("Open Terminal");
   });
 });
 

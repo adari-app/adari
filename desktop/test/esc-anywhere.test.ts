@@ -83,6 +83,7 @@ beforeEach(() => {
     },
     fonts: { ready: Promise.resolve() },
   });
+  vi.stubGlobal("requestAnimationFrame", () => 0);
   vi.stubGlobal(
     "ResizeObserver",
     class {

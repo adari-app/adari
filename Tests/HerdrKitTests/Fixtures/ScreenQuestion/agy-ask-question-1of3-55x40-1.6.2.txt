@@ -1,0 +1,40 @@
+initial version?
+? How should the app store and manage trip data?
+
+Question
+───────────────────────────────────────────────────────
+
+Question 1/3: What platform or tech stack would you
+like to use for your trip planner app?
+
+> 1. (Recommended) Web app (React or Next.js) — This
+option builds a responsive browser-based application
+that works across desktop and mobile devices without
+requiring installation. It is ideal for quick
+iteration, easy sharing via links, and deploying to
+platforms like Vercel or Netlify.
+  2. iOS native app (SwiftUI) — This option creates a
+native iPhone and iPad experience using Apple's
+modern declarative UI framework. It provides smooth
+animations, offline-first capabilities, and seamless
+integration with Apple Maps and Calendar.
+  3. Cross-platform mobile app (React Native or Expo) —
+This option lets you target both iOS and Android from
+a single JavaScript or TypeScript codebase. It is
+great if you want mobile app store distribution
+without maintaining two separate native projects.
+  4. Desktop app (Electron or Tauri) — This option
+packages your trip planner as a standalone
+application for macOS, Windows, or Linux. It works
+well if you prefer local-first file storage and
+keyboard-driven workflows.
+  5. CLI / Terminal tool (Node.js or Python) — This
+option builds a lightweight command-line interface
+for managing itineraries, packing lists, and budgets
+directly from your terminal. It is the fastest to
+prototype and easy to script or version-control with
+plain text or JSON files.
+  6. Write-in...
+
+  ↑/↓ Navigate · → Next · enter Select · esc Skip
+esc to cancel              ⚑ 1 needs you · alt+[ agents

@@ -1,0 +1,40 @@
+for your trip planner app?
+? Which core features do you want to include in the
+initial version?
+? How should the app store and manage trip data?
+
+Question
+───────────────────────────────────────────────────────
+
+Question 2/3: Which core features do you want to
+include in the initial version?
+
+  1. [x] Day-by-day itinerary builder — This feature
+lets users organize activities, flights, and
+accommodations into a chronological daily schedule.
+It helps travelers visualize their trip timeline and
+spot scheduling conflicts or gaps at a glance.
+> 2. [x] Interactive map and place pins — This feature
+displays saved destinations, restaurants, and
+landmarks on a map so users can see where everything
+is located. It makes route planning easier by
+grouping nearby activities together.
+  3. [ ] Budget and expense tracker — This feature
+allows users to set a trip budget, log expenses by
+category, and see remaining funds. It is especially
+useful for keeping track of shared costs or comparing
+estimated versus actual spending.
+  4. [ ] Packing list and checklists — This feature
+provides customizable checklists for clothing,
+documents, and gear before departure. Users can check
+off items as they pack and reuse templates for future
+trips.
+  5. [ ] Notes, links, and document storage — This
+feature gives users a dedicated space to save booking
+confirmations, reservation numbers, and travel
+research links. Keeping everything in one place
+prevents scrambling through emails while on the go.
+  6. Write-in...
+
+  ↑/↓ Navigate · ← Back · → Next · space Toggle · enter
+esc to cancel              ⚑ 1 needs you · alt+[ agents

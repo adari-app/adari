@@ -320,10 +320,12 @@ describe("ownership after the user's gesture has ended", () => {
       expect(c.scroll.gap()).toBe(0);
     });
   }
-  it("a wheel that stayed inside the band cannot own a later layout move", () => {
+  it("a wheel that stayed inside the band and came back to the end cannot own a later layout move", () => {
     const now = clockAt(1000);
     const c = chat({ timeline: fixed() });
     c.wheelTo(c.scroll.scrollTop - 20);
+    expect(c.scroll.gap(), "on the way up: no pin takes it back").toBe(20);
+    c.wheelTo(c.scroll.scrollHeight);
     expect(told()).toEqual([]);
     now.mockReturnValue(1100);
     c.movedTo(c.scroll.scrollTop - 600);

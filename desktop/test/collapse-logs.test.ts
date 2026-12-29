@@ -365,21 +365,16 @@ describe("NeedsCard: caps tall command, parameter, and unmatched blocks to 8 lin
     card.unmount();
   });
 
-  it("caps tall unmatched lines to 8 lines with Show all / Show less and keeps Answer in Terminal visible", () => {
+  it("an unknown question's lines are whole and scroll inside its card, not folded", () => {
     const manyLines = linesOf(16, "unmatched row");
     needsCards.receive([panePrompt({ type: "unmatched", lines: manyLines })]);
     const row = { paneID: "w1:p1", isAgent: true, status: "blocked", kind: "claude", name: "claude" } as unknown as SidebarRow;
     const card = new HookHost(NeedsCard as (props: object) => unknown, { host, row, onShowTerminal: () => undefined });
     card.render();
-    expect(elements(card.tree).some((e) => e.props["className"] === "btn sm nc-term")).toBe(true);
-    const cappedEl = elements(card.tree).find((e) => typeof e.type === "function" && (e.type as { name: string }).name === "CappedPre")!;
-    const capped = new HookHost(cappedEl.type as (props: object) => unknown, cappedEl.props);
-    capped.render();
-    expect(elements(capped.tree).find((e) => e.type === "pre")!.props["className"]).toBe("nc-lines capped");
-    expect(textOf(elements(capped.tree).find((e) => e.type === "pre")!).split("\n")).toHaveLength(cardBlockMaxLines);
-    expect(elements(capped.tree).find((e) => e.type === "button")!.props["children"]).toBe("Show all");
-    capped.unmount();
+    const screen = elements(card.tree).find((e) => typeof e.type === "function" && (e.type as { name: string }).name === "ScreenCard")!;
+    expect(screen.props["lines"]).toEqual(manyLines);
     card.unmount();
+    expect(rule(css("screen-card.css"), ".nc-lines.sc-rows")).toMatch(/max-height:\s*min\(420px, 46vh\); overflow: auto/);
 
     const ncCss = css("needs-card.css");
     expect(rule(ncCss, ".nc-cmd.capped")).toMatch(/max-height:\s*160px/);

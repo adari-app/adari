@@ -23,6 +23,7 @@ import {
   type LayoutUpdateEvent,
   type ModelCatalogChange,
   type PortForwardNotice,
+  type QrPairingEvent,
   type TerminalDataEvent,
   type TerminalExitEvent,
 } from "../shared/ipc-contract";
@@ -58,6 +59,13 @@ ipcRenderer.on(IPC.pasteMatchStyle, (_event: IpcRendererEvent, token: unknown) =
   ipcRenderer.send(IPC.pasteMatchStyleMarked, token);
 });
 
+function pushWatcherArg(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 128 || value.includes("\0")) {
+    throw new Error("Invalid push watcher argument");
+  }
+  return value;
+}
+
 const bridge: HerdrDesktopBridge = {
   appInfo: () => ipcRenderer.invoke(IPC.appInfo),
   listHosts: () => ipcRenderer.invoke(IPC.hostsList),
@@ -90,7 +98,10 @@ const bridge: HerdrDesktopBridge = {
       ? ipcRenderer.invoke(IPC.paneStop, hostId, paneId, binding)
       : ipcRenderer.invoke(IPC.paneStop, hostId, paneId, binding, guard),
   stopIfWorking: (hostId, paneId, binding) => ipcRenderer.invoke(IPC.paneStopIfWorking, hostId, paneId, binding),
-  afterStop: (hostId, paneId, binding, unsettled) => ipcRenderer.invoke(IPC.paneAfterStop, hostId, paneId, binding, unsettled),
+  afterStop: (hostId, paneId, binding, unsettled, fallback) =>
+    fallback === undefined
+      ? ipcRenderer.invoke(IPC.paneAfterStop, hostId, paneId, binding, unsettled)
+      : ipcRenderer.invoke(IPC.paneAfterStop, hostId, paneId, binding, unsettled, fallback),
   onEscScreen: (listener) => subscribe<EscScreenEvent>(IPC.paneEscScreen, listener),
   paneQueued: (hostId, paneId) => ipcRenderer.invoke(IPC.paneQueued, hostId, paneId),
   takeBackQueued: (hostId, paneId, binding, texts) => ipcRenderer.invoke(IPC.paneTakeBack, hostId, paneId, binding, texts),
@@ -107,6 +118,11 @@ const bridge: HerdrDesktopBridge = {
   listPrompts: () => ipcRenderer.invoke(IPC.promptsList),
   onPromptsChanged: (listener) => subscribe<PanePrompt[]>(IPC.promptsChanged, listener),
   answerPrompt: (request) => ipcRenderer.invoke(IPC.promptAnswer, request),
+  readScreenCard: (pane) => ipcRenderer.invoke(IPC.screenCardRead, pane),
+  pressScreenKey: (request) => ipcRenderer.invoke(IPC.screenCardPress, request),
+  dropScreenCard: (visit) => ipcRenderer.send(IPC.screenCardDrop, visit),
+  onWindowSight: (listener) => subscribe<boolean>(IPC.windowSight, listener),
+  openCodexQuestions: (request) => ipcRenderer.invoke(IPC.codexQuestionsOpen, request),
   openChat: (hostId, paneId, slot, follow) => ipcRenderer.send(IPC.chatOpen, hostId, paneId, slot, follow),
   closeChat: (slot) => ipcRenderer.send(IPC.chatClose, slot),
   loadEarlierChat: (slot) => ipcRenderer.invoke(IPC.chatEarlier, slot),
@@ -237,7 +253,39 @@ const bridge: HerdrDesktopBridge = {
   reloadWindow: () => ipcRenderer.send(IPC.windowReload),
   onQuitGuardState: (listener) => subscribe<{ readonly visible: boolean; readonly workingCount: number }>(IPC.quitGuardState, listener),
   onRecoveryNotice: (listener) => subscribe<{ readonly reason: string; readonly atMs: number }>(IPC.recoveryNotice, listener),
+  qrPairing: {
+    thisMacInfo: () => ipcRenderer.invoke(IPC.qrPairingThisMacInfo),
+    start: selection => ipcRenderer.invoke(IPC.qrPairingStart, selection),
+    status: pid => ipcRenderer.invoke(IPC.qrPairingStatus, pid),
+    cancel: () => ipcRenderer.invoke(IPC.qrPairingCancel),
+    pendingState: () => ipcRenderer.invoke(IPC.qrPairingPendingState),
+    onEvent: (listener) => subscribe<QrPairingEvent>(IPC.qrPairingEvent, listener),
+  },
   moshStatus: () => ipcRenderer.invoke(IPC.moshStatus),
+  pushWatcher: {
+    status: () => ipcRenderer.invoke(IPC.pushWatcherStatus),
+    start: (id, expectedSavedHostId, expectedRevision) =>
+      ipcRenderer.invoke(
+        IPC.pushWatcherStart,
+        pushWatcherArg(id),
+        pushWatcherArg(expectedSavedHostId),
+        pushWatcherArg(expectedRevision),
+      ),
+    stop: (id, expectedSavedHostId, expectedRevision) =>
+      ipcRenderer.invoke(
+        IPC.pushWatcherStop,
+        pushWatcherArg(id),
+        pushWatcherArg(expectedSavedHostId),
+        pushWatcherArg(expectedRevision),
+      ),
+    remove: (id, expectedSavedHostId, expectedRevision) =>
+      ipcRenderer.invoke(
+        IPC.pushWatcherRemove,
+        pushWatcherArg(id),
+        pushWatcherArg(expectedSavedHostId),
+        pushWatcherArg(expectedRevision),
+      ),
+  },
   installMosh: () => ipcRenderer.invoke(IPC.moshInstall),
 };
 

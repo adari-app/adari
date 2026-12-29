@@ -1,0 +1,11 @@
+> /model
+  ⎿  Model set to Gemini 4 Hydrogen (Medium)
+
+
+ ┃ Gemini 4 Carbon now available!
+ ┃ Both Carbon and Argon are now included as part of the entire Gemini entitlement, so you can use them for much longer.
+ ┃ esc to dismiss
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                                                                                         auto · Gemini 4 Hydrogen · medium

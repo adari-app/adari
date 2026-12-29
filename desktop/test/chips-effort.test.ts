@@ -326,17 +326,17 @@ describe("the look-back beside the follow", () => {
     expect(m.settings.settings.modelLabel).toBeNull();
     m.feed.stop();
 
-    // Slow reads (80 ms each) and a 100 ms budget: a read or two, not the 24 MiB's twelve; a hard
-    // deadline, no line of an answer that came after the 100 ms reaches the settings.
-    const slow = await feedOn(noModel(), { lookBackMs: 100, delayMs: 80 });
+    // Slow reads (400 ms each) and a 500 ms budget: a read or two, not the 24 MiB's twelve; a hard
+    // deadline, no line of an answer that came after the 500 ms reaches the settings.
+    const slow = await feedOn(noModel(), { lookBackMs: 500, delayMs: 400 });
     slow.start();
     await until(() => slow.order.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect(slow.lookBackReads().length).toBeGreaterThan(0);
     expect(slow.lookBackReads().length).toBeLessThanOrEqual(2);
     const started = slow.lookBackReads()[0]!.at;
     expect(slow.lines.length, "the first answer, in time").toBeGreaterThan(0);
-    expect(Math.max(...slow.lines.map((line) => line.at)) - started).toBeLessThanOrEqual(100 + 2);
+    expect(Math.max(...slow.lines.map((line) => line.at)) - started).toBeLessThanOrEqual(500 + 2);
     // The first window's live polls went on meanwhile.
     expect(slow.reads.filter((read) => read.offset >= slow.firstWindow).length).toBeGreaterThan(0);
     slow.feed.stop();

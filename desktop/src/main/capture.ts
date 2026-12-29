@@ -603,6 +603,8 @@ const cardMeasure = `(() => {
     diffRows: card === null ? 0 : card.querySelectorAll(".nc-diff .dl:not(.more)").length,
     more: text(".nc-diff .more"),
     lines: text(".nc-lines"),
+    screenKeys: card === null ? [] : [...card.querySelectorAll("[data-screen-key]")].map((b) => b.getAttribute("data-screen-key")),
+    terminal: text(".nc-term"),
     sent: text(".nc-sent"),
     placeholder: document.querySelector(".cmp textarea")?.getAttribute("placeholder") ?? null,
     needsYou: [...document.querySelectorAll(".row.ny .nm")].map((n) => n.textContent),
@@ -650,7 +652,7 @@ export function needsCardCaptureSteps(ids: { macMini: string; buildBox: string }
     },
     {
       name: "48-needs-card-unmatched",
-      what: "build-box's bookshop (Codex) in Chat: a question the matcher does not read: Codex needs you, its lines in mono, Answer in Terminal",
+      what: "build-box's bookshop (Codex) in Chat: a question the matcher does not read: Codex needs you, its screen as Codex draws it, a button each for Enter (confirm) and Esc (cancel), none filled, and Open Terminal",
       commands: [
         { type: "select-pane", hostId: ids.buildBox, paneId: "w1:p2" },
         { type: "set-tab", tab: "chat" },
@@ -2006,7 +2008,7 @@ const tallCardMeasure = `(() => {
  * proceed?" and Answer in Terminal: build-box's beacon (Claude) on Chat, its screen Claude Code's approval frame
  * taller than the card's 40-line read (demo-tall.ts): a 60-line heredoc command (131) and an edit with an 81-row
  * diff (132). 133: the Mac mini's sundial pane (Claude) blocked on a 250-line command whose header
- * is above even the 200-line read, its transcript holding the same call still running: Answer in Terminal, Chat's
+ * is above even the 200-line read, its transcript holding the same call still running: the screen with its keys, Chat's
  * call under its label. `show` blocks the pane on its screens (and writes the running call into its transcript);
  * null puts back the screens and status it had. Last, after the ring's 126-130; each step closes Settings first,
  * so each stands alone under --capture-only.
@@ -2041,7 +2043,7 @@ export function tallCardCaptureSteps(
     },
     {
       name: "133-needs-card-tall-cut",
-      what: "The Mac mini's sundial asks to run a 250-line command whose header is above even the 200-line read (268 screen rows), Chat's running Bash call the same command: Claude Code needs you, then under \"Chat's running call, not read from the question:\" Bash, its description, its first 6 lines and 244 more, then the screen's 4 rows and Answer in Terminal; no Yes or No",
+      what: "The Mac mini's sundial asks to run a 250-line command whose header is above even the 200-line read (268 screen rows), Chat's running Bash call the same command: Claude Code needs you, then under \"Chat's running call, not read from the question:\" Bash, its description, its first 6 lines and 244 more, then the screen's last 40 rows, Show more above, buttons for 1, 2, Tab and Esc (1 and 2 ask first), and Open Terminal",
       before: () => show(ids.macMini, "w6:p1", [demoTallCutScreen], demoTallCutCall),
       commands: open(ids.macMini, "w6:p1"),
       settleMs: 5_000,

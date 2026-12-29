@@ -282,11 +282,11 @@ describe("the card rendered", () => {
     expect(html).toContain('<div class="nc-foot"><button class="btn sm nc-term">Answer in Terminal</button><span class="nc-hint">To type your own answer, use the Terminal.</span></div>');
   });
 
-  it("a dialog of several questions keeps today's unmatched card", () => {
+  it("a dialog of several questions is the unknown question's card", () => {
     needsCards.receive([shown(A.twoChips)]);
     const html = render();
     expect(html).toContain('data-needs-card="unmatched"');
-    expect(html).toContain("Answer in Terminal");
+    expect(html).toContain("Open Terminal");
     expect(html).not.toContain(ownAnswerLine);
   });
 });

@@ -15,7 +15,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { afterStop, afterStopOnce, PaneTurns, SentTexts, type ClaudeBoxSite } from "../src/main/herdr/claude-box";
+import { afterStop, afterStopIdleReads, afterStopOnce, afterStopReads, PaneTurns, SentTexts, type ClaudeBoxSite } from "../src/main/herdr/claude-box";
 import { decodeSessionTopology, type SessionTopology } from "../src/main/herdr/wire";
 import type { HostView } from "../src/shared/ipc-contract";
 import { IPC } from "../src/shared/ipc-contract";
@@ -89,8 +89,8 @@ describe("main: the reads after an Esc report Claude's working line", () => {
     const site = boxSite([claudeScreen({ working: true }), claudeScreen({ working: true }), claudeScreen()]);
     expect(await afterStop(site, "an earlier message", site.seen)).toEqual({ cancelled: null, cleared: false });
     expect(site.log.slice(0, 6)).toEqual([["read"], ["working", true], ["read"], ["working", true], ["read"], ["working", false]]);
-    // The box stays empty: the reads still look for the message put back, within the 5.
-    expect(reads(site.log)).toBe(5);
+    // The box stays empty: bounded post-idle settle reads after working disappears, well short of afterStopReads.
+    expect(reads(site.log)).toBe(2 + afterStopIdleReads);
   });
 
   it("the line gone and our message back: no more reads", async () => {
@@ -105,14 +105,15 @@ describe("main: the reads after an Esc report Claude's working line", () => {
     expect(none.log).toEqual([["read"], ["working", true], ["read"], ["working", false]]);
     const other = boxSite([claudeScreen({ working: true, draft: "typed in the terminal" }), claudeScreen({ draft: "typed in the terminal" })]);
     expect(await afterStop(other, "test", other.seen)).toEqual({ cancelled: null, cleared: false });
-    expect(other.log).toEqual([["read"], ["working", true], ["read"], ["working", false]]);
+    expect(other.log.slice(0, 4)).toEqual([["read"], ["working", true], ["read"], ["working", false]]);
+    expect(reads(other.log)).toBe(1 + afterStopIdleReads);
   });
 
-  it("5 reads that all still show working: 5 reads, never reported gone (left to Herdr)", async () => {
+  it("all reads still show working: bounded by afterStopReads, never reported gone (left to Herdr)", async () => {
     const site = boxSite([claudeScreen({ working: true })]);
     expect(await afterStop(site, "test", site.seen)).toEqual({ cancelled: null, cleared: false });
-    expect(reads(site.log)).toBe(5);
-    expect(site.log.filter((entry) => entry[0] === "working")).toEqual(Array(5).fill(["working", true]));
+    expect(reads(site.log)).toBe(afterStopReads);
+    expect(site.log.filter((entry) => entry[0] === "working")).toEqual(Array(afterStopReads).fill(["working", true]));
   });
 
   it("a read with no box (a dialog) says nothing about the working line", async () => {

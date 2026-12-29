@@ -50,6 +50,8 @@
 //   A screen with no mode that reads (a dialog, an
 //   unknown footer row) sends nothing, so the chip keeps the last mode read
 //   under the same identity; a new identity still starts with none.
+// - The questions Codex asks while it works (two rows above its message box, shared/prompt/codex-async.ts) come off the
+//   same reads: they go to the page with the read's block, and out of the screen the block is read from.
 // - A shown Cursor pane that does not work has
 //   its footer read again every idleFooterMs (the next read only once the last
 //   answered): a `/model` the user types in its terminal starts no turn, so neither
@@ -62,6 +64,7 @@ import { cursorModelLineOf, parseCursorFooter, readGrokScreen, screenMode } from
 import { readAgyStatusRow } from "../../shared/agy-input";
 import { agentKind, agentSession } from "../../shared/send-binding";
 import { agentStatusFromWire } from "../../shared/sidebar-model";
+import { codexAsyncQuestions, withoutCodexAsync, type CodexAsyncQuestions } from "../../shared/prompt/codex-async";
 import { paneBlocked } from "../../shared/prompt/view";
 import type { HerdrHostBackend } from "../herdr/backend";
 import type { AgentInfo, TopologyPaneInfo } from "../herdr/wire";
@@ -419,7 +422,9 @@ export class LiveReads {
   private start(key: string, chat: ShownChat, wanted: string): void {
     const { hostId, paneId } = chat;
     let follow: LiveFollow | null = null;
-    const reader = new ChatLiveReader((_pane, block) => this.delivered(key, follow, block), {
+    // What the last read showed of the questions Codex asks while it works (null: none, or the read failed).
+    let asks: CodexAsyncQuestions | null = null;
+    const reader = new ChatLiveReader((_pane, block) => this.delivered(key, follow, block, asks), {
       intervalMs: () => adaptiveLiveReadIntervalMs(this.hosts.backend(hostId)?.observedRttMs?.() ?? null, this.intervalMs),
       gate: this.gate,
     });
@@ -433,9 +438,11 @@ export class LiveReads {
       paneReadKey(hostId, paneId),
       wanted,
       () => {
+        asks = null;
         const io = calls();
         if (io === null) return Promise.reject(new Error("the machine cannot be read"));
         const read = io.paneRead(paneId, ChatLiveScreen.readLines);
+        if (kind === "codex") return read.then((screen) => ((asks = codexAsyncQuestions(screen)), withoutCodexAsync(screen)));
         // While Cursor works, its footer comes from these reads (and Claude's / Antigravity's mode).
         const noted = kind === "cursor" || ((kind === "claude" || kind === "agy") && this.modeSink !== null);
         return noted ? read.then((screen) => (this.noteScreen(hostId, paneId, screen), screen)) : read;
@@ -445,10 +452,10 @@ export class LiveReads {
   }
 
   /** A read's block: to the page only while its follow is current and its pane, terminal, session and connection are the same. */
-  private delivered(key: string, follow: LiveFollow | null, block: ChatLiveBlock | null): void {
+  private delivered(key: string, follow: LiveFollow | null, block: ChatLiveBlock | null, asks: CodexAsyncQuestions | null): void {
     if (follow === null || this.follows.get(key) !== follow) return;
     if (this.identity(follow.chat) !== follow.key) return;
-    this.send(follow.chat, { type: "block", hostId: follow.hostId, paneId: follow.paneId, block });
+    this.send(follow.chat, { type: "block", hostId: follow.hostId, paneId: follow.paneId, block, ...(asks === null ? {} : { asks }) });
   }
 
   private send(chat: ShownChat, event: ChatLiveEvent): void {

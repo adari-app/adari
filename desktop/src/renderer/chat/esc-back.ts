@@ -87,15 +87,15 @@ export function takeBackAfterStop(
     note(key: string, text: string): void;
   },
   key: string,
-  found: { readonly cancelled: string | null; readonly cleared: boolean },
+  found: { readonly cancelled: string | null; readonly cleared: boolean; readonly cancelledId?: string | null },
   stillHasText: string = claudeBoxTexts.stillHasText,
   stillEligible?: (text: string) => boolean,
 ): boolean {
   if (found.cancelled === null) return false;
   if (stillEligible !== undefined && !stillEligible(found.cancelled)) return false;
   // A second answer for the same send changes nothing (main claims each send once; this is the page's own guard).
-  if (deps.pending.cameBack(key, found.cancelled)) return false;
-  deps.pending.takeBack(key, found.cancelled);
+  if (deps.pending.cameBack(key, found.cancelled, found.cancelledId)) return false;
+  deps.pending.takeBack(key, found.cancelled, found.cancelledId);
   if (!holdsSent(found.cancelled, deps.drafts.get(key))) putBackInBox(deps.drafts, deps.landing, key, found.cancelled);
   if (!found.cleared) deps.note(key, stillHasText);
   return true;

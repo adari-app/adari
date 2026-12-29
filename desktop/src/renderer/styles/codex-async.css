@@ -1,0 +1,6 @@
+/* The questions Codex asks while it works: one line at the end of Chat, with the button that opens them. */
+
+.cx-async { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 4px 0 6px; font-size: 12.5px; line-height: 18px; }
+.cx-async .cx-line { color: var(--ink-2); font-weight: 500; }
+.cx-async .cx-time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.cx-async .btn { height: 26px; padding: 0 12px; font-size: 12.5px; margin-left: auto; }

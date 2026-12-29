@@ -373,6 +373,10 @@ export class HerdrTuiBackend implements HerdrHostBackend {
     }
   }
 
+  execConnected(command: string, stdin: string): Promise<string | null> {
+    return this.transport.execConnected(command, 4000, stdin);
+  }
+
   /** Opens a channel-bound remote keep-awake hold on the command SSH connection (remote SSH hosts only). */
   openKeepAwake(command: string, onExit: () => void): Promise<{ close(): void } | null> {
     return this.transport.openExecHold(command, onExit);

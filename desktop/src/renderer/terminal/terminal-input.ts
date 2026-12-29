@@ -14,7 +14,10 @@
 // either screen. One gesture is one scroll: what
 // goes to a program is at most five lines an event and never a trackpad's
 // momentum (the decaying run after the swipe; the browser reports no phase),
-// and a change of direction starts over. A paste types the text as a person
+// and a change of direction starts over. One screen has a rule of its own: over
+// Antigravity CLI's question dialog, which takes no wheel and hides options
+// behind "↓ 4 more", the wheel is arrow keys, one per two rows (the iPhone
+// app's CompanionAskSwipe). A paste types the text as a person
 // would, bracketed when the program
 // asked; a pasted or dropped image or file uploads to the machine
 // and its path is typed.
@@ -36,6 +39,8 @@ export interface TerminalSurface {
   /** Moves the viewport: negative up into the scrollback. */
   scrollLines(lines: number): void;
   cellHeight(): number;
+  /** Whether Antigravity CLI's question dialog is on the screen now; absent where none can be. */
+  questionShown?(): boolean;
   /** The cell under the pointer, 1-based, and its pixel position (for SGR pixels). */
   cellAt(event: WheelEventLike): { col: number; row: number; x?: number; y?: number };
 }
@@ -87,6 +92,9 @@ export interface TerminalInputDeps {
 export const linesPerNotch = 3;
 /** At most this many lines go to a program for one event. */
 export const maxProgramLines = 5;
+/** Over Antigravity CLI's question dialog: the rows of travel per arrow key, and the most keys for one event. */
+export const rowsPerQuestionKey = 2;
+export const maxQuestionKeys = 2;
 /** A pause this long (ms) between wheel events starts a new gesture. */
 export const gesturePauseMs = 150;
 
@@ -135,6 +143,8 @@ export class TerminalInput {
   private lastAt = -Infinity;
   private direction = 0;
   private pending = 0;
+  /** The rows travelled toward the question dialog's next arrow key. */
+  private questionRows = 0;
   private lastAbs = 0;
   private peak = 0;
   private decaying = 0;
@@ -165,6 +175,7 @@ export class TerminalInput {
     if (now - this.lastAt > gesturePauseMs || direction !== this.direction) {
       // A new gesture (or a turn): nothing carried over.
       this.pending = 0;
+      this.questionRows = 0;
       this.peak = 0;
       this.lastAbs = 0;
       this.decaying = 0;
@@ -185,6 +196,7 @@ export class TerminalInput {
       this.lastAbs = abs;
     }
 
+    if (this.overQuestion(event, lines)) return true;
     const route = this.route(event);
     if (route !== "scrollback" && this.momentum) {
       this.pending = 0;
@@ -203,6 +215,30 @@ export class TerminalInput {
     const sequence = route === "mouse" ? this.mouseReport(event, up) : this.arrow(up);
     if (sequence === null) return true;
     for (let n = 0; n < Math.abs(whole); n += 1) this.deps.send(sequence);
+    return true;
+  }
+
+  /**
+   * The wheel over Antigravity CLI's question dialog: an arrow key per two rows, what an event moved past its most keys
+   * dropped, nothing for a momentum. True when the event was the dialog's; every other screen's goes on as it did. The
+   * screen is read only once a key or a line would go.
+   */
+  private overQuestion(event: WheelEventLike, lines: number): boolean {
+    if (this.surface.questionShown === undefined || event.shiftKey) return false;
+    this.questionRows += lines;
+    const keys = Math.trunc(this.questionRows / rowsPerQuestionKey);
+    if (keys === 0 && Math.trunc(this.pending + lines) === 0) return false;
+    if (!this.surface.questionShown()) {
+      this.questionRows = 0;
+      return false;
+    }
+    this.pending = 0;
+    if (this.momentum) {
+      this.questionRows = 0;
+      return true;
+    }
+    this.questionRows = Math.abs(keys) > maxQuestionKeys ? 0 : this.questionRows - keys * rowsPerQuestionKey;
+    for (let n = 0; n < Math.min(Math.abs(keys), maxQuestionKeys); n += 1) this.deps.send(this.arrow(keys < 0));
     return true;
   }
 

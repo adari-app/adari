@@ -45,7 +45,7 @@
 // for an empty box); with a field focused every key is the field's.
 
 import { knownAgentName } from "../agent-names";
-import { agyAskKind, agyCommandReason, agyFileRows, type CodexQuestionProgress, type PromptMatch, type PromptOption } from "./matcher";
+import { agyAskKind, agyCommandReason, agyFileRows, type CodexCountdown, type CodexOptionsInView, type CodexQuestionProgress, type PromptMatch, type PromptOption } from "./matcher";
 
 export type CardLineKind = "context" | "added" | "removed";
 
@@ -139,7 +139,22 @@ export function codexFlowLine(progress: CodexQuestionProgress | undefined): stri
   if (progress.total === 1) return "Your answer goes to Codex at once.";
   if (progress.index < progress.total) return `Your answer moves Codex on to question ${progress.index + 1}.`;
   if (progress.unanswered > 1) return "Another question has no answer yet: Codex will ask in the Terminal before it sends.";
+  if (progress.unanswered === 0) return `This answers question ${progress.index}. Codex then sends all ${progress.total} answers.`;
   return `This answers question ${progress.index}. Codex then sends all ${progress.total} answers, or asks in the Terminal first if another question still has no answer.`;
+}
+
+/** Which options are in view, of how many, when the pane has no room for all; null when all are. */
+export function codexInViewLine(view: CodexOptionsInView | undefined): string | null {
+  if (view === undefined) return null;
+  const shown = view.first === view.last ? `Option ${view.first}` : `Options ${view.first} to ${view.last}`;
+  const cut = view.lastMayGoOn ? ` Option ${view.last} may be cut short.` : "";
+  return `${shown} of ${view.total} shown.${cut} See the rest in the Terminal.`;
+}
+
+/** "Codex moves on by itself in 1m 00s." while its header counts down; null without a countdown. */
+export function codexCountdownLine(countdown: CodexCountdown | undefined): string | null {
+  if (countdown === undefined) return null;
+  return countdown.left === null ? "Codex moves on by itself soon." : `Codex moves on by itself in ${countdown.left}.`;
 }
 
 /** The line beside Answer in Terminal under Claude's question dialog. */
@@ -174,7 +189,8 @@ export function agentName(kind: string | null | undefined): string {
 export function firstCardSelection(match: Pick<PromptMatch, "kind" | "question" | "context" | "options">): number {
   // The feedback survey has no default; Claude Code's background work question opens with none (its marked choice
   // may stop running work).
-  if (match.kind === "agySurvey" || match.kind === "claudeBackgroundWork") return -1;
+  // Antigravity CLI's question dialog has no options here: its own card holds the picks.
+  if (match.kind === "agySurvey" || match.kind === "claudeBackgroundWork" || match.kind === "agyQuestions") return -1;
   const marked = match.options.findIndex((option) => option.isReturnDefault);
   if (match.kind === "agyAsk") {
     // Generic Antigravity CLI card by shape: only the CLI's marked choice, and never a wider grant.
@@ -260,6 +276,12 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
       .filter((row) => row.trim() !== "")
       .map((row) => row.replace(/\s+$/u, ""));
     showTerminal = true;
+  } else if (match.kind === "agyQuestions") {
+    // Antigravity CLI's question dialog: words for the pill and the sidebar; AgyAskCard draws it.
+    kind = "asks";
+    header = `${agent} asks`;
+    target = null;
+    showTerminal = true;
   } else if (match.kind === "claudeAsk") {
     // Claude's question dialog: the question in its words, its choices with their descriptions.
     kind = "asks";
@@ -285,7 +307,8 @@ export function cardContent(match: PromptMatch, agentKind: string | null | undef
     header = `${agent} asks`;
     target = null;
     progress = codexProgressLine(match.codexProgress);
-    flow = codexFlowLine(match.codexProgress);
+    // Where the answer goes, then a line each on options out of view and on Codex's countdown.
+    flow = [codexFlowLine(match.codexProgress), codexInViewLine(match.codexInView), codexCountdownLine(match.codexCountdown)].filter((line) => line !== null).join("\n") || null;
     ownAnswer = codexOtherLine;
   } else if (match.kind === "codexPlan") {
     // "Implement this plan?": its choices in Codex's words, and that both Yes choices start the work.

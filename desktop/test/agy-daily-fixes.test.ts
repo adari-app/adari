@@ -10,7 +10,7 @@ const row = (left: string, right: string, width: number): string =>
   left + " ".repeat(Math.max(2, width - left.length - Array.from(right).length)) + right;
 
 describe("Fix 5: Antigravity CLI 1.5.25+ questions, narrow idle panes, and send settle retry", () => {
-  it("Card 551: parses permission, trust, and survey questions with 5-part background-task mode footers", () => {
+  it("parses permission, trust, and survey questions with 5-part background-task mode footers", () => {
     const mode5 = "auto · Gemini 4 Neon · high · 2 task(s) · /tasks";
     const width = 100;
 

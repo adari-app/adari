@@ -947,7 +947,7 @@ describe("NeedsCard rendering for generic questions and unchanged fallback", () 
     expect(html).toContain("Answer in Terminal");
   });
 
-  it("keeps the fallback text unchanged for an unreadable screen", () => {
+  it("an unreadable screen: its lines, Open Terminal and why", () => {
     const prompt: PanePrompt = {
       hostId: "box",
       paneId: pane,
@@ -962,7 +962,7 @@ describe("NeedsCard rendering for generic questions and unchanged fallback", () 
     needsCards.receive([prompt]);
     const html = renderToStaticMarkup(createElement(NeedsCard, { host, row: blockedRow, onShowTerminal: () => undefined }));
     expect(html).toContain('data-needs-card="unmatched"');
-    expect(html).toContain("Answer in Terminal");
-    expect(html).toContain("The app cannot read this question’s options; its own keys answer it there.");
+    expect(html).toContain("Open Terminal");
+    expect(html).toContain("The app cannot read this question’s options; answer it in the Terminal.");
   });
 });

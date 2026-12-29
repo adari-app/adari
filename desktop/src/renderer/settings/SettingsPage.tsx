@@ -11,6 +11,7 @@ import { feedbackFoot, feedbackKinds, feedbackMenuLabels, feedbackRowButton, fee
 import { speedCopySaidMs, speedCopyTexts } from "../../shared/speed-record";
 import type { AppInfo, HerdrDesktopBridge, HostView } from "../../shared/ipc-contract";
 import { useMoshStatus } from "../components/use-mosh-status";
+import { usePushWatcher } from "./use-push-watcher";
 import {
   canDeleteUploads,
   deleteConfirmButton,
@@ -128,8 +129,9 @@ export interface SettingsPageProps {
   onUiPrefs?(next: UiPrefs): void;
 }
 
-/** A confirmation over the page: Delete now on a machine, or Remove a machine. */
+/** A confirmation over the page. */
 type Confirm =
+  | { readonly kind: "watcher"; readonly hostId: string; readonly name: string; readonly savedHostId: string; readonly revision: string }
   | { readonly kind: "delete"; readonly hostId: string; readonly name: string }
   | { readonly kind: "remove"; readonly hostId: string; readonly name: string };
 
@@ -774,6 +776,14 @@ export function SettingsPage(props: SettingsPageProps) {
   const startCommands = useStartCommands(bridge, hosts, activeV2Section === "agents" || shownSection === "updates");
   const [autoInstall, setAutoInstall] = useAutoInstall(bridge);
   const [moshCmdCopied, setMoshCmdCopied] = useState(false);
+  const nonDemoHosts = hosts.filter(h => h.kind !== "demo");
+  const hasPushWatcherMachines = !info.demo && nonDemoHosts.length > 0;
+  const watcher = usePushWatcher(
+    bridge,
+    hosts,
+    hasPushWatcherMachines && activeV2Section === "machines" && !props.covered,
+    usagePrefs.hideEmails,
+  );
   const moshActive = !props.info.demo && mac && activeV2Section === "machines" && !props.covered;
   const { moshStatus, installingNow: moshInstallingNow, installMosh: handleInstallMosh } = useMoshStatus({
     active: moshActive,
@@ -957,11 +967,15 @@ export function SettingsPage(props: SettingsPageProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [mac]);
 
+  const confirmTitle = confirm === null ? "" : confirm.kind === "delete" ? deleteConfirmTitle(confirm.name)
+    : confirm.kind === "watcher" ? `Remove push config from ${confirm.name}?` : `Remove ${confirm.name}?`;
   const confirmNow = (): void => {
     const asked = confirm;
     setConfirm(null);
     if (asked === null) return;
-    if (asked.kind === "delete") void uploadsStore.deleteNow(bridge, asked.hostId);
+    if (asked.kind === "watcher") {
+      void watcher.change(asked.hostId, "remove", asked.savedHostId, asked.revision);
+    } else if (asked.kind === "delete") void uploadsStore.deleteNow(bridge, asked.hostId);
     else void props.onRemoveMachine(asked.hostId).then(() => uploadsStore.forget(asked.hostId));
   };
 
@@ -1937,6 +1951,49 @@ export function SettingsPage(props: SettingsPageProps) {
           })}
         </div>,
       )}
+
+      {hasPushWatcherMachines && bridge.pushWatcher ? section(
+        "mobile-push",
+        "Mobile push watcher",
+        "Send alerts to your paired phone. The relay sees the alert type and timing. Details are encrypted. Quitting Adari stops only the watcher on This Mac.",
+        <div className="set-group">
+          {nonDemoHosts.map(host => {
+            const status = watcher.statuses.find(s => s.machineId === host.id);
+            const name = watcher.hideEmails ? maskSensitiveText(host.name.replace(EMAIL_TOKEN_PATTERN, "hidden")) : host.name;
+            const offline = host.state !== "connected";
+            const running = status?.state === "running";
+            const stopping = running || status?.state === "starting";
+            const targetId = status?.savedHostId ?? null;
+            const targetRevision = status?.revision ?? null;
+            const disabled = offline || !targetId || !targetRevision || watcher.busy !== null;
+            const label = offline ? "Disconnected" : !status ? "Checking…" : status.lastError ? "Unavailable"
+              : !targetId ? "Not paired" : running ? `Running · ${status.backend === "herdr" ? "Herdr" : "tmux"}`
+              : stopping ? "Starting…" : "Ready (stopped)";
+            return row("push-" + host.id, {
+              title: name,
+              badge: chip(label, offline ? "off" : running ? "on" : "plain"),
+              help: offline ? null : status?.lastError ?? (status?.relayOrigin && (watcher.hideEmails ? "Relay hidden" : status.relayOrigin)),
+              data: { "data-push-watcher": host.id },
+              control: <>
+                <button type="button" className="btn sm" disabled={disabled}
+                  onClick={() => targetId && targetRevision && void watcher.change(host.id, stopping ? "stop" : "start", targetId, targetRevision)}>
+                  {watcher.busy === host.id ? "Updating…" : stopping ? "Stop" : "Start watcher"}
+                </button>
+                <button type="button" className="btn sm danger" disabled={disabled}
+                  onClick={() => targetId && targetRevision && setConfirm({
+                    kind: "watcher", hostId: host.id, name, savedHostId: targetId, revision: targetRevision,
+                  })}>
+                  Remove config
+                </button>
+              </>,
+            });
+          })}
+        </div>,
+        {
+          action: <button type="button" className="btn sm" onClick={watcher.refresh} disabled={watcher.busy !== null}>Refresh</button>,
+          foot: watcher.error && <span role="alert" className="set-bad">{watcher.error}</span>,
+        },
+      ) : null}
 
       {section(
         "connection",
@@ -3167,12 +3224,14 @@ export function SettingsPage(props: SettingsPageProps) {
             ref={confirmDialogRef}
             className="dlg confirm set-confirm"
             role="alertdialog"
-            aria-label={confirm.kind === "delete" ? deleteConfirmTitle(confirm.name) : `Remove ${confirm.name}?`}
+            aria-label={confirmTitle}
           >
-            <div className="dt">{confirm.kind === "delete" ? deleteConfirmTitle(confirm.name) : `Remove ${confirm.name}?`}</div>
+            <div className="dt">{confirmTitle}</div>
             <div className="confirm-body">
               {confirm.kind === "delete"
                 ? deleteConfirmMessage(uploadsStore.state(confirm.hostId), confirm.name)
+                : confirm.kind === "watcher"
+                ? "This stops the watcher and deletes its configuration and notification history on this machine. Pair again on your phone to restore alerts."
                 : "Adari forgets this machine, its saved password or passphrase and its drafts here. Nothing on the machine changes."}
             </div>
             <div className="df">

@@ -1,5 +1,5 @@
 // QR Model 2, byte mode, level M. Each row is [data codewords, ECC words
-// per block, block count]. V15 holds 412 bytes. V29 covers a full pairing URI.
+// per block, block count]. V15 holds 412 bytes. V33 covers a full v2 pairing URI.
 const layouts: readonly [number, number, number][] = [
   [16, 10, 1], [28, 16, 1], [44, 26, 1], [64, 18, 2], [86, 24, 2],
   [108, 16, 4], [124, 18, 4], [154, 22, 4], [182, 22, 5], [216, 26, 5],
@@ -7,6 +7,7 @@ const layouts: readonly [number, number, number][] = [
   [453, 28, 10], [507, 28, 11], [563, 26, 13], [627, 26, 14], [669, 26, 16],
   [714, 26, 17], [782, 28, 17], [860, 28, 18], [914, 28, 20], [1000, 28, 21],
   [1062, 28, 23], [1128, 28, 25], [1193, 28, 26], [1267, 28, 28],
+  [1373, 28, 29], [1455, 28, 31], [1541, 28, 33], [1631, 28, 35],
 ];
 
 type Matrix = boolean[][];
@@ -116,7 +117,7 @@ function patterns(version: number, size: number, draw: Draw) {
   square(3, size - 4, 4);
   if (version > 1) {
     const count = Math.floor(version / 7) + 2;
-    const step = Math.ceil((size - 13) / (2 * (count - 1))) * 2;
+    const step = version === 32 ? 26 : Math.ceil((size - 13) / (2 * (count - 1))) * 2;
     const centers = Array.from({ length: count }, (_, i) => i ? size - 7 - (count - 1 - i) * step : 6);
     for (const x of centers) for (const y of centers) {
       if ((x === 6 && (y === 6 || y === size - 7)) || (y === 6 && x === size - 7)) continue;
@@ -188,7 +189,7 @@ function penalty(matrix: Matrix): number {
 export function qrMatrix(text: string): Matrix {
   const bytes = new TextEncoder().encode(text);
   const version = 1 + layouts.findIndex(([capacity], index) => bytes.length + (index < 9 ? 2 : 3) <= capacity);
-  if (!version) throw new RangeError("Too many bytes for a version 29 QR code");
+  if (!version) throw new RangeError("Too many bytes for a version 33 QR code");
   const words = codewords(bytes, version);
   const size = 17 + 4 * version;
   const blank = () => Array.from({ length: size }, () => Array<boolean>(size).fill(false));

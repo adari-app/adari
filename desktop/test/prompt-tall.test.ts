@@ -23,6 +23,7 @@ import type { SidebarRow } from "../src/shared/sidebar-model";
 import { L, ScriptedPane } from "./support/prompt-fixtures";
 import { setup, show } from "./support/prompt-herdr";
 import { heredoc, longDiff, tail, tallBash, tallDescription, tallEdit, tallEditFile, yesAlwaysNo, yesNo } from "./support/tall-prompts";
+import { shownScreens } from "./support/screen-fixtures";
 
 /** The frame's last four rows: what the card shows when the header is cut off (NeedsCard's unmatched lines). */
 const lastFourRows = ["Do you want to proceed?", "❯ 1. Yes", "2. No", "Esc to cancel · Tab to amend"];
@@ -279,7 +280,7 @@ describe("the card rendered", () => {
     expect(page).not.toContain("Answer in Terminal");
   });
 
-  it("the header scrolled away: Chat's running command under its label (not read from the question), the screen's rows, Answer in Terminal", () => {
+  it("the header scrolled away: Chat's running command under its label (not read from the question), the screen's rows, Open Terminal", () => {
     needsCards.receive([prompt(claudeReading(tail(tallBash(heredoc(250)), 200)))]);
     const page = render([bashCall(heredoc(250).join("\n"))]);
     expect(page).toContain('data-needs-card="unmatched"');
@@ -290,30 +291,30 @@ describe("the card rendered", () => {
     expect(page).toContain(`<div class="nc-desc">Bash: ${tallDescription}</div>`);
     expect(page).toContain(`<pre class="nc-cmd">${html(heredoc(250).slice(0, 6).join("\n"))}</pre>`);
     expect(page).toContain('<div class="nc-more">244 more lines</div>');
-    expect(page).toContain(`<pre class="nc-lines">${html(lastFourRows.join("\n"))}</pre>`);
-    expect(page).toContain("Answer in Terminal");
+    expect(shownScreens(page)).toEqual([lastFourRows]);
+    expect(page).toContain("Open Terminal");
     expect(page).not.toContain("nc-opt");
   });
 
-  it("nothing names it (no running call, another command, an edit): the screen's rows and Answer in Terminal, no options", () => {
+  it("nothing names it (no running call, another command, an edit): the screen's rows and Open Terminal, no options", () => {
     needsCards.receive([prompt(claudeReading(tail(tallBash(heredoc(250)), 200)))]);
     for (const pending of [[], [bashCall("echo another command")], [bashCall(heredoc(251).join("\n"))], [editCall(tallEditFile)]]) {
       const page = render(pending);
       expect(page, pending[0]?.target ?? "none").toContain('data-needs-card="unmatched"');
       expect(page).toContain('<span class="nc-t">Claude Code needs you</span>');
       expect(page).not.toContain("nc-subj");
-      expect(page).toContain(`<pre class="nc-lines">${html(lastFourRows.join("\n"))}</pre>`);
-      expect(page).toContain("Answer in Terminal");
+      expect(shownScreens(page)).toEqual([lastFourRows]);
+      expect(page).toContain("Open Terminal");
       expect(page).not.toContain("nc-opt");
     }
   });
 
-  it("the header scrolled away with three options: Chat's call under its label, and Answer in Terminal", () => {
+  it("the header scrolled away with three options: Chat's call under its label, and Open Terminal", () => {
     needsCards.receive([prompt(claudeReading(tail(tallBash(heredoc(250), yesAlwaysNo), 200)))]);
     const page = render([bashCall(heredoc(250).join("\n"))]);
     expect(page).toContain('<span class="nc-t">Claude Code needs you</span>');
     expect(page).toContain("nc-from");
-    expect(page).toContain("Answer in Terminal");
+    expect(page).toContain("Open Terminal");
     expect(page).not.toContain("nc-opt");
   });
 
@@ -331,7 +332,7 @@ describe("the card rendered", () => {
     expect(page).toContain('<span class="nc-t">Claude Code needs you</span>');
     expect(page).toContain('<div class="nc-desc">Edit <code class="nc-file">summary.ts</code></div>');
     expect(page).not.toContain(tallEditFile);
-    expect(page).toContain("Answer in Terminal");
+    expect(page).toContain("Open Terminal");
     expect(page).not.toContain("nc-opt");
   });
 

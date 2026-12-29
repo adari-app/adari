@@ -202,7 +202,7 @@ describe("level M QR", () => {
 
   it("sizes by UTF-8 bytes and refuses overflow", () => {
     expect(qrMatrix("🚀".repeat(4))).toHaveLength(25);
-    expect(() => qrMatrix("x".repeat(1265))).toThrow(RangeError);
+    expect(() => qrMatrix("x".repeat(1629))).toThrow(RangeError);
     expect(qrMatrix(two)).toHaveLength(17 + 4 * 16);
   });
 });
@@ -213,14 +213,14 @@ describe("PairPhoneModal", () => {
     createElement(PairPhoneModal, { machines: items, appStoreUrl, onClose: () => {} }),
   );
 
-  it("renders the first selection and capacity, with no active link for an empty or invalid selection", () => {
+  it("renders the full selection and capacity, with no active link for an empty or invalid selection", () => {
     const html = render(machines, "https://apps.apple.com/app/id123");
     expect(html).toContain("Pair iPhone or iPad");
     expect(html).toContain("Names and addresses only. No passwords or keys.");
     expect(html).toContain("Get Adari for iPhone &amp; iPad");
-    expect(html.match(/checked=""/g)).toHaveLength(1);
-    expect(html).toContain(one.length + " / 1200 bytes");
-    expect(html).toContain(qrSvg(one));
+    expect(html.match(/checked=""/g)).toHaveLength(2);
+    expect(html).toContain(two.length + " / 1200 bytes");
+    expect(html).toContain(qrSvg(two));
     expect(render([])).toContain("Add a machine");
     expect(render([{ id: "bad", machine: { ...mini, host: "" } }])).toContain("Check the selected");
     expect(render(machines, "javascript:bad")).not.toContain("javascript:");
@@ -259,11 +259,11 @@ describe("PairPhoneModal", () => {
       }),
     );
     expect(defaultReadyHtml).toContain("Mosh ready on This Mac (1.4.0)");
-    expect(defaultReadyHtml).toContain("Include Mosh Auto in QR for This Mac (requires latest Adari iOS)");
-    expect(defaultReadyHtml).toContain(one.length + " / 1200 bytes");
-    expect(defaultReadyHtml).toContain(qrSvg(one));
+    expect(defaultReadyHtml).toContain("Include Mosh Auto for ready machines");
+    expect(defaultReadyHtml).toContain(two.length + " / 1200 bytes");
+    expect(defaultReadyHtml).toContain(qrSvg(two));
     const defaultWireJson = JSON.parse(
-      Buffer.from(one.slice("adari://pair?v=1&p=".length), "base64url").toString("utf8"),
+      Buffer.from(two.slice("adari://pair?v=1&p=".length), "base64url").toString("utf8"),
     ) as { machines: Record<string, unknown>[] };
     for (const m of defaultWireJson.machines) {
       expect(Object.keys(m).every((key) => legacyV1Keys.has(key))).toBe(true);
@@ -279,13 +279,13 @@ describe("PairPhoneModal", () => {
         onClose: () => {},
       }),
     );
-    const moshUri = encodePairing({ v: 1, machines: [{ ...mini, terminalTransport: "moshAuto" }] })!;
+    const moshUri = encodePairing({ v: 1, machines: [{ ...mini, terminalTransport: "moshAuto" }, remote] })!;
     expect(optInHtml).toContain(moshUri.length + " / 1200 bytes");
     expect(optInHtml).toContain(qrSvg(moshUri));
 
     const installableHtml = renderToStaticMarkup(
       createElement(PairPhoneModal, {
-        machines,
+        machines: verifiedMachines,
         initialMoshStatus: {
           installed: false,
           path: null,
@@ -299,11 +299,11 @@ describe("PairPhoneModal", () => {
     );
     expect(installableHtml).toContain("Mobile roaming (Mosh) not installed on This Mac");
     expect(installableHtml).toContain("Install via Homebrew");
-    expect(installableHtml).toContain(qrSvg(one));
+    expect(installableHtml).toContain(qrSvg(two));
 
     const noBrewHtml = renderToStaticMarkup(
       createElement(PairPhoneModal, {
-        machines,
+        machines: verifiedMachines,
         initialMoshStatus: {
           installed: false,
           path: null,

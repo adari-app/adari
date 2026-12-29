@@ -1,0 +1,17 @@
+user@host work % agy --model gemini-4-hydrogen-low
+      ▄▀▀▄        Antigravity CLI 1.5.18
+     ▀▀▀▀▀▀       someone.x@example.test (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Hydrogen (Low)
+   ▄▀▀    ▀▀▄     /tmp/demo/agy-sample/work-02
+  ▄▀▀      ▀▀▄
+────────────────────────────────────────────────────────────
+> Read notes.txt in this folder and tell me its second line in one short sentence.
+● Explored 1 file (notes.txt) (ctrl+o to expand)
+  The second line of notes.txt:2 is beta.
+────────────────────────────────────────────────────────────
+> /compact
+⣟  Compacting conversation… (2s · esc to cancel)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+esc to cancel                                                                            auto · Gemini 4 Hydrogen · low

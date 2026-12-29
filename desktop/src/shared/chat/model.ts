@@ -10,6 +10,8 @@
 // Model values are never changed in place once made: the builder replaces an
 // item or a call with a changed copy, so a timeline handed out stays as it was.
 
+import type { AgyAskCall } from "../prompt/agy-ask-call";
+
 /** What lies before the loaded part of a conversation. */
 export type ChatEarlierHistory = "none" | "available" | "loading" | "failed" | "capped";
 
@@ -569,6 +571,8 @@ export interface ChatToolCall {
   readonly task?: ChatBackgroundTask;
   /** An ordinary Bash call's description (its first line): its task's title if Claude Code moves it to the background. */
   readonly bashDescription?: string;
+  /** Antigravity CLI's `ask_question` call, its questions whole; absent elsewhere, and when the transcript holds them cut. */
+  readonly askQuestions?: AgyAskCall;
 }
 
 export function toolCall(

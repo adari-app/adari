@@ -19,6 +19,10 @@
 // scrollbar, or a held press that moved the Chat up since it began or since
 // the last revoke. T3 judges a pointer navigation when it happens
 // (navigationReleasesFollow) and keeps no permission for later.
+//
+// While you are on your way up, the Chat's own pins to the end wait (`holdsPins`): a slow
+// scroll starts inside the end band, where the Chat still follows, and a pin there would take each step back. A wheel
+// tick, a key or Find holds them at once; a press or a touch only once it moved the Chat up.
 
 /** One thing you did that can move the Chat (as the browser reports it). */
 export type ChatNavigation =
@@ -27,7 +31,9 @@ export type ChatNavigation =
   | { readonly source: "touch" }
   /** `candidate`: a press in an overlay scrollbar's guessed strip: the bar, or the content under it. */
   | { readonly source: "pointerDown"; readonly onScrollbar: boolean; readonly candidate?: boolean }
-  | { readonly source: "pointerUp" };
+  | { readonly source: "pointerUp" }
+  /** Find going to a match: a smooth scroll you asked for. */
+  | { readonly source: "find" };
 
 /** What a revoke keeps. */
 export interface ChatGateRevoke {
@@ -42,6 +48,13 @@ export function scrollsUpKey(key: string, shiftKey: boolean): boolean {
   return upKeys.has(key) || (key === " " && shiftKey);
 }
 
+const downKeys = new Set(["PageDown", "End", "ArrowDown", " "]);
+
+/** The keys that scroll the Chat either way. */
+export function scrollsKey(key: string): boolean {
+  return upKeys.has(key) || downKeys.has(key);
+}
+
 /** How long after your last wheel tick, key press, touch move or scrollbar drag a scroll is still yours (ms). */
 export const gestureGlideMs = 400;
 
@@ -51,20 +64,27 @@ export class ChatFollowGate {
   private dragging = false;
   /** The held press is known to navigate, so its release gives the glide. */
   private navigates = false;
+  /** The gesture says by itself that it goes up (a wheel tick, a key, Find). */
+  private goesUp = false;
+  /** The gesture moved the Chat up. */
+  private moved = false;
 
   heard(navigation: ChatNavigation, now: number): void {
     switch (navigation.source) {
       case "wheel":
         // Ctrl-wheel is zoom (a pinch), not a scroll; a wheel down never leaves the end.
-        if (!navigation.ctrlKey && navigation.deltaY < 0) this.until = now + gestureGlideMs;
+        if (!navigation.ctrlKey && navigation.deltaY < 0) this.arm(now, true);
         return;
       case "key":
         // A key in the box (or any field) moves its caret, not the Chat.
         if (navigation.editable || navigation.composing) return;
-        if (scrollsUpKey(navigation.key, navigation.shiftKey)) this.until = now + gestureGlideMs;
+        if (scrollsUpKey(navigation.key, navigation.shiftKey)) this.arm(now, true);
         return;
       case "touch":
-        this.until = now + gestureGlideMs;
+        this.arm(now, false);
+        return;
+      case "find":
+        this.arm(now, true);
         return;
       case "pointerDown":
         // A drag on the scrollbar sends no wheel or key: the press on the scroller itself (not a row) starts one.
@@ -73,6 +93,8 @@ export class ChatFollowGate {
         if (!navigation.onScrollbar) return;
         this.dragging = true;
         this.navigates = navigation.candidate !== true;
+        this.goesUp = false;
+        this.moved = false;
         return;
       case "pointerUp":
         // A click on the track pages with an animation that outlives the press: only a press known to navigate gives it.
@@ -83,9 +105,20 @@ export class ChatFollowGate {
     }
   }
 
-  /** The Chat moved up while a press is held: the press navigates; its release gives the glide. */
+  /** A gesture's window, begun or renewed; what the one before it did is forgotten once that one is over. */
+  private arm(now: number, goesUp: boolean): void {
+    if (!this.ownScroll(now)) {
+      this.goesUp = false;
+      this.moved = false;
+    }
+    this.until = now + gestureGlideMs;
+    if (goesUp) this.goesUp = true;
+  }
+
+  /** The Chat moved up (no clamp). While a press is held, the press navigates; its release gives the glide. */
   movedUp(): void {
     if (this.dragging) this.navigates = true;
+    this.moved = true;
   }
 
   /**
@@ -97,12 +130,24 @@ export class ChatFollowGate {
   revoke(options: ChatGateRevoke = {}): void {
     this.until = Number.NEGATIVE_INFINITY;
     this.navigates = false;
+    this.goesUp = false;
+    this.moved = false;
     if (options.keepsHeldDrag !== true) this.dragging = false;
   }
 
   /** Whether a scroll event at `now` is your own. */
   ownScroll(now: number): boolean {
     return this.dragging || now <= this.until;
+  }
+
+  /** Whether your own gesture has moved the Chat up and is still going on. */
+  goingUp(now: number): boolean {
+    return this.moved && this.ownScroll(now);
+  }
+
+  /** Whether the Chat's own pins to the end wait: you are on your way up. A press held still holds nothing. */
+  holdsPins(now: number): boolean {
+    return (this.goesUp || this.moved) && this.ownScroll(now);
   }
 }
 

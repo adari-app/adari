@@ -71,6 +71,7 @@ module.exports = {
   npmRebuild: false,
   nodeGypRebuild: false,
   asar: true,
+  extraResources: [{ from: "dist/main/watcher.mjs", to: "watcher.mjs" }],
   // app-update.yml in the app and latest-mac.yml beside the dmg and zip come from this (nothing is uploaded).
   publish: [UPDATE_GITHUB_FEED],
 

@@ -228,7 +228,7 @@ const settlers: Readonly<Record<Settling, Settler>> = {
 
 /** The agent whose reader reads `kind`'s screens again (Codex's update question too, agy's questions); null: the general one. */
 function readerOf(kind: PromptKind): string | null {
-  if (kind === "agyAsk" || kind === "agyTrust" || kind === "agySurvey") return agyKind;
+  if (kind === "agyAsk" || kind === "agyTrust" || kind === "agySurvey" || kind === "agyQuestions") return agyKind;
   if (kind === "codexUpdate") return "codex";
   const settling = settlingReader(kind);
   return settling === null ? null : settlers[settling].agent;

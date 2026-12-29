@@ -1,0 +1,18 @@
+
+● Ran (date) (ctrl+o to expand)
+
+Command
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Reason: Restarting a system service changes how this machine is set up (system services).
+Requesting permission for:
+   servicectl restart example-notes-sync
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'servicectl restart'
+  3. Yes, and always allow for commands that start with 'servicectl restart' (Persist to settings.json)
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                                                                                                                                              auto · Gemini 4 Hydrogen · low

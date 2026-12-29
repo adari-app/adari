@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.1
+
+### Agent questions in Chat
+
+- Supported prompts now render as structured cards in Chat:
+  - **Antigravity CLI:** single-choice picks can send immediately, checkboxes and multi-page forms use Submit, and write-ins open in Terminal.
+  - **Codex:** handles wrapped hint rows and countdowns, advances on picks and submits on the last step (or opens Terminal for missing answers), and shows a count/timer line with "Answer in Terminal" for questions Codex asks while working.
+  - **Claude Code:** renders supported single-choice and permission cards.
+- Other terminal questions (including Claude Code multi-choice and checkbox prompts) can render on the terminal screen card with buttons for detected keys, or an "Answer in Terminal" button when no controls are detected. Navigation keys move selection without submitting.
+- Supported quick picks send immediately with no second confirmation dialog.
+- Before sending an answer, Adari checks that the same question is still active, allowing approval countdowns to tick down and supported rewrapping. On the terminal screen card, Adari re-checks the displayed rows and flags choices it recognizes as lasting beyond the current question.
+
+### Chat and composer
+
+- Antigravity CLI queued messages now settle cleanly once the agent takes them or after a stop returns them to the input box.
+- Pressing Esc to stop a Claude Code turn restores the cancelled prompt to Adari's composer instead of leaving it stuck in the CLI input box with a stale Chat bubble.
+- Opening a Chat pane lands at the bottom unless returning to a remembered scroll position. Scroll-up reading position, partial-slice scroll memory, and Cmd+F Find jumps stay steady while replies stream or load.
+
+### Mobile pairing and push watchers
+
+- Pair iPhone or iPad (the iPhone and iPad app is still unreleased) adds Instant 1-scan QR pairing using a 5-minute expiring bootstrap SSH key that rotates automatically to a permanent device key, alongside the key-free Address-only QR option.
+- Multi-machine pairing now includes This Mac alongside remote hosts, and hides the Mosh card when This Mac is unchecked.
+- Settings > Machines manages opt-in mobile push watchers for a separately provisioned phone configuration (scanning the SSH QR code alone does not enroll push notifications). Watchers are off by default and require a saved phone configuration plus an explicit Start before running or sending alerts. Opening Settings > Machines checks connected hosts for an existing phone configuration, including running a short status command over SSH on connected remote hosts, without starting a watcher or contacting any relay.
+- When push alerts are enabled, registration sends your APNs device token and environment to the relay. Each alert sends the alert type, timing, and routing identifiers (machine, workspace, pane, and terminal IDs, plus an instance tag and sometimes a sequence number); alert details such as the agent name are encrypted end to end, and no plaintext chat or code is sent.
+
+### Model catalog
+
+- Bundles the refreshed model and pricing catalog (including Claude 5.6 models and parser support for default effort fields) and fixes live upstream catalog sync.
+
 ## 0.2.0
 
 ### Halo v2 and Multi-View

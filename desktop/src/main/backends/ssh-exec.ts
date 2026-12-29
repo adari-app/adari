@@ -25,7 +25,13 @@ export interface ExecCommandResult {
 }
 
 export interface SshCommandExecutor {
-  exec(command: string, timeoutMs?: number, maxOutputBytes?: number): Promise<ExecCommandResult>;
+  exec(
+    command: string,
+    timeoutMs?: number,
+    maxOutputBytes?: number,
+    stdin?: string,
+    maxStdinBytes?: number,
+  ): Promise<ExecCommandResult>;
   openExecHold?(command: string, onExit: () => void): Promise<{ close(): void } | null>;
   connectionEpoch(): number | null;
   connectedAt(): number | null;
@@ -33,6 +39,7 @@ export interface SshCommandExecutor {
 }
 
 const defaultMaxExecOutputBytes = 2 * 1024 * 1024;
+export const defaultMaxExecStdinBytes = 262_144;
 
 /**
  * Holds one reusable SSH command client per host for tmux/plain-SSH exec calls
@@ -142,7 +149,17 @@ export class SshCommandPool implements SshCommandExecutor {
     command: string,
     timeoutMs: number = defaultRoundTripTimeoutMs,
     maxOutputBytes: number = defaultMaxExecOutputBytes,
+    stdin?: string,
+    maxStdinBytes: number = defaultMaxExecStdinBytes,
   ): Promise<ExecCommandResult> {
+    if (stdin !== undefined) {
+      if (!Number.isSafeInteger(maxStdinBytes) || maxStdinBytes < 0) {
+        throw new TransportError("SSH stdin limit is invalid.");
+      }
+      if (Buffer.byteLength(stdin, "utf8") > maxStdinBytes) {
+        throw new TransportError(`SSH stdin exceeds the ${maxStdinBytes}-byte limit.`);
+      }
+    }
     const client = await this.getClient();
     return new Promise<ExecCommandResult>((resolve, reject) => {
       let settled = false;
@@ -195,6 +212,10 @@ export class SshCommandPool implements SshCommandExecutor {
           return;
         }
         channel = ch;
+        if (settled) {
+          ch.close();
+          return;
+        }
         ch.on("data", (chunk: Buffer) => {
           if (stdoutBytes >= maxOutputBytes) return;
           const take = Math.min(chunk.length, maxOutputBytes - stdoutBytes);
@@ -234,6 +255,7 @@ export class SshCommandPool implements SshCommandExecutor {
             },
           });
         });
+        if (stdin !== undefined) ch.end(stdin);
       });
     });
   }

@@ -8,7 +8,7 @@
 // IPC doors (offline, unavailable, bad requests), and Choose… (This Mac only,
 // the folder window mocked).
 
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -272,7 +272,8 @@ describe("the SFTP reader (a saved machine's connection)", () => {
 describe("This Mac's local reader (LocalSftp over a temp tree)", () => {
   it("lists the folder's folders and a link to a folder; ~ is the session's home; files and a broken link left out", async () => {
     mkdirSync(scratchRoot, { recursive: true });
-    const home = mkdtempSync(path.join(scratchRoot, "fb-home-"));
+    // Resolved, as the reader answers: a Mac's own temp folder is reached through a link (/var is /private/var).
+    const home = realpathSync(mkdtempSync(path.join(scratchRoot, "fb-home-")));
     for (const name of ["Code/app", "Code/web", "Documents", ".hidden"]) mkdirSync(path.join(home, name), { recursive: true });
     writeFileSync(path.join(home, "Code", "README.md"), "x");
     symlinkSync(path.join(home, "Documents"), path.join(home, "Code", "docs"));

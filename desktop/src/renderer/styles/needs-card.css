@@ -21,7 +21,7 @@
 .nc-q { color: var(--ink); font-size: var(--fs-chat); line-height: var(--lh-chat); }
 /* Codex's own question: where it stands ("Question 1 of 2") over it, and where the answer goes under the options. */
 .nc-progress { color: var(--ink-3); font-size: 12px; }
-.nc-flow { color: var(--ink-2); font-size: 12.5px; line-height: 18px; }
+.nc-flow { color: var(--ink-2); font-size: 12.5px; line-height: 18px; white-space: pre-line; }
 .nc-opts { display: flex; flex-direction: column; gap: 6px; }
 .nc-opts.row { flex-direction: row; flex-wrap: wrap; }
 .nc-opt { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 6px 12px 6px 8px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--bg-raise); color: var(--ink); font-size: 13px; text-align: left; cursor: pointer; }
@@ -36,6 +36,9 @@
 .nc-opt:has(.d) .k { grid-row: 1 / span 2; margin-top: 1px; }
 .nc-opt .d { grid-column: 2; min-width: 0; color: var(--ink-3); font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
 .nc-opt.on .d { color: rgba(255, 255, 255, 0.82); }
+/* The one being sent (ScreenCard, AgyAskCard): at the row's end. */
+.nc-opt .spin { margin-left: auto; }
+.nc-opt:has(.d) .spin { grid-area: 1 / 3; }
 .nc-opt.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .nc-opt.on .k { background: rgba(0, 0, 0, 0.18); color: #fff; }
 .nc-opt:disabled { opacity: 0.6; cursor: default; }

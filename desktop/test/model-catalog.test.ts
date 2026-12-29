@@ -97,6 +97,51 @@ describe("Claude Code's answer to the initialize request", () => {
     expect(models("claude", odd).map((model) => model.id)).toEqual(["sonnet"]);
   });
 
+  it("parses defaultEffort / default_effort / defaultReasoningEffort when inside efforts, else null", () => {
+    const payload = JSON.stringify({
+      type: "control_response",
+      response: {
+        subtype: "success",
+        response: {
+          models: [
+            { value: "opus", displayName: "Opus 5.6", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+            { value: "sonnet", displayName: "Sonnet 5.6", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"], default_effort: "high" },
+            { value: "fable", displayName: "Fable 5.2", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"], defaultReasoningEffort: "low" },
+            { value: "haiku", displayName: "Haiku 5.5", supportsEffort: true, supportedEffortLevels: ["low", "medium"], defaultEffort: "max" },
+            { value: "claude-haiku-4-5", displayName: "Haiku 4.5", supportsEffort: false, supportedEffortLevels: ["low"], defaultEffort: "low" },
+            { value: "claude-opus-5-6", displayName: "Opus 5.6 Direct", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+          ],
+        },
+      },
+    });
+    const parsed = models("claude", payload);
+    expect(parsed.map((m) => [m.id, m.defaultEffort])).toEqual([
+      ["opus", "medium"],
+      ["sonnet", "high"],
+      ["fable", "low"],
+      ["haiku", null],
+      ["claude-haiku-4-5", null],
+      ["claude-opus-5-6", null],
+    ]);
+  });
+
+  it("skips a default effort spelling that is not text for the next one that is", () => {
+    const efforts = { supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"] };
+    const list = [
+      { value: "opus", ...efforts, defaultEffort: 3, default_effort: "medium" },
+      { value: "sonnet", ...efforts, defaultEffort: null, default_effort: { level: "low" }, defaultReasoningEffort: "high" },
+      { value: "fable", ...efforts, defaultEffort: "max", default_effort: "medium" },
+      { value: "haiku", ...efforts, defaultEffort: true, default_effort: 1, defaultReasoningEffort: [] },
+    ];
+    const payload = JSON.stringify({ type: "control_response", response: { subtype: "success", response: { models: list } } });
+    expect(models("claude", payload).map((m) => [m.id, m.defaultEffort])).toEqual([
+      ["opus", "medium"],
+      ["sonnet", "high"],
+      ["fable", null],
+      ["haiku", null],
+    ]);
+  });
+
   it("the fallback when it cannot be read: the four aliases with the five levels, no default level claimed", () => {
     expect(claudeFallback.map((model) => [model.id, model.label, model.efforts.length, model.defaultEffort])).toEqual([
       ["fable", "Fable", 5, null],

@@ -142,6 +142,7 @@ describe("the chat keeps its end pinned while the box grows", () => {
       },
       getSelection: () => null,
     });
+    vi.stubGlobal("requestAnimationFrame", () => 0);
     vi.stubGlobal("ResizeObserver", class {
       observe(): void {}
       disconnect(): void {}

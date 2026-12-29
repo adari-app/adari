@@ -9,6 +9,8 @@ import type { AgentInfo, SessionTopology, TopologyPaneInfo } from "../../main/he
 import type { HostView } from "../ipc-contract";
 import { agentKind, agentSession } from "../send-binding";
 import { isStopBinding, type StopBinding } from "../agent-stop";
+import type { AgyAskPick } from "./agy-ask";
+import { agyAskMaxOptions, agyAskMaxQuestions, type AgyAskCall } from "./agy-ask-call";
 import { agyKind, readingMatch, type PromptFingerprint, type PromptReading } from "./matcher";
 import { countdownRowLimit } from "./words";
 
@@ -57,11 +59,26 @@ export interface AnswerRequest {
   readonly key: string;
   /** The box's text, sent once the agent opens its text field (the tell option only). */
   readonly text?: string;
+  /** The answer to Antigravity CLI's question dialog (its key is `agyAskKey`); absent for every other. */
+  readonly ask?: AgyAskAnswer;
+}
+
+/** The request's key for an answer to Antigravity CLI's question dialog: no option's key, so nothing else sends for it. */
+export const agyAskKey = "ask";
+
+/** What was picked on the card of Antigravity CLI's questions. Numbers only decide keys; the words are checked against the screen. */
+export interface AgyAskAnswer {
+  /** The call on file the card asked; null when the card asked the screen's own one question. */
+  readonly call: AgyAskCall | null;
+  readonly picks: readonly AgyAskPick[];
 }
 
 export type AnswerResult =
-  /** The option's keys went (and the text, when there was one). */
-  | { readonly type: "sent"; readonly label: string }
+  /**
+   * The option's keys went (and the text, when there was one). `moved`: Antigravity CLI's one question on show was
+   * answered, and its next one shows, free to answer.
+   */
+  | { readonly type: "sent"; readonly label: string; readonly moved?: true }
   /** The keys went out but did not confirm. */
   | { readonly type: "unconfirmed"; readonly label: string; readonly note: string }
   /** The option went, the text did not (it is kept). */
@@ -169,7 +186,7 @@ export function doneAskingPane(
 export function showsAgyQuestion(reading: PromptReading | null): boolean {
   if (reading?.type === "unmatched") return reading.agyTrace === true;
   const match = readingMatch(reading);
-  return match !== null && (match.kind === "agyAsk" || match.kind === "agyTrust" || match.kind === "agySurvey");
+  return match !== null && (match.kind === "agyAsk" || match.kind === "agyTrust" || match.kind === "agySurvey" || match.kind === "agyQuestions");
 }
 
 /**
@@ -256,6 +273,28 @@ function isFingerprintWords(value: unknown): boolean {
   );
 }
 
+const isCount = (value: unknown, max: number): boolean => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max;
+
+/** The picks for Antigravity CLI's questions: absent, or a whole call (or none) and option numbers by question. */
+function isAgyAskAnswer(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof value !== "object" || value === null) return false;
+  const { call, picks } = value as Record<string, unknown>;
+  const isList = (list: unknown, max: number, item: (entry: unknown) => boolean): boolean => Array.isArray(list) && list.length >= 1 && list.length <= max && list.every(item);
+  const isQuestion = (entry: unknown): boolean => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const q = entry as Record<string, unknown>;
+    return isText(q["question"], 20_000) && typeof q["isMulti"] === "boolean" && isList(q["options"], agyAskMaxOptions, (option) => isText(option, 20_000));
+  };
+  const isPick = (entry: unknown): boolean => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const p = entry as Record<string, unknown>;
+    return isCount(p["question"], agyAskMaxQuestions) && isList(p["options"], agyAskMaxOptions, (option) => isCount(option, agyAskMaxOptions));
+  };
+  const isCall = call === null || (typeof call === "object" && isList((call as Record<string, unknown>)["questions"], agyAskMaxQuestions, isQuestion));
+  return isCall && isList(picks, agyAskMaxQuestions, isPick);
+}
+
 /** A well-formed answer from the page (anything else is refused). */
 export function isAnswerRequest(value: unknown): value is AnswerRequest {
   if (typeof value !== "object" || value === null) return false;
@@ -276,6 +315,8 @@ export function isAnswerRequest(value: unknown): value is AnswerRequest {
     isText(v["episode"], 4_096) &&
     isText(v["key"], 4) &&
     v["key"] !== "" &&
-    (v["text"] === undefined || isText(v["text"], 100_000))
+    (v["text"] === undefined || isText(v["text"], 100_000)) &&
+    isAgyAskAnswer(v["ask"]) &&
+    (v["key"] === agyAskKey) === (v["ask"] !== undefined)
   );
 }

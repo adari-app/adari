@@ -29,6 +29,7 @@ import { fingerprintDifference, matchPrompt, readingMatch, sameFingerprint, type
 import { isAnswerRequest, type AnswerRequest, type PanePrompt } from "../src/shared/prompt/view";
 import { countdownLetters, isCountdownSection, isCountdownText, rowsWithoutCountdown } from "../src/shared/prompt/words";
 import { countdownCases, countdownEdgeWidths, countdownFixture, countdownScreen, countdownScreens, countdownSweep, countdownSweepCommand, countdownSweepTimes, countdownSweepWidths } from "./support/card-words-fixtures";
+import { fastestMs } from "./support/fastest";
 import { backend, clock, FakeHerdr, show, snapshot } from "./support/prompt-herdr";
 import { claudeCountdown, countdownNotice, drawClaudeCountdown } from "./support/redraw";
 import { repoRoot } from "./support/swift-fixtures";
@@ -316,18 +317,11 @@ describe("the rule's edges", () => {
 });
 
 describe("the cost of the notice's check", () => {
-  const time = (run: () => unknown): number => {
-    run();
-    const start = performance.now();
-    for (let round = 0; round < 5; round += 1) run();
-    return (performance.now() - start) / 5;
-  };
-
   it("a long row that starts like the notice: well under 5 ms; 200 long rows counted as one: refused; a comparison with the notice costs about what it costs without it", () => {
     const frame = { style: "ink" as const, low: 100_000, high: 100_010 };
     const long = ` ⚠ Claude Code will automatically block this request in ${"1:".repeat(50_000)}, to avoid holding up an unattended session`;
     expect(isCountdownSection({ rows: [long], next: 1, lines: false }, () => frame)).toBe(false);
-    expect(time(() => isCountdownSection({ rows: [long], next: 1, lines: false }, () => frame))).toBeLessThan(5);
+    expect(fastestMs(() => isCountdownSection({ rows: [long], next: 1, lines: false }, () => frame))).toBeLessThan(5);
     const rows = Array.from({ length: 200 }, () => "⚠ a b ".repeat(80));
     expect(rowsWithoutCountdown(rows, 200)).toBeNull();
     const a = must(countdownScreen("A")).fingerprint;

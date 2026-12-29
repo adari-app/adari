@@ -47,7 +47,7 @@ export function claudeBoxRules(lines: readonly string[]): { readonly top: number
 }
 
 /** One drawn character of a styled row: the character, and whether it was dim or shown inverted (the caret). */
-interface StyledCell {
+export interface StyledCell {
   readonly char: string;
   readonly dim: boolean;
   readonly inverse: boolean;
@@ -129,16 +129,52 @@ export function styledRows(styled: string): StyledCell[][] {
   return rows;
 }
 
+/**
+ * Whether a prompt box's styled body cells (everything past `❯`) hold real typed text.
+ * Any non-blank, non-dim, non-inverse character is typed text. A non-blank, non-dim inverse character
+ * (the block caret resting on a lone typed glyph) also counts as typed text unless the box contains dim
+ * suggestion text (in which case the inverse cell is the caret sitting over the first placeholder cell).
+ * A blank inverse cell (cursor space) or dim cells alone are not typed text.
+ */
+export function hasTypedBoxCells(cells: readonly StyledCell[]): boolean {
+  let hasInverseNonBlank = false;
+  let hasDimNonBlank = false;
+  for (const cell of cells) {
+    if (cell.char.trim() === "") continue;
+    if (cell.dim) {
+      hasDimNonBlank = true;
+    } else if (cell.inverse) {
+      hasInverseNonBlank = true;
+    } else {
+      return true;
+    }
+  }
+  return hasInverseNonBlank && !hasDimNonBlank;
+}
+
 /** Keep the frame and footer intact. Only dim cells inside the box are Claude's suggestions or status hints.
+ * When a valid prompt box holds no typed cells past `❯` (only dim suggestions, whitespace, and/or the inverted
+ * caret over a space or placeholder), blank the entire box body past `❯` so it reads empty.
  * Plain text beside a draft, even the words of a hint, could be Terminal typing and must stay. */
 export function claudeInputScreen(screen: string): string {
   if (!screen.includes("\u001b")) return screen;
   const rows = styledRows(screen);
   const plain = rows.map((cells) => cells.map((cell) => cell.char).join(""));
   const rules = claudeBoxRules(plain.map((line) => line.trim()));
-  if (rules !== null) {
+  if (rules !== null && rules.bottom - rules.top >= 2) {
+    const first = rows[rules.top + 1]!;
+    const mark = first.findIndex((cell) => cell.char === "\u276F");
+    const validFirst = mark >= 0 && first.slice(0, mark).every((cell) => cell.char.trim() === "");
+    if (validFirst) {
+      const body = [first.slice(mark + 1), ...rows.slice(rules.top + 2, rules.bottom)].flat();
+      if (!hasTypedBoxCells(body)) {
+        plain[rules.top + 1] = first.slice(0, mark + 1).map((cell) => cell.char).join("");
+        for (let i = rules.top + 2; i < rules.bottom; i += 1) plain[i] = "";
+        return plain.join("\n");
+      }
+    }
     for (let i = rules.top + 1; i < rules.bottom; i += 1) {
-      plain[i] = rows[i]!.map((cell) => cell.dim && !cell.inverse && cell.char !== "❯" ? " " : cell.char).join("");
+      plain[i] = rows[i]!.map((cell) => (cell.dim && cell.char !== "\u276F" ? " " : cell.char)).join("");
     }
   }
   return plain.join("\n");

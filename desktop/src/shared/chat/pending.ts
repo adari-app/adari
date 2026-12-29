@@ -97,6 +97,13 @@
 //   clock slack, terminal, session and not-found-transcript rules. It never says Queued and is never taken back
 //   (Esc, Up, the Take back link, the texts read after an Esc); the stop rule and containment neither settle it nor
 //   take it as the newer send.
+// - Antigravity CLI (`agy`) takes its whole queue as one message when the turn ends, joined by line breaks, with
+//   whatever else was queued or typed there; a stop puts the queue back into its box, not sent; and the next send
+//   from Chat is typed right behind what the box holds, on its last line with nothing between. In place of the
+//   containment and stop rules above, its bubbles are settled by one walk through the record (`settleAgy`): a line of
+//   your message settles one bubble at most, and a bubble the stop put back goes with the first message after the
+//   stop, matched or not. Between the two it is no longer queued (`stopped`: no label, never Not sent; `inBox` when
+//   the read after a Stop in Chat saw it in the box, `heldInBox`).
 
 import type { SessionTopology } from "../../main/herdr/wire";
 import type { UnprovedSend } from "../drafts";
@@ -182,6 +189,10 @@ export interface PendingMessage {
   readonly opens?: string;
   /** The agent kind it was sent to (lowercased), with `opens`. */
   readonly opensKind?: string;
+  /** Sent to Antigravity CLI: its own joined-queue and stop rules. */
+  readonly agy?: true;
+  /** Antigravity CLI's record shows a stop after it went, and no message of yours since: not queued any more. */
+  readonly stopped?: true;
 }
 
 /**
@@ -349,6 +360,66 @@ export function matchText(text: string): string {
     .trim();
 }
 
+/** The lines of `text` that hold something, each as `matchText` shows it. */
+function visibleLines(text: string): string[] {
+  return ChatAttachmentText.extract(unwrapPasted(text.replace(/\r\n?/g, "\n")))
+    .text.split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => line !== "");
+}
+
+/** The lines of a message (`visibleLines`); null for one a bubble took. */
+type Lines = (string | null)[];
+
+/**
+ * Takes the first stretch of `lines` that is `match` (as `matchText` gives it): from the start of a line to the end of a
+ * line, whatever its line breaks. False: there is none.
+ */
+function takeLines(lines: Lines, match: string): boolean {
+  for (let start = 0; match !== "" && start < lines.length; start += 1) {
+    let at = 0;
+    for (let index = start; index < lines.length; index += 1) {
+      const line = lines[index]!;
+      if (line === null || !match.startsWith(line, at)) break;
+      at += line.length;
+      if (at === match.length) {
+        lines.fill(null, start, index + 1);
+        return true;
+      }
+      if (match[at] !== " ") break;
+      at += 1;
+    }
+  }
+  return false;
+}
+
+/** Which of `matches` (oldest first) `text` holds as whole lines, each in a stretch of its own. */
+export function linesHeld(text: string, matches: readonly string[]): boolean[] {
+  const lines: Lines = visibleLines(text);
+  return matches.map((match) => takeLines(lines, match));
+}
+
+/**
+ * Takes the lines `match` covers at the end of `lines` when it was typed behind one of `texts`: right before it, on the
+ * line it starts on, stands that text's last line. False: it does not end so, or a bubble has one of those lines.
+ */
+function takeBehind(lines: Lines, match: string, texts: readonly string[]): boolean {
+  let start = lines.length;
+  let tail = "";
+  while (start > 0 && tail.length < match.length) {
+    start -= 1;
+    const line = lines[start]!;
+    if (line === null) return false;
+    tail = tail === "" ? line : `${line} ${tail}`;
+  }
+  if (match === "" || !tail.endsWith(match)) return false;
+  const head = tail.slice(0, tail.length - match.length).trimEnd();
+  const ends = texts.flatMap((text) => visibleLines(text).slice(-1));
+  if (!ends.some((end) => head === end || head.endsWith(` ${end}`))) return false;
+  lines.fill(null, start);
+  return true;
+}
+
 /** Your messages in the timeline, in order. */
 export function userMessages(timeline: ChatTimeline): ChatUserMessage[] {
   return timeline.turns.flatMap((turn) => turn.items.flatMap((item) => (item.type === "user" ? [item.value] : [])));
@@ -366,7 +437,7 @@ function baselineOf(flat: Flat, shell: boolean): Baseline {
 
 /** Herdr took it and nothing settled it: sent, or past its Return with its check still running; never a shell line. */
 export function mayBeQueued(item: PendingMessage): boolean {
-  if (item.shell !== undefined) return false;
+  if (item.shell !== undefined || item.stopped === true) return false;
   return item.state === "sent" || (item.state === "sending" && item.checking === true);
 }
 
@@ -394,6 +465,15 @@ function messagesAfter(flat: Flat, placed: readonly Placed[], baseline: Baseline
   return placed.flatMap((one) => (one.index > at ? [one.message] : []));
 }
 
+/**
+ * The place in `flat` of the last item `baseline` held (-1: none): its last item, or, that item no longer on show, the
+ * last of your messages it held (older history read since is before them).
+ */
+function baselineEnd(flat: Flat, baseline: Baseline): number {
+  const anchor = flat.items.findIndex((item) => item.value.id === baseline.anchor);
+  return anchor >= 0 ? anchor : (flat.users.findLast((placed) => baseline.before.has(placed.message.id))?.index ?? -1);
+}
+
 /** As T3 Code's optimistic send: "Sending…" shows only for a send still unconfirmed this long after it went. */
 export const sendingLabelAfterMs = 1_500;
 
@@ -405,7 +485,9 @@ export function pendingLabel(message: PendingMessage, agentWorking: boolean, now
   if (message.state === "notSent") return notSentLabel;
   if (message.state === "terminalOnly") return terminalOnlyLabel;
   if (message.state === "unconfirmed") return notConfirmedLabel;
-  if (message.state === "inBox") return inBoxLabel;
+  if (message.state === "inBox") return message.agy === true ? agyInBoxLabel : inBoxLabel;
+  // Antigravity CLI put its queue back in its box: not queued, and nothing here says where its words are now.
+  if (message.stopped === true) return "";
   // No late label of its own; the backstop turns it "Not sent". A shell line runs at once: never queued.
   if (agentWorking && message.shell === undefined) return "Queued";
   if (message.state === "sending") return nowMs - message.sentAtMs >= sendingLabelAfterMs ? "Sending…" : "";
@@ -448,6 +530,8 @@ export const notConfirmedLabel = "Adari could not confirm Claude Code got this."
 
 /** Still in Claude Code's box after the one corrective Return (its action: Show the terminal). */
 export const inBoxLabel = "Still in Claude Code's box in the terminal, not sent.";
+/** The same for a queued message Antigravity CLI put back in its box after a stop. */
+export const agyInBoxLabel = "Still in Antigravity CLI's box in the terminal, not sent.";
 
 /**
  * Bubbles that stand at their place in time (never below anything newer): Not sent, sent with no session, not
@@ -467,6 +551,34 @@ export function withoutTakenBack(timeline: ChatTimeline, ids: ReadonlySet<string
     .map((turn) => (turn.items.some((item) => item.type === "user" && ids.has(item.value.id)) ? { ...turn, items: turn.items.filter((item) => !(item.type === "user" && ids.has(item.value.id))) } : turn))
     .filter((turn) => turn.items.length > 0);
   return turns.length === timeline.turns.length && turns.every((turn, index) => turn === timeline.turns[index]) ? timeline : { ...timeline, turns };
+}
+
+/** How many identity-scoped returned message IDs to keep per pane for duplicate suppression. */
+const returnedIdsKept = 64;
+
+/** Whether `id` appears in `timeline` and whether any non-interrupt item follows it. */
+function timelineAnswerState(timeline: ChatTimeline, id: string): "absent" | "unanswered" | "answered" {
+  let seen = false;
+  for (const turn of timeline.turns) {
+    for (const item of turn.items) {
+      if (!seen) {
+        if (item.type === "user" && item.value.id === id) seen = true;
+        continue;
+      }
+      if (item.type !== "notice" || item.value.kind !== "interrupted") return "answered";
+    }
+  }
+  return seen ? "unanswered" : "absent";
+}
+
+/**
+ * Per pane, its latest live timeline and scope (survives `unfollow` so an in-flight `afterStop` can still hide
+ * the cancelled unanswered bubble after switching from Chat to the Terminal tab; dropped on non-live updates and
+ * terminal/session scope changes in `reconcile`).
+ */
+export interface UnansweredTimelineSend {
+  readonly id: string;
+  readonly text: string;
 }
 
 /** The quiet line for bubbles dropped because the pane's agent session (or terminal) changed. */
@@ -695,6 +807,19 @@ export class PendingMessages {
    * after it is judged against it (`restore`).
    */
   private readonly lastCurrent = new Map<string, { readonly timeline: ChatTimeline; readonly scope: PaneScope | null }>();
+  /**
+   * Per pane, its latest live timeline and scope (survives `unfollow` so an in-flight `afterStop` can still hide
+   * the cancelled unanswered bubble after switching from Chat to the Terminal tab; dropped on non-live updates and
+   * terminal/session scope changes in `reconcile`).
+   */
+  private readonly recentLive = new Map<string, { readonly timeline: ChatTimeline; readonly scope: PaneScope | null; readonly current: boolean }>();
+  /** Per pane, user message IDs already returned to the composer on the current scope (for identity-scoped dedup). */
+  private readonly returnedIds = new Map<string, { readonly scope: PaneScope | null; readonly ids: string[] }>();
+  /**
+   * Per pane, hides created from an unfollowed (`recentLive`) or partial snapshot that must be revalidated
+   * on the next complete live in-scope `observe()` so an answered prompt can never stay hidden.
+   */
+  private readonly provisionalTakenBack = new Map<string, { readonly id: string; readonly scope: PaneScope | null }[]>();
   /** Those main's look did not find: its word (`checked`) never turns them Sent again. */
   private readonly unfound = new Set<string>();
   /** Told the bubbles of a pane brought back to look for (their ids and their kept copies'), together (onLook). */
@@ -891,6 +1016,7 @@ export class PendingMessages {
       ...(unwritten ? { noTranscript: true as const } : {}),
       ...(shell === null ? {} : { shell }),
       ...(opens === null ? {} : { opens, opensKind: kind!.toLowerCase() }),
+      ...(kind?.toLowerCase() === "agy" ? { agy: true as const } : {}),
     };
     this.items = [...this.items, message];
     this.changed();
@@ -960,6 +1086,23 @@ export class PendingMessages {
       this.items = this.items.map((candidate) => (candidate.id === id ? withoutChecking({ ...candidate, state: "inBox" }) : candidate));
       this.changed();
     }
+  }
+
+  /**
+   * The read after a Stop in Chat saw `texts` of the pane's sends in Antigravity CLI's box: each one's oldest bubble
+   * is still there, not sent.
+   */
+  heldInBox(key: string, texts: readonly string[]): void {
+    const left = [...texts];
+    const held = this.items.filter((item) => {
+      if (item.key !== key || item.agy !== true || (item.state !== "sent" && item.state !== "notSent")) return false;
+      const at = left.indexOf(item.text);
+      if (at >= 0) left.splice(at, 1);
+      return at >= 0;
+    });
+    if (held.length === 0) return;
+    this.items = this.items.map((item) => (held.includes(item) ? { ...item, state: "inBox" as const } : item));
+    this.changed();
   }
 
   /** The bound passed with nothing showing it: a bubble still sending says Adari could not confirm it. */
@@ -1110,13 +1253,17 @@ export class PendingMessages {
       // Loading or unavailable: what it showed is no baseline for a send now.
       if (this.following?.key === key) this.following = null;
       this.lastCurrent.delete(key);
+      this.recentLive.delete(key);
       this.clearedFor.delete(key);
       return;
     }
     if (cleared === null) this.clearedFor.delete(key);
     else this.clearedFor.set(key, cleared);
     const shownScope = this.scopes.get(key) ?? null;
-    this.following = { key, timeline: cleared === null ? timeline : noRows, scope: shownScope, current, cleared };
+    const shownTimeline = cleared === null ? timeline : noRows;
+    this.following = { key, timeline: shownTimeline, scope: shownScope, current, cleared };
+    this.recentLive.set(key, { timeline: shownTimeline, scope: shownScope, current });
+    this.revalidateProvisionalHides(key, timeline, shownScope, current && !timeline.newerWaiting);
     this.settleOn(key, timeline, shownScope);
     // A saved, partial or superseded read never asks: only one with the transcript's newest rows at hand.
     if (!current) {
@@ -1139,6 +1286,8 @@ export class PendingMessages {
         this.settled.delete(key);
         this.dismissedPopCredits.delete(key);
         this.consumedPops.delete(key);
+        this.returnedIds.delete(key);
+        this.provisionalTakenBack.delete(key);
       }
       this.claimedIn.set(key, session);
     }
@@ -1211,9 +1360,11 @@ export class PendingMessages {
       fresh.add(item.id);
       this.tellHistory(item);
     };
+    // Antigravity CLI's with a baseline have a rule of their own (`settleAgy`).
+    const agy = waiting.filter((item) => item.agy === true && item.noSession !== true && item.restored !== true && this.baselines.has(item.id));
     // Ordinary bubbles first, oldest first: your messages are theirs before a shell line's.
     for (const item of waiting) {
-      if (item.shell !== undefined) continue;
+      if (item.shell !== undefined || agy.includes(item)) continue;
       const baseline = this.baselines.get(item.id);
       if (baseline === undefined) {
         first(item);
@@ -1230,6 +1381,7 @@ export class PendingMessages {
     // line: "yes" never settles on "yes please". A shell line is never one of them.
     const open = waiting.filter(
       (item) =>
+        item.agy !== true &&
         !matched.has(item.id) &&
         !fresh.has(item.id) &&
         item.match !== "" &&
@@ -1276,6 +1428,7 @@ export class PendingMessages {
         for (const item of parts) claim(item, message.id);
       }
     }
+    if (agy.length > 0) this.settleAgy(agy, flat, timeline, taken, matched, claim, landed);
     // Then the shell lines, oldest first: a command row of their command; only when none, a message of yours no
     // ordinary bubble took, by the literal rule (the whole `!` line, its text and attachments).
     for (const item of shells) {
@@ -1297,11 +1450,74 @@ export class PendingMessages {
       if (message !== undefined && item.shell === undefined) log.push({ message, match: item.match, text: item.text });
     }
     this.settled.set(key, log.slice(-16));
-    this.settleStopped(waiting.filter((item) => !popped.has(item.id)), matched, landed, flat.items);
+    this.settleStopped(waiting.filter((item) => !popped.has(item.id) && item.agy !== true), matched, landed, flat.items);
     for (const id of matched) this.settledIds.push(id);
     this.settledIds.splice(0, Math.max(0, this.settledIds.length - settledIdsKept));
     for (const id of popped) this.tookBack(id, true);
     this.removeBubbles(new Set([...matched, ...popped]));
+  }
+
+  /**
+   * Antigravity CLI's `bubbles` (oldest first, each with its baseline): one walk over the rows after their baselines, in
+   * the record's order, so that reading the record in one piece or row by row ends the same.
+   *
+   * A stop puts back in the CLI's box the bubbles sent before it: those whose baseline is before it and that went, by
+   * the clock with no slack, before your first message after it (one with no time: those already `stopped`). At a
+   * message of yours, each of its lines taken once at most (one an earlier read gave to a bubble is taken whole):
+   * the bubbles put back, oldest first; one bubble typed behind their text; the others that may have gone with it,
+   * oldest first; and the ones put back that nothing matched go too: their words were in the box.
+   */
+  private settleAgy(
+    bubbles: readonly PendingMessage[],
+    flat: Flat,
+    timeline: ChatTimeline,
+    taken: (id: string) => boolean,
+    matched: Set<string>,
+    claim: (item: PendingMessage, id: string) => void,
+    landed: Map<string, string>,
+  ): void {
+    const from = new Map(bubbles.map((item) => [item.id, baselineEnd(flat, this.baselines.get(item.id)!)]));
+    let stop = -1;
+    for (let index = Math.min(...from.values()) + 1; index < flat.items.length; index += 1) {
+      const row = flat.items[index]!;
+      if (row.type === "notice" && row.value.kind === "interrupted") stop = index;
+      if (row.type !== "user") continue;
+      const message = row.value;
+      const time = message.time;
+      const after = bubbles.filter((item) => !matched.has(item.id) && from.get(item.id)! < index && !this.olderThanSend(item, message.id, timeline));
+      const back = after.filter((item) => from.get(item.id)! < stop && (time === null ? item.stopped === true : item.sentAtMs / 1_000 < time));
+      const others = after.filter((item) => !back.includes(item) && (time === null || time >= item.sentAtMs / 1_000 - clockSlackSeconds));
+      stop = -1;
+      let untouched = !taken(message.id);
+      const lines: Lines = untouched ? visibleLines(message.text) : [];
+      const settle = (item: PendingMessage, whole: boolean): void => {
+        untouched = false;
+        claim(item, message.id);
+        // The message is more than this bubble: a take-back never hides it for this one's text.
+        if (!whole) landed.delete(item.id);
+      };
+      const take = (item: PendingMessage): void => {
+        const whole = untouched && sameSend(item, message);
+        if (whole) lines.fill(null);
+        if (whole || takeLines(lines, item.match)) settle(item, whole);
+      };
+      back.forEach(take);
+      const texts = back.map((item) => item.text);
+      const behind = others.find((item) => takeBehind(lines, item.match, texts));
+      if (behind !== undefined) settle(behind, false);
+      for (const item of others) if (item !== behind) take(item);
+      for (const item of back) matched.add(item.id);
+    }
+    // A stop with no message of yours after it: what it put back is in the box.
+    const stopped = new Set(bubbles.filter((item) => !matched.has(item.id) && from.get(item.id)! < stop).map((item) => item.id));
+    if (bubbles.every((item) => matched.has(item.id) || stopped.has(item.id) === (item.stopped === true))) return;
+    this.items = this.items.map((item) => {
+      if (stopped.has(item.id)) return { ...item, stopped: true as const, state: item.state === "notSent" ? ("sent" as const) : item.state };
+      if (item.stopped !== true || !bubbles.some((one) => one.id === item.id)) return item;
+      const { stopped: _stopped, ...rest } = item;
+      return rest;
+    });
+    this.changed();
   }
 
   /** Consumes short-lived credits recorded when take-back retired bubble(s) directly before the feed polled their popAll. */
@@ -1603,14 +1819,111 @@ export class PendingMessages {
     if (match !== "") this.returned.set(key, [...(this.returned.get(key) ?? []).filter((back) => back !== match), match].slice(-takeBackKept));
   }
 
+  private recordReturnedId(key: string, id: string, scope: PaneScope | null): void {
+    if (id === "") return;
+    const existing = this.returnedIds.get(key);
+    if (existing !== undefined && existing.scope !== null && scope !== null && followedScopeChanged(existing.scope, scope)) {
+      this.returnedIds.set(key, { scope, ids: [id] });
+      return;
+    }
+    const mergedScope =
+      existing === undefined || existing.scope === null
+        ? scope
+        : scope === null
+          ? existing.scope
+          : { terminalID: scope.terminalID || existing.scope.terminalID, session: scope.session ?? existing.scope.session };
+    const nextIds = [...(existing?.ids ?? []).filter((one) => one !== id), id].slice(-returnedIdsKept);
+    this.returnedIds.set(key, { scope: mergedScope, ids: nextIds });
+  }
+
+  private revalidateProvisionalHides(key: string, timeline: ChatTimeline, shownScope: PaneScope | null, complete: boolean): void {
+    const entries = this.provisionalTakenBack.get(key);
+    if (entries === undefined || entries.length === 0) return;
+    const remaining: { readonly id: string; readonly scope: PaneScope | null }[] = [];
+    let unhid = false;
+    let hidden = this.takenBack.get(key);
+    for (const entry of entries) {
+      if (entry.scope !== null && shownScope !== null && followedScopeChanged(entry.scope, shownScope)) {
+        continue;
+      }
+      const state = timelineAnswerState(timeline, entry.id);
+      if (state === "answered") {
+        if (hidden !== undefined && hidden.has(entry.id)) {
+          const next = new Set(hidden);
+          next.delete(entry.id);
+          if (next.size === 0) {
+            this.takenBack.delete(key);
+            hidden = undefined;
+          } else {
+            this.takenBack.set(key, next);
+            hidden = next;
+          }
+          unhid = true;
+        }
+        continue;
+      }
+      if (!complete) remaining.push(entry);
+    }
+    if (remaining.length === 0) this.provisionalTakenBack.delete(key);
+    else this.provisionalTakenBack.set(key, remaining);
+    if (unhid) this.changed();
+  }
+
+  /**
+   * The pane's live timeline if actively followed, or its most recent live timeline on the same scope
+   * (e.g. after switching from Chat to the Terminal tab while `afterStop` is in flight), along with whether
+   * the snapshot is provisional (unfollowed or partial) and needs revalidation on the next complete live update.
+   */
+  private timelineSnapshotFor(
+    key: string,
+    requireCurrent = false,
+  ): { readonly timeline: ChatTimeline; readonly scope: PaneScope | null; readonly provisional: boolean } | null {
+    if (this.following !== null && this.following.key === key) {
+      if (requireCurrent && !this.following.current) return null;
+      return {
+        timeline: this.following.timeline,
+        scope: this.following.scope ?? this.scopes.get(key) ?? null,
+        provisional: !this.following.current || this.following.timeline.newerWaiting === true,
+      };
+    }
+    const recent = this.recentLive.get(key);
+    if (recent === undefined) return null;
+    if (requireCurrent && !recent.current) return null;
+    const now = this.scopes.get(key) ?? null;
+    if (recent.scope !== null && now !== null && followedScopeChanged(recent.scope, now)) return null;
+    return {
+      timeline: recent.timeline,
+      scope: recent.scope ?? now,
+      provisional: true,
+    };
+  }
+
+  /**
+   * The newest visible user message in `timeline` when strictly nothing answered it (zero assistant replies,
+   * tool calls, progress updates, or later user turns after it, and `!timeline.newerWaiting`).
+   */
+  private newestUnansweredUser(timeline: ChatTimeline, key: string): ChatUserMessage | null {
+    const visible = withoutTakenBack(timeline, this.takenBackFor(key));
+    const newest = userMessages(visible).at(-1);
+    if (newest === undefined) return null;
+    return unansweredMessage(visible, newest.id) ? newest : null;
+  }
+
   /**
    * Claude Code put `text` (your last send) back in its box:
    * the newest bubble with that text goes, or, already settled and still unanswered, the message it
-   * settled into is no longer shown. False when neither is found.
+   * settled into is no longer shown. Also handles cross-device / post-reload unanswered user messages
+   * in the live timeline and in-flight tab switches (`unfollow` on the same scope). When `messageId` is
+   * provided, hides only that exact row ID and never targets another row of the same text. Hides made from
+   * unfollowed or partial snapshots are marked provisional and revalidated on the next complete live update.
+   * False when none is found.
    */
-  takeBack(key: string, text: string): boolean {
+  takeBack(key: string, text: string, messageId?: string | null): boolean {
     const match = matchText(text);
+    const targetId = messageId !== undefined && messageId !== null && messageId !== "" ? messageId : null;
+    const shownScope = this.scopes.get(key) ?? null;
     this.recordReturned(key, match);
+    if (targetId !== null) this.recordReturnedId(key, targetId, shownScope);
     // Never a shell line: Claude Code ran it, it puts nothing back.
     const bubble = this.items.findLast((item) => item.key === key && item.match === match && item.shell === undefined);
     if (bubble !== undefined) {
@@ -1618,16 +1931,53 @@ export class PendingMessages {
       this.removeBubbles(new Set([bubble.id]));
       return true;
     }
+    // Never hide a user row that already has an assistant reply, other non-interrupt items, or a later turn.
+    const snapshot = this.timelineSnapshotFor(key, false);
+    if (snapshot === null) return false;
+    const visible = withoutTakenBack(snapshot.timeline, this.takenBackFor(key));
+    const hideRow = (id: string): true => {
+      this.recordReturnedId(key, id, snapshot.scope);
+      this.takenBack.set(key, new Set([...(this.takenBack.get(key) ?? []), id]));
+      if (snapshot.provisional) {
+        const existing = (this.provisionalTakenBack.get(key) ?? []).filter((entry) => entry.id !== id);
+        existing.push({ id, scope: snapshot.scope });
+        this.provisionalTakenBack.set(key, existing.slice(-returnedIdsKept));
+      }
+      this.changed();
+      return true;
+    };
     const log = this.settled.get(key) ?? [];
+    if (targetId !== null) {
+      const settledMatch = log.findLast((entry) => entry.message === targetId);
+      if (settledMatch !== undefined && unansweredMessage(visible, targetId)) {
+        this.settled.set(key, log.filter((entry) => entry !== settledMatch));
+        return hideRow(targetId);
+      }
+      const exactUser = userMessages(visible).find((message) => message.id === targetId);
+      if (exactUser === undefined || matchText(exactUser.text) !== match || !unansweredMessage(visible, targetId)) return false;
+      return hideRow(targetId);
+    }
     const found = log.findLast((entry) => entry.match === match);
-    if (found === undefined) return false;
-    // Never hide a settled user row that already has an assistant reply, other non-interrupt items, or a later turn.
-    const timeline = this.following?.key === key ? this.following.timeline : null;
-    if (timeline === null || !unansweredMessage(withoutTakenBack(timeline, this.takenBackFor(key)), found.message)) return false;
-    this.settled.set(key, log.filter((entry) => entry !== found));
-    this.takenBack.set(key, new Set([...(this.takenBack.get(key) ?? []), found.message]));
-    this.changed();
-    return true;
+    if (found !== undefined && unansweredMessage(visible, found.message)) {
+      this.settled.set(key, log.filter((entry) => entry !== found));
+      return hideRow(found.message);
+    }
+    const newest = this.newestUnansweredUser(snapshot.timeline, key);
+    if (newest === null || matchText(newest.text) !== match) return false;
+    return hideRow(newest.id);
+  }
+
+  /**
+   * Cross-device / post-reload fallback for post-Esc box matching: returns the newest user message's id and text
+   * from the pane's current live timeline (or recent live timeline on the same scope after a tab switch)
+   * ONLY when strictly nothing answered it (`unansweredMessage` holds and `!timeline.newerWaiting`).
+   */
+  unansweredTimelineSend(key: string): UnansweredTimelineSend | null {
+    const snapshot = this.timelineSnapshotFor(key, true);
+    if (snapshot === null) return null;
+    const newest = this.newestUnansweredUser(snapshot.timeline, key);
+    if (newest === null || newest.text.trim() === "") return null;
+    return { id: newest.id, text: newest.text };
   }
 
   /**
@@ -1656,11 +2006,20 @@ export class PendingMessages {
   }
 
   /**
-   * The pane's latest send of `text` already came back to the
-   * box (an Esc's take-back, or a tap on its "Not sent" bubble), and no send
-   * of the same words went since: another answer for it is a repeat.
+   * Whether a send already came back to the box so a duplicate answer is ignored.
+   * When `messageId` is provided, deduplicates by `(pane scope, messageId)` so two distinct user rows with
+   * identical text can both be cancelled and restored while repeated answers for the same row are suppressed.
+   * Without `messageId`, falls back to the pane's latest-send text guard.
    */
-  cameBack(key: string, text: string): boolean {
+  cameBack(key: string, text: string, messageId?: string | null): boolean {
+    if (messageId !== undefined && messageId !== null && messageId !== "") {
+      if (this.takenBack.get(key)?.has(messageId) === true) return true;
+      const entry = this.returnedIds.get(key);
+      if (entry === undefined) return false;
+      const now = this.scopes.get(key) ?? null;
+      if (entry.scope !== null && now !== null && followedScopeChanged(entry.scope, now)) return false;
+      return entry.ids.includes(messageId);
+    }
     return this.back.get(key)?.has(matchText(text)) ?? false;
   }
 
@@ -1687,7 +2046,8 @@ export class PendingMessages {
     this.items = this.items.map((item) => {
       if (item.key !== key || item.state !== "sent") return item;
       // Claude Code's record proved it went: the screen never says otherwise.
-      if (item.proved === true) return item;
+      // Antigravity CLI put it back in its box: its words are there, not here to put back.
+      if (item.proved === true || item.stopped === true) return item;
       if ((item.shell !== undefined) !== (kind === "shell")) return item;
       if (sentByMs !== null && item.sentAtMs > sentByMs) return item;
       if (kind === "shell" && nowMs - item.sentAtMs < notSentWhileWorkingMs) return item;
@@ -1844,6 +2204,50 @@ export class PendingMessages {
     }
     for (const key of this.scopes.keys()) if (covers(key) && !scopes.has(key)) this.scopes.delete(key);
     for (const [key, scope] of scopes) this.scopes.set(key, scope);
+    for (const [key, recent] of this.recentLive) {
+      if (!covers(key)) continue;
+      const now = scopes.get(key);
+      if (now === undefined || (recent.scope !== null && followedScopeChanged(recent.scope, now))) {
+        this.recentLive.delete(key);
+      } else {
+        const merged =
+          recent.scope === null
+            ? now
+            : { terminalID: now.terminalID || recent.scope.terminalID, session: now.session ?? recent.scope.session };
+        this.recentLive.set(key, { ...recent, scope: merged });
+      }
+    }
+    for (const [key, returned] of this.returnedIds) {
+      if (!covers(key)) continue;
+      const now = scopes.get(key);
+      if (now === undefined || (returned.scope !== null && followedScopeChanged(returned.scope, now))) {
+        this.returnedIds.delete(key);
+      } else {
+        const merged =
+          returned.scope === null
+            ? now
+            : { terminalID: now.terminalID || returned.scope.terminalID, session: now.session ?? returned.scope.session };
+        this.returnedIds.set(key, { ...returned, scope: merged });
+      }
+    }
+    for (const [key, entries] of this.provisionalTakenBack) {
+      if (!covers(key)) continue;
+      const now = scopes.get(key);
+      if (now === undefined) {
+        this.provisionalTakenBack.delete(key);
+        continue;
+      }
+      const kept = entries.flatMap((entry) => {
+        if (entry.scope !== null && followedScopeChanged(entry.scope, now)) return [];
+        const merged =
+          entry.scope === null
+            ? now
+            : { terminalID: now.terminalID || entry.scope.terminalID, session: now.session ?? entry.scope.session };
+        return [{ id: entry.id, scope: merged }];
+      });
+      if (kept.length === 0) this.provisionalTakenBack.delete(key);
+      else this.provisionalTakenBack.set(key, kept);
+    }
     if (this.following !== null && covers(this.following.key)) {
       // Another terminal or session in the followed pane: its timeline is no baseline, with or without bubbles.
       const now = scopes.get(this.following.key);
@@ -1867,6 +2271,9 @@ export class PendingMessages {
     this.released.clear();
     this.looked.clear();
     this.lastCurrent.clear();
+    this.recentLive.clear();
+    this.returnedIds.clear();
+    this.provisionalTakenBack.clear();
     this.unfound.clear();
     this.anchored.clear();
     this.historyTold.clear();
@@ -1928,7 +2335,7 @@ export class PendingBackstop {
   watch(key: string, status: string, queued: () => Promise<boolean | null>, noSession = false): void {
     const settled = status === "idle" || status === "done";
     // A bubble Claude Code's record proved is never the backstop's: no timer, no screen read for it.
-    const all = this.store.forPane(key).filter((item) => item.state === "sent" && item.proved !== true);
+    const all = this.store.forPane(key).filter((item) => item.state === "sent" && item.proved !== true && item.stopped !== true);
     if (all.length === 0) {
       this.stop(key);
       return;

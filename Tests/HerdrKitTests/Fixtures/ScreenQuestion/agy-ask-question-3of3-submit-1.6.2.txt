@@ -1,0 +1,40 @@
+? Which core features do you want to include in the
+initial version?
+? How should the app store and manage trip data?
+
+Question
+───────────────────────────────────────────────────────
+
+Question 3/3: How should the app store and manage trip
+data?
+
+> 1. (Recommended) Local storage (Browser localStorage
+/ SQLite / JSON) — This option stores all trip data
+directly on the user's device without needing a
+backend server or user accounts. It keeps the app
+fast, private, and simple to build for a small
+personal project.
+  2. Cloud database with auth (Supabase or Firebase) —
+This option syncs trip data to the cloud so users can
+access their plans from multiple devices. It also
+makes it easy to add user accounts and real-time
+collaboration later on.
+  3. Markdown or plain-text files — This option saves
+each trip as a human-readable file on disk that can
+be edited in any text editor. It is great for
+developers who want portable data that works with Git
+or tools like Obsidian.
+  4. In-memory / mock data only — This option uses
+temporary sample data that resets whenever the app is
+reloaded. It is useful if you only want to prototype
+the UI and interactions before deciding on a
+database.
+  5. REST or GraphQL API backend — This option sets up
+a dedicated server (such as Express or FastAPI) with
+its own database. It gives you full control over
+custom business logic, third-party API integrations,
+and data validation.
+  6. Write-in...
+
+  ↑/↓ Navigate · ← Back · enter Submit All · esc Skip
+esc to cancel              ⚑ 1 needs you · alt+[ agents

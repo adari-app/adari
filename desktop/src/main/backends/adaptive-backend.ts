@@ -136,6 +136,21 @@ export class AdaptiveMachineBackend implements HerdrHostBackend {
     return report;
   }
 
+  /** Pairing must never start a connection or prompt for a new host key. */
+  async execConnected(command: string, stdin: string): Promise<string | null> {
+    if (this.closed) return null;
+    if (this.activeBackend instanceof HerdrMachineBackend) {
+      return this.activeBackend.tui.execConnected(command, stdin);
+    }
+    if (this.executor.connectionEpoch() === null) return null;
+    const result = await this.executor.exec(command, 4000, 512, stdin);
+    return result.exitCode === 0 ? result.stdout : null;
+  }
+
+  watcherExecutor(): Pick<SshCommandExecutor, "exec"> {
+    return this.executor;
+  }
+
   private createHerdrBackend(): HerdrHostBackend {
     if (this.options.makeHerdr !== undefined) return this.options.makeHerdr();
     const baseOptions = this.options.herdrOptions ?? {};

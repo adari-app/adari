@@ -96,6 +96,15 @@ if (release) {
 }
 common.define.__ADARI_UPDATE_TEAM__ = JSON.stringify(signing === null ? "" : signing.team);
 
+// Keep the watcher's import.meta.url entry check intact. One dependency-free
+// module serves This Mac and is sent on stdin to paired SSH machines.
+await esbuild({
+  absWorkingDir: root,
+  entryPoints: ["src/main/push-watcher-host.ts"],
+  outfile: "dist/main/watcher.mjs",
+  platform: "node", target: "node22", format: "esm", bundle: true,
+});
+
 await esbuild({
   ...common,
   entryPoints: { main: "src/main/main.ts" },

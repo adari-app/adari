@@ -21,6 +21,7 @@ import { matchPrompt, readingForAgent, readingMatch, type PromptMatch } from "..
 import type { AnswerRequest, AnswerResult, PanePrompt } from "../src/shared/prompt/view";
 import type { SidebarRow } from "../src/shared/sidebar-model";
 import { F, L, Launch } from "./support/prompt-fixtures";
+import { shownScreens } from "./support/screen-fixtures";
 
 /** The reading main sends the page: the agent's own (Claude's plain "No" opens its field). */
 function matchPromptFor(text: string, pane: string, kind: string | null = "claude") {
@@ -176,12 +177,18 @@ describe("the box while the card shows", () => {
   });
 
   it("without one: says the agent is waiting on the question above, and a Send keeps the draft with that note", () => {
-    for (const reading of [matchPrompt(demoAskScreen, "w1:p1"), matchPrompt(F.working, "w1:p1"), null]) {
+    for (const reading of [matchPrompt(demoAskScreen, "w1:p1"), null]) {
       const box = boxAnswer({ asking: true, reading, kind: "claude", busy: false })!;
       expect(box.placeholder).toBe("Claude Code is waiting on the question above");
       expect(box.tell).toBeNull();
       expect(box.refusal("Use the internal testers", 0)).toBe("Not sent: Claude Code is waiting on the question above. The text is kept.");
     }
+  });
+
+  it("a question no reader knows: the note points at its card in Chat", () => {
+    const box = boxAnswer({ asking: true, reading: matchPrompt(F.unsupportedApproval, "w1:p1"), kind: "codex", busy: false })!;
+    expect(box.placeholder).toBe("Codex is waiting on the question above");
+    expect(box.refusal("CONFIRM", 0)).toBe("Not sent: Codex is asking a question. Answer it in the card in Chat, then send. The text is kept.");
   });
 });
 
@@ -321,13 +328,13 @@ describe("the card rendered", () => {
     expect(html).toContain('<div class="dl more">12 more lines</div>');
   });
 
-  it("unmatched: the lines and Answer in Terminal; before the first read: Reading the question", () => {
+  it("unmatched: the lines and Open Terminal; before the first read: Reading the question", () => {
     needsCards.receive([{ hostId: "box", paneId: "w1:p1", episode: "e1", incarnation: 1, connection: 1, epoch: 1, reading: { type: "unmatched", lines: ["Allow Codex to overwrite src/config.ts?", "Press enter to confirm or esc to cancel"] }, quiet: false, cleared: false }]);
     let html = render();
     expect(html).toContain('data-needs-card="unmatched"');
     expect(html).toContain("Claude Code needs you");
-    expect(html).toContain('<pre class="nc-lines">Allow Codex to overwrite src/config.ts?\nPress enter to confirm or esc to cancel</pre>');
-    expect(html).toContain("Answer in Terminal");
+    expect(shownScreens(html)).toEqual([["Allow Codex to overwrite src/config.ts?", "Press enter to confirm or esc to cancel"]]);
+    expect(html).toContain("Open Terminal");
     expect(html).not.toContain("nc-opt");
     needsCards.receive([]);
     html = render();

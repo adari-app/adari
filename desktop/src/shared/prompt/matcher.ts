@@ -101,6 +101,7 @@
 // row a supported agent draws).
 
 import { effortPattern, modelIdPatterns } from "../model-catalog";
+import { agyAskDialog, agyAskDialogCut, agyAskIsWhole, agyAskMatch, isAgyAskOwnHint, type AgyAskDialog } from "./agy-ask";
 import { cells, edgeFromColumns, fitsColumns, isCountdownSection, partText, rowsWithoutCountdown, rowWords, sameLetters, sameRows, widest, type WrapFrame, type WrapSection } from "./words";
 
 export { cells };
@@ -140,6 +141,8 @@ export interface PromptOption {
  * question (Return for the marked choice, the arrow then Return for the other).
  * `codexQuestion` is Codex 0.171.0's own question in Plan mode (its request_user_input tool; its digit alone, then
  * reads); `codexPlan` its "Implement this plan?" list after a plan (its digit alone, then reads).
+ * `agyQuestions` is Antigravity CLI 1.6.2's own question dialog (its `ask_question` tool): no options here, its own
+ * card answers it (agy-ask-drive.ts).
  */
 export type PromptKind =
   | "menu"
@@ -154,7 +157,8 @@ export type PromptKind =
   | "claudeBackgroundWork"
   | "agyAsk"
   | "agyTrust"
-  | "agySurvey";
+  | "agySurvey"
+  | "agyQuestions";
 
 /** The one context line under the question. */
 export type PromptContext =
@@ -219,6 +223,10 @@ export interface PromptMatch {
   readonly askHeader?: string;
   /** Codex's own question's header row ("Question 1/2 (2 unanswered)"), as numbers; absent elsewhere. */
   readonly codexProgress?: CodexQuestionProgress;
+  /** Codex answers this question by itself when the time is up: the card's line only, never part of the fingerprint. */
+  readonly codexCountdown?: CodexCountdown;
+  /** Some of the options are out of view; the ones here are the ones in view. */
+  readonly codexInView?: CodexOptionsInView;
   /**
    * The rows under Claude Code's "Switch model?" title, as one text: the cost row, a line break, the sentence (its
    * wrapped rows joined); absent elsewhere. The card's words only (the fingerprint keeps the rows and the same words).
@@ -229,6 +237,23 @@ export interface PromptMatch {
    * row Claude cut at the pane's edge ends in its "…"), blank rows left out; absent elsewhere. The card's words only.
    */
   readonly tasks?: readonly string[];
+  /** Antigravity CLI's question dialog as read, on its own kind (`agyQuestions`); absent elsewhere. */
+  readonly agyAsk?: AgyAskDialog;
+}
+
+/** The countdown in the header of a question Codex answers by itself (" · auto-resolves in 1m 00s"). */
+export interface CodexCountdown {
+  /** The time as Codex draws it ("1m 00s", "45s"); null when the pane's edge cut it. */
+  readonly left: string | null;
+}
+
+/** The options a question with more than fit offers: numbers `first` to `last` of the `total` Codex counts (its own last row too). */
+export interface CodexOptionsInView {
+  readonly first: number;
+  readonly last: number;
+  readonly total: number;
+  /** The last offered option is the last row drawn and more follow it: its description may go on out of view. */
+  readonly lastMayGoOn: boolean;
 }
 
 /** Where Codex's own question stands: question `index` of `total`, `unanswered` of them not answered yet. */
@@ -267,15 +292,22 @@ export type PromptReading =
    * buttons. `cut` when they end Claude's frame
    * read without its header. `agyTrace` when read on an agy pane whose
    * screen ends in one of agy's footers (agyTrace): one of its questions this
-   * cannot read.
+   * cannot read. `agyAsk` when that is Antigravity CLI's question dialog with
+   * some options scrolled out of view: its card shows only with the call on file.
    */
-  | { readonly type: "unmatched"; readonly lines: readonly string[]; readonly cut?: CutFrame; readonly agyTrace?: true };
+  | { readonly type: "unmatched"; readonly lines: readonly string[]; readonly cut?: CutFrame; readonly agyTrace?: true; readonly agyAsk?: AgyAskDialog };
 
 export function readingMatch(reading: PromptReading | null | undefined): PromptMatch | null {
   return reading?.type === "matched" ? reading.match : null;
 }
 
 /** The part of a fingerprint where two readings first differ (`fingerprintDifference`). */
+/** Antigravity CLI's question dialog as the reading shows it, whole or with options scrolled out of view; null for any other reading. */
+export function readingAgyAsk(reading: PromptReading | null | undefined): AgyAskDialog | null {
+  if (reading === null || reading === undefined) return null;
+  return (reading.type === "matched" ? reading.match.agyAsk : reading.agyAsk) ?? null;
+}
+
 export type FingerprintPart = "pane" | "question" | "body" | "options";
 
 /**
@@ -431,8 +463,11 @@ export function matchPrompt(text: string, paneID: string, agentKind: string | nu
     if (question !== null) return { type: "matched", match: question };
   }
   // Antigravity CLI's own questions: on an agy pane only, and nothing else there (below).
+  const agyAsked = kind === agyKind ? agyAskDialog(text) : null;
   if (kind === agyKind) {
-    const agy = agyQuestion(text, paneID);
+    // Its question dialog first; one with options out of view is unmatched, and says which dialog it is (below).
+    if (agyAsked !== null && agyAskIsWhole(agyAsked)) return { type: "matched", match: { ...agyAskMatch(agyAsked, paneID), agyAsk: agyAsked } };
+    const agy = agyAsked === null ? agyQuestion(text, paneID) : null;
     if (agy !== null) return { type: "matched", match: agy };
   }
   // Claude Code's question dialog and its "Switch model?" confirmation: on a Claude pane, or one whose agent is not
@@ -457,7 +492,9 @@ export function matchPrompt(text: string, paneID: string, agentKind: string | nu
     columns: fitsColumns(drawn, columns),
   };
   // On an agy pane agy's own reader is the only one: a screen it rejects is never a general menu or [y/N] card.
-  if (kind === agyKind) return { type: "unmatched", lines: tail(screen), ...(agyTrace(text) ? { agyTrace: true as const } : {}) };
+  if (kind === agyKind) {
+    return { type: "unmatched", lines: tail(screen), ...(agyTrace(text) ? { agyTrace: true as const } : {}), ...(agyAsked === null ? {} : { agyAsk: agyAsked }) };
+  }
   const menu = matchMenu(screen, paneID);
   if (menu !== null) return { type: "matched", match: menu };
   const yesNo = matchYesNo(screen, paneID);
@@ -1683,7 +1720,7 @@ function codexField(row: string, margin: number): { readonly index: number; read
 }
 
 /** The rows of a read as drawn: escapes removed, no-break spaces as spaces, trailing blanks dropped. */
-function drawnRows(text: string): string[] {
+export function drawnRows(text: string): string[] {
   return readRows(text).map((row) => dropTrailingBlanks(withoutEscapes(row).replace(/ /gu, " ")));
 }
 
@@ -2032,8 +2069,22 @@ export const codexQuestionFooters = {
   last: "tab to add notes | enter to submit all | ←/→ to navigate questions | esc to interrupt",
   only: "tab to add notes | enter to submit answer | esc to interrupt",
 } as const;
-/** Its header row: `Question N/M (K unanswered)`. Without the count (every question answered) it is not read. */
-const codexQuestionHeader = /^Question ([1-9][0-9]{0,2})\/([1-9][0-9]{0,2}) \(([1-9][0-9]{0,2}) unanswered\)$/u;
+/** Between two hints on one row; a row ends at one of these when the pane is too narrow for them all. */
+const codexHintSeparator = " | ";
+/** The hint that can stand where the first does. */
+const codexNavigateHints = ["←/→ to navigate questions", "⌃p / ⌃n change question"] as const;
+/**
+ * Its header row: `Question N/M (K unanswered)`, without the count once every question is answered, and what follows
+ * it on the row (a countdown, or a page of a question too long to show: that one is not read).
+ */
+const codexQuestionHeader = /^(Question ([1-9][0-9]{0,2})\/([1-9][0-9]{0,2})(?: \(([1-9][0-9]{0,2}) unanswered\))?)( ·.*)?$/u;
+/** The countdown as the header draws it after the count. */
+const codexCountdownHead = " · auto-resolves in ";
+const codexCountdownTime = /^(?:[1-9][0-9]*m [0-9]{2}s|[1-9]?[0-9]s)$/u;
+/** A countdown's time cut by the pane's edge. */
+const codexCountdownCut = /^[0-9]+(?:m(?: [0-9]{0,2})?)?$/u;
+/** Which option the footer says is marked, of how many, when some are out of view. */
+const codexOptionPosition = /^option ([1-9][0-9]{0,2})\/([1-9][0-9]{0,2})(?: \| (.*))?$/u;
 /** The row Codex adds under the asked options, in its words: the way out, never an answer the card sends. */
 export const codexOtherLabel = "None of the above";
 export const codexOtherDetail = "Optionally, add details in notes (tab)";
@@ -2132,22 +2183,216 @@ function codexListRows(rows: readonly string[], margin: number): CodexListEntry[
   return entries.map((entry) => ({ number: entry.number, marked: entry.marked, label: entry.label, detail: joinWrapped(entry.details), drawn: entry.drawn, column }));
 }
 
+/** Marks no word starts with: a row that opens with one goes on where the row before it was cut. */
+const codexClosingMarks = /^(?:[”’)\]}]|[,.;:!?](?:\s|$))/u;
+
 /**
- * A description's wrapped rows as the card shows them: joined by one blank, but with none after a row that ends in a
- * letter and a hyphen when the next starts with a letter (textwrap broke the word there: "general-" over "purpose").
- * Display only: what an answer is bound to is the fingerprint.
+ * A label's or a description's wrapped rows as the card shows them: joined by one blank, but with none after a row
+ * that ends in a letter and a hyphen or a slash when the next starts with a letter (textwrap broke the word there:
+ * "general-" over "purpose"), nor before a closing mark (a word longer than its column was cut before it; ".md" is no
+ * such mark). Display only: what an answer is bound to is the fingerprint.
  */
 function joinWrapped(rows: readonly string[]): string {
-  return rows.reduce((text, row) => (/\p{L}-$/u.test(text) && /^\p{L}/u.test(row) ? text + row : `${text} ${row}`));
+  return rows.reduce((text, row) => ((/\p{L}[-/]$/u.test(text) && /^\p{L}/u.test(row)) || codexClosingMarks.test(row) ? text + row : `${text} ${row}`));
 }
 
-/** The progress Codex's header row shows, at `margin`; null for any other row. */
-function codexQuestionProgress(row: string, margin: number): CodexQuestionProgress | null {
+/**
+ * The numbered rows as `codexListRows` reads them, with what only a narrow pane or a scrolled list draws: a label
+ * wrapped in its own column (its next rows five cells in, as Codex indents them), alone or beside its description's
+ * rows; and, `scrolled`, a list that does not start at 1. The description's column is the one cell every row agrees
+ * on; two that fit are null.
+ */
+interface CodexWrappedList {
+  readonly entries: readonly CodexListEntry[];
+  /** Each entry's label rows as drawn, the mark's cell blank, and its description's rows from their column. */
+  readonly parts: readonly { readonly label: readonly string[]; readonly detail: readonly string[] }[];
+  readonly labelWrapped: boolean;
+}
+
+/**
+ * The rows a question with wrapped labels is bound to: each label's, then its description's under its column, as a
+ * wide pane has them in order (drawn, the two stand side by side).
+ */
+function codexWrappedRows(list: CodexWrappedList): string[] {
+  const indent = " ".repeat(list.entries[0]?.column ?? 0);
+  return list.parts.flatMap((part) => [...part.label, ...part.detail.map((row) => indent + row)]);
+}
+
+function codexWrappedList(rows: readonly string[], margin: number, scrolled: boolean): CodexWrappedList | null {
+  const labelAt = margin + codexQuestionLabelAt;
+  const numbered = rows.map((row) => (leadingSpaces(row) >= margin ? codexQuestionRow.exec(row.slice(margin)) : null));
+  if ((numbered[0] ?? null) === null) return null;
+  const starts = rows.map((row) => descriptionStarts(row, labelAt));
+  // A column fits when every numbered row has its description there, and every other row is a label's next row, a
+  // description's, or both.
+  const fits = starts[0]!.filter((column) =>
+    rows.every((row, index) => {
+      if (numbered[index] !== null) return starts[index]!.includes(column);
+      const lead = leadingSpaces(row);
+      return lead === column || (lead === labelAt && (starts[index]!.includes(column) || widest([row]) <= column - 2));
+    }),
+  );
+  const labelWrapped = rows.some((row, index) => numbered[index] === null && leadingSpaces(row) === labelAt);
+  // The column stands right after the longest label, unless a label was too long for it (it wrapped) or the longest
+  // one may be out of view.
+  const columns = labelWrapped || scrolled ? fits : fits.filter((column) => rows.some((row) => widest([beforeCell(row, column)]) === column - 2));
+  if (columns.length !== 1) return null;
+  const column = columns[0]!;
+  const found: { number: number; marked: boolean; label: string[]; detail: string[]; drawn: string[] }[] = [];
+  for (const [index, row] of rows.entries()) {
+    const head = numbered[index]!;
+    const detail = head !== null || leadingSpaces(row) === column || starts[index]!.includes(column) ? trimWhitespace(fromCell(row, column)) : null;
+    if (head !== null) {
+      if (detail === null || detail === "") return null;
+      const drawn = `${row.slice(0, margin)} ${row.slice(margin + 1)}`;
+      found.push({ number: Number(head[2]), marked: head[1] === "›", label: [beforeCell(drawn, column)], detail: [detail], drawn: [drawn] });
+      continue;
+    }
+    const last = found.at(-1)!;
+    if (leadingSpaces(row) === labelAt) {
+      // A label's rows follow one another: none after a row without one.
+      if (last.label.length !== last.drawn.length) return null;
+      last.label.push(beforeCell(row, column));
+    }
+    if (detail !== null) {
+      if (last.detail.length !== last.drawn.length) return null;
+      last.detail.push(detail);
+    }
+    last.drawn.push(row);
+  }
+  const start = found[0]!.number;
+  if ((!scrolled && start !== 1) || found.some((entry, at) => entry.number !== start + at)) return null;
+  // A label's column ends two cells before the description's: its rows' ends are told by that edge.
+  const frame: WrapFrame = { style: "textwrap", low: column - 2, high: column - 2 };
+  const entries: CodexListEntry[] = [];
+  for (const entry of found) {
+    const pieces = entry.label.map((row) => trimWhitespace(row.slice(labelAt)));
+    if (pieces.some((piece) => piece === "" || /\s{2}/u.test(piece))) return null;
+    const prefix = `${entry.number}. `;
+    const told = partText([{ rows: entry.label, next: labelAt, lines: false }], frame);
+    entries.push({
+      number: entry.number,
+      marked: entry.marked,
+      label: told?.startsWith(prefix) === true ? told.slice(prefix.length) : joinWrapped(pieces),
+      detail: joinWrapped(entry.detail),
+      drawn: entry.drawn,
+      column,
+    });
+  }
+  return { entries, parts: found.map(({ label, detail }) => ({ label, detail })), labelWrapped };
+}
+
+/**
+ * The options' text of a list whose labels wrap, as a pane wide enough for them draws it: each label whole, padded to
+ * one column, then its description; null when a row's end is not told.
+ */
+function codexWrappedWords(list: CodexWrappedList, margin: number, frame: WrapFrame): string | null {
+  const column = list.entries[0]!.column;
+  const labels: WrapFrame = { style: "textwrap", low: column - 2, high: column - 2 };
+  const indent = " ".repeat(column);
+  const rows: { label: string; detail: string }[] = [];
+  for (const part of list.parts) {
+    const label = partText([{ rows: part.label, next: margin + codexQuestionLabelAt, lines: false }], labels);
+    // Codex's own last row is known word for word, however it wraps.
+    const detail = partText([{ rows: part.detail.map((row) => indent + row), next: column, lines: false }], frame, (text) => text === codexOtherDetail);
+    if (label === null || detail === null) return null;
+    rows.push({ label, detail });
+  }
+  const most = widest(rows.map((row) => row.label));
+  return rows.map((row) => row.label + " ".repeat(most - widest([row.label]) + 2) + row.detail).join("\n");
+}
+
+/** What Codex's header row says. */
+interface CodexHeader {
+  readonly progress: CodexQuestionProgress;
+  /** The row without its countdown: what the question is bound to. */
+  readonly row: string;
+  readonly countdown: CodexCountdown | null;
+}
+
+/**
+ * Codex's header row at `margin`, `others` the rest of its frame's rows (none reaches past a row the pane's edge cut);
+ * null for any other row, one that also names a page (part of the question is out of view) included.
+ */
+function codexHeader(row: string, margin: number, others: readonly string[]): CodexHeader | null {
   if (leadingSpaces(row) !== margin) return null;
   const found = codexQuestionHeader.exec(row.slice(margin));
   if (found === null) return null;
-  const progress = { index: Number(found[1]), total: Number(found[2]), unanswered: Number(found[3]) };
-  return progress.index > progress.total || progress.unanswered > progress.total ? null : progress;
+  const progress = { index: Number(found[2]), total: Number(found[3]), unanswered: Number(found[4] ?? 0) };
+  if (progress.index > progress.total || progress.unanswered > progress.total) return null;
+  let countdown: CodexCountdown | null = null;
+  const rest = found[5];
+  if (rest !== undefined) {
+    const time = rest.startsWith(codexCountdownHead) ? rest.slice(codexCountdownHead.length) : null;
+    if (time !== null && codexCountdownTime.test(time)) {
+      countdown = { left: time };
+    } else {
+      // Cut at the pane's edge: at least its first letter (a page's "· p" starts otherwise), and no row of the frame
+      // goes further (the read drops one blank at the cut).
+      const cut = time === null ? codexCountdownHead.startsWith(rest) && rest.length > " · ".length : codexCountdownCut.test(time);
+      if (!cut || widest(others) > widest([row]) + 1) return null;
+      countdown = { left: null };
+    }
+  }
+  return { progress, row: row.slice(0, margin) + found[1]!, countdown };
+}
+
+/** The hints as Codex lays them out in `width` cells (footer_hint.rs `wrap_hint_rows`): as many as fit on each row, never one split. */
+function codexFooterRows(hints: readonly string[], width: number): string[] {
+  const rows: string[] = [];
+  for (const hint of hints) {
+    const joined = rows.length === 0 ? null : rows.at(-1)! + codexHintSeparator + hint;
+    if (joined !== null && widest([joined]) <= width) rows[rows.length - 1] = joined;
+    else rows.push(hint);
+  }
+  return rows;
+}
+
+/**
+ * Whether `rows` (from the margin) are the footer of a question at `progress`, at some width: every hint in Codex's
+ * order. With `position` ("option 4/5") Codex gives the footer only the rows it needs without it, so the last row may
+ * be missing, never the hint that says what Enter does.
+ */
+function codexFooterFits(rows: readonly string[], progress: CodexQuestionProgress, position: string | null): boolean {
+  const whole = codexQuestionFooter(progress);
+  const low = widest(rows);
+  for (const navigate of codexNavigateHints) {
+    const hints = whole.replace(codexNavigateHints[0], navigate).split(codexHintSeparator);
+    const drawn = position === null ? hints : [position, ...hints];
+    // Past the width of every hint on one row nothing changes.
+    const high = Math.max(low, widest([drawn.join(codexHintSeparator)]));
+    for (let width = low; width <= high; width += 1) {
+      const all = codexFooterRows(drawn, width);
+      if (sameRows(rows, all)) return true;
+      if (position === null) continue;
+      const kept = all.slice(0, codexFooterRows(hints, width).length);
+      if (sameRows(rows, kept) && kept.some((row) => row.includes(hints[1]!))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether the label of the last option drawn (`rows`, its label's) may have more rows out of view. Not when a row of
+ * its description alone follows it, nor when the list's column is short of the most Codex gives labels (seven tenths
+ * of the width between its margins): then every label fits on one row.
+ */
+function codexLabelMayGoOn(rows: readonly string[], entry: CodexListEntry, margin: number, columns: number | null): boolean {
+  if (rows.length < entry.drawn.length) return false;
+  return columns === null || entry.column - margin >= Math.floor(((columns - 2 * margin) * 7) / 10);
+}
+
+/** A list's rows as the card's options: each answer is the row's own digit alone. */
+function codexListOptions(entries: readonly CodexListEntry[]): PromptOption[] {
+  return entries.map((entry) => ({
+    key: String(entry.number),
+    label: entry.label,
+    ...(entry.detail === "" ? {} : { detail: entry.detail }),
+    isReturnDefault: entry.marked,
+    isSessionWide: false,
+    opensComposer: false,
+    keys: [String(entry.number)],
+  }));
 }
 
 /** The footer a question at `progress` draws. */
@@ -2171,20 +2416,27 @@ function codexQuestionFooter(progress: CodexQuestionProgress): string {
  *
  *       tab to add notes | enter to submit answer | ←/→ to navigate questions | esc to interrupt
  *
- * Read from the bottom: the footer the last row with words, exactly the one its header calls for (a question before
- * the last, the last of several, or one alone: `codexQuestionFooters`); one blank row over it; one block of numbered
- * rows (`codexListRows`): at least two asked options and Codex's own last row (`None of the above` and its words), nine
+ * Read from the bottom: the footer the last rows with words, exactly the hints its header calls for (a question before
+ * the last, the last of several, or one alone: `codexQuestionFooters`), wrapped as Codex wraps them
+ * (`codexFooterRows`); one blank row over it; one block of numbered rows (`codexListRows`; on a narrow pane with its
+ * labels wrapped, `codexWrappedList`): at least two asked options and Codex's own last row (`None of the above` and its words), nine
  * rows at most, exactly one marked `›`; one blank row; the question's rows (none indented, at least one); the header
- * row `Question N/M (K unanswered)` right above them (N and K at most M); and over it a blank row (Codex's menu
- * padding: a read that starts at the header may have cut it). The notes row open (its footer is another), a header
- * cut off, a tenth row, no options, a footer that is not one of these, anything else in these rows: null.
+ * row `Question N/M (K unanswered)` right above them (N and K at most M; without the count once every question is
+ * answered; with a countdown after it when Codex answers by itself, `codexCountdown`); and over it a blank row
+ * (Codex's menu padding: a read that starts at the header may have cut it). The notes row open (its footer is
+ * another), a header cut off, a page of a longer question, a tenth row, no options, a footer that is not one of
+ * these, anything else in these rows: null.
+ *
+ * Options out of view (the footer starts "option 4/5", 4 the marked one): the rows in view, numbered without a gap,
+ * and only those are options here (`codexInView`). The last one drawn is left out when its label may go on under the
+ * edge.
  *
  * The match: the question (its rows joined by one blank), the asked options with their labels as Codex wrote them
  * ("(Recommended)" kept) and their descriptions, and the header's numbers (`codexProgress`); Codex's own last row is
  * never an option (the card's way out is the Terminal, where notes are typed). Each option's answer is its digit
- * alone (a digit chooses it and moves on, or submits on the last question). The fingerprint: the header row and the
- * question's rows (body), every numbered row and its description's rows (Codex's own last row too), as drawn, the
- * mark's cell blank.
+ * alone (a digit chooses it and moves on, or submits on the last question). The fingerprint: the header row without
+ * its countdown and the question's rows (body), every numbered row in view and its description's rows (Codex's own
+ * last row too), as drawn, the mark's cell blank (labels that wrap: `codexWrappedRows`).
  */
 export function codexQuestion(text: string, paneID: string, columns: number | null = null): PromptMatch | null {
   const rows = drawnRows(text);
@@ -2192,55 +2444,77 @@ export function codexQuestion(text: string, paneID: string, columns: number | nu
   while (end >= 0 && rows[end] === "") end -= 1;
   if (end < 6) return null;
   const margin = leadingSpaces(rows[end]!);
-  const footer = rows[end]!.slice(margin);
-  if (!Object.values(codexQuestionFooters).includes(footer as never)) return null;
-  // One blank row over the footer, then the numbered rows up to one blank row.
-  if (rows[end - 1] !== "") return null;
-  const last = end - 2;
+  let footerTop = end;
+  while (footerTop > 0 && rows[footerTop - 1] !== "") footerTop -= 1;
+  if (footerTop < 6 || rows.slice(footerTop, end + 1).some((row) => leadingSpaces(row) !== margin)) return null;
+  const footer = rows.slice(footerTop, end + 1).map((row) => row.slice(margin));
+  // "option 4/5" before the hints: some options are out of view.
+  const placed = codexOptionPosition.exec(footer[0]!);
+  const position = placed === null ? null : { text: `option ${placed[1]}/${placed[2]}`, marked: Number(placed[1]), total: Number(placed[2]) };
+  // One blank row over the footer, then the numbered rows up to a blank row.
+  const last = footerTop - 2;
   if (rows[last] === "") return null;
   let top = last;
   while (top > 0 && rows[top - 1] !== "") top -= 1;
-  const entries = codexListRows(rows.slice(top, last + 1), margin);
-  if (entries === null || entries.length < 3 || entries.length > codexQuestionRowLimit) return null;
-  const other = entries.at(-1)!;
-  if (other.label !== codexOtherLabel || other.detail !== codexOtherDetail) return null;
-  if (entries.filter((entry) => entry.marked).length !== 1) return null;
-  // Over the options: one blank row, the question's rows, the header right above them, a blank row over it.
-  const questionEnd = top - 2;
+  // Over the options: one blank row (more over a scrolled list that ends early), the question's rows, the header right
+  // above them, a blank row over it.
+  let questionEnd = top - 2;
+  if (position !== null) while (questionEnd >= 0 && rows[questionEnd] === "") questionEnd -= 1;
   if (questionEnd < 0 || rows[top - 1] !== "" || rows[questionEnd] === "") return null;
   let headerRow = questionEnd;
-  while (headerRow >= 0 && rows[headerRow] !== "" && codexQuestionProgress(rows[headerRow]!, margin) === null) headerRow -= 1;
-  if (headerRow < 1 || headerRow === questionEnd || rows[headerRow] === "" || rows[headerRow - 1] !== "") return null;
-  const progress = codexQuestionProgress(rows[headerRow]!, margin)!;
-  if (footer !== codexQuestionFooter(progress)) return null;
+  while (headerRow > 0 && rows[headerRow - 1] !== "") headerRow -= 1;
+  if (headerRow < 1 || headerRow === questionEnd) return null;
+  const header = codexHeader(rows[headerRow]!, margin, rows.slice(headerRow + 1, end + 1));
+  if (header === null || !codexFooterFits(footer, header.progress, position?.text ?? null)) return null;
   const questionRows = rows.slice(headerRow + 1, questionEnd + 1);
   if (questionRows.some((row) => leadingSpaces(row) !== margin)) return null;
+
+  const block = rows.slice(top, last + 1);
+  const whole = position === null ? codexListRows(block, margin) : null;
+  const wrapped = whole === null ? codexWrappedList(block, margin, position !== null) : null;
+  const entries = whole ?? wrapped?.entries ?? null;
+  if (entries === null || entries.filter((entry) => entry.marked).length !== 1) return null;
+  const bottom = entries.at(-1)!;
+  const fitted = fitsColumns(rows, columns);
+  let offered = entries.slice(0, -1);
+  let inView: CodexOptionsInView | null = null;
+  if (position === null) {
+    if (entries.length < 3 || entries.length > codexQuestionRowLimit) return null;
+    if (bottom.label !== codexOtherLabel || bottom.detail !== codexOtherDetail) return null;
+  } else {
+    if (position.total < 3 || position.total > codexQuestionRowLimit || bottom.number > position.total) return null;
+    if (entries.find((entry) => entry.marked)!.number !== position.marked) return null;
+    // Codex keeps the marked option whole when it has the room; the last one drawn may be cut under any other.
+    const bottomWhole = bottom.marked && entries.length > 1;
+    if (bottom.number === position.total) {
+      const isOwn = (drawn: string, words: string): boolean => drawn === words || (!bottomWhole && words.startsWith(drawn));
+      if (!isOwn(bottom.label, codexOtherLabel) || !isOwn(bottom.detail, codexOtherDetail)) return null;
+    } else if (bottomWhole || !codexLabelMayGoOn(wrapped!.parts.at(-1)!.label, bottom, margin, fitted)) {
+      offered = [...entries];
+    }
+    if (offered.length === 0) return null;
+    const to = offered.at(-1)!.number;
+    inView = { first: offered[0]!.number, last: to, total: position.total, lastMayGoOn: !bottomWhole && to === bottom.number };
+  }
   const question = questionRows.map(trimWhitespace).join(" ");
-  const asked = entries.slice(0, -1);
+  // The countdown is left out before anything is measured: it changes each second, the question does not.
+  const reflowed = wrapped?.labelWrapped === true ? wrapped : null;
   return {
     kind: "codexQuestion",
     question,
-    options: asked.map(
-      (entry): PromptOption => ({
-        key: String(entry.number),
-        label: entry.label,
-        detail: entry.detail,
-        isReturnDefault: entry.marked,
-        isSessionWide: false,
-        opensComposer: false,
-        keys: [String(entry.number)],
-      }),
-    ),
+    options: codexListOptions(offered),
     context: null,
     fingerprint: {
       rules: fingerprintRules,
       paneID,
       question,
-      body: [rows[headerRow]!, ...questionRows],
-      options: entries.flatMap((entry) => entry.drawn),
-      words: codexListWords(rows.slice(headerRow, end + 1), [rows[headerRow]!], questionRows, entries, margin, fitsColumns(rows, columns)),
+      body: [header.row, ...questionRows],
+      options: reflowed === null ? entries.flatMap((entry) => entry.drawn) : codexWrappedRows(reflowed),
+      words: codexListWords([header.row, ...rows.slice(headerRow + 1, end + 1)], [header.row], questionRows, entries, margin, fitted, reflowed),
     },
-    codexProgress: progress,
+    codexProgress: header.progress,
+    ...(header.countdown === null ? {} : { codexCountdown: header.countdown }),
+    ...(inView === null ? {} : { codexInView: inView }),
   };
 }
 
@@ -2249,7 +2523,8 @@ export function codexQuestion(text: string, paneID: string, columns: number | nu
  * its widest row (`frameRows`, from the header or title to the footer), and with the pane's width the screen was read
  * at, at most that and at least two cells short of it (as Codex's other frames: the samples' edge is the 120-column
  * pane's less two). Its rows wrap as textwrap wraps them. The question (its own text may hold line breaks); the
- * header or title row and the question (the body); each numbered row, its description's rows under its column.
+ * header or title row and the question (the body); each numbered row, its description's rows under its column
+ * (`wrapped`, a list whose labels wrap: as a wide pane draws it, `codexWrappedWords`).
  */
 function codexListWords(
   frameRows: readonly string[],
@@ -2258,21 +2533,30 @@ function codexListWords(
   entries: readonly CodexListEntry[],
   margin: number,
   columns: number | null,
+  wrapped: CodexWrappedList | null = null,
 ): FingerprintWords {
   const frame = edgeFromColumns({ style: "textwrap", low: widest(frameRows), high: null }, columns, codexEdgeMargin);
   const question: WrapSection = { rows: questionRows, next: margin, lines: true };
   // The plan's title is its question and its whole body: one section, not two.
   const parts: WrapSection[] = head === questionRows ? [question] : [{ rows: head, next: margin, lines: false }, question];
   const options = entries.map((entry): WrapSection => ({ rows: entry.drawn, next: entry.column, lines: false }));
-  return { ...questionWords([question], frame), body: partText(parts, frame), options: partText(options, frame) };
+  return {
+    ...questionWords([question], frame),
+    body: partText(parts, frame),
+    options: wrapped === null ? partText(options, frame) : codexWrappedWords(wrapped, margin, frame),
+  };
 }
 
-/** A row of Codex's own question, trimmed: its header row, its own last row, or one of its footers (the notes one too). */
+/**
+ * A row of Codex's own question, trimmed: its header row (a countdown or a page after it too), its own last row (its
+ * words may wrap), or a hint of its footers (the notes one too).
+ */
 const codexQuestionTraceRow = new RegExp(
   [
-    String.raw`^Question [0-9]+\/[0-9]+(?: \([0-9]+ unanswered\))?$`,
-    String.raw`^(?:› )?[0-9]+\. None of the above +Optionally, add details in notes \(tab\)$`,
+    String.raw`^Question [0-9]+\/[0-9]+(?: \([0-9]+ unanswered\))?(?: ·.*)?$`,
+    String.raw`^(?:› )?[0-9]+\. None of the above +Optionally,`,
     String.raw`navigate questions`,
+    String.raw`^option [0-9]+\/[0-9]+(?: \||$)`,
     String.raw`^tab (?:or esc )?to (?:add|clear) notes`,
     String.raw`enter to submit (?:answer|all)`,
     // Its confirmation when the last question's answer leaves another unanswered (request_user_input/mod.rs).
@@ -2293,13 +2577,13 @@ export function codexQuestionTrace(text: string): boolean {
 
 /**
  * Whether `now` is the question that follows the answered one: question N+1 of the same M, with one fewer
- * unanswered. What Codex shows after a digit on a question that is not the last (question-long-2of2-after-digit).
+ * unanswered (none still, when every question had an answer and the person went back to change one). What Codex shows after a digit on a question that is not the last (question-long-2of2-after-digit).
  */
 export function codexQuestionNext(answered: PromptMatch, now: PromptMatch): boolean {
   const before = answered.codexProgress;
   const after = now.codexProgress;
   if (answered.kind !== "codexQuestion" || now.kind !== "codexQuestion" || before === undefined || after === undefined) return false;
-  return after.total === before.total && after.index === before.index + 1 && after.unanswered === before.unanswered - 1;
+  return after.total === before.total && after.index === before.index + 1 && after.unanswered === Math.max(0, before.unanswered - 1);
 }
 
 /** The footer under Codex's selection lists (its permissions list too), compared whole (collapsed, lowercased). */
@@ -2312,8 +2596,33 @@ export const codexPlanRows: readonly { readonly label: string; readonly detail: 
   { label: "Yes, clear context and implement", detail: /^(?:Start a fresh thread \(current context: [^()]+\)|Fresh thread with this plan)$/u },
   { label: "No, stay in Plan mode", detail: /^Continue planning with the model$/u },
 ];
+/**
+ * The narrowest pane Codex draws their descriptions on: under it fewer than 24 cells are left beside the labels, and
+ * its pickers then leave them out (bottom_pane/picker_presets.rs, 0.171.0 and 0.179.0).
+ */
+const codexPlanDescribedFrom = 63;
 /** Blank rows Codex draws between the title and the rows (two at 120 columns); more is not its frame. */
 const codexPlanGap = 2;
+
+/** The three rows with their descriptions, both in Codex's words. */
+function codexPlanDescribed(rows: readonly string[], margin: number): CodexListEntry[] | null {
+  const entries = codexListRows(rows, margin);
+  if (entries === null || entries.length !== codexPlanRows.length) return null;
+  return entries.every((entry, at) => entry.label === codexPlanRows[at]!.label && codexPlanRows[at]!.detail.test(entry.detail)) ? entries : null;
+}
+
+/** The three rows as a narrow pane has them: Codex's labels whole, one row each, nothing after them. */
+function codexPlanLabels(rows: readonly string[], margin: number): CodexListEntry[] | null {
+  if (rows.length !== codexPlanRows.length) return null;
+  const entries: CodexListEntry[] = [];
+  for (const [index, row] of rows.entries()) {
+    const { label } = codexPlanRows[index]!;
+    const text = row.slice(margin);
+    if (text !== `› ${index + 1}. ${label}` && text !== `  ${index + 1}. ${label}`) return null;
+    entries.push({ number: index + 1, marked: text.startsWith("›"), label, detail: "", drawn: [`${row.slice(0, margin)} ${text.slice(1)}`], column: margin + codexQuestionLabelAt });
+  }
+  return entries;
+}
 
 /**
  * Codex 0.171.0's question after a plan in Plan mode (chatwidget/plan_implementation.rs, a selection list) at the
@@ -2332,7 +2641,8 @@ const codexPlanGap = 2;
  * the three rows numbered 1 to 3 (`codexListRows`, from the screen's margin), Codex's labels in its order and its
  * descriptions (the second's context use any words in its brackets), exactly one marked `›`; one or two blank rows;
  * the title, exactly `Implement this plan?`; and over it a blank row. A row disabled by Codex is drawn without its
- * number, so all three numbered means each digit picks its own row. Anything else (the permissions list and every
+ * number, so all three numbered means each digit picks its own row. On a pane too narrow for the descriptions Codex
+ * draws none: there the three labels alone (`codexPlanLabels`), never on a pane that has the room. Anything else (the permissions list and every
  * other list under this footer, a word different, the title cut off): null.
  *
  * Each option's answer is its digit alone: the list's own number keys choose the row and accept it (as mode-pick.ts
@@ -2350,10 +2660,11 @@ export function codexPlan(text: string, paneID: string, columns: number | null =
   while (top > 0 && rows[top - 1] !== "") top -= 1;
   const block = rows.slice(top, last + 1);
   // The list's margin: the marked row's (every other row has the mark's blank cell and a blank more, or is deeper).
-  const entries = codexListRows(block, Math.min(...block.map(leadingSpaces)));
-  if (entries === null || entries.length !== codexPlanRows.length) return null;
-  if (entries.some((entry, at) => entry.label !== codexPlanRows[at]!.label || !codexPlanRows[at]!.detail.test(entry.detail))) return null;
-  if (entries.filter((entry) => entry.marked).length !== 1) return null;
+  const margin = Math.min(...block.map(leadingSpaces));
+  const fitted = fitsColumns(rows, columns);
+  const isNarrow = (fitted ?? widest(rows)) < codexPlanDescribedFrom;
+  const entries = codexPlanDescribed(block, margin) ?? (isNarrow ? codexPlanLabels(block, margin) : null);
+  if (entries === null || entries.filter((entry) => entry.marked).length !== 1) return null;
   // The title over one or two blank rows, and a blank row over it.
   let title = top - 1;
   while (title >= 0 && rows[title] === "") title -= 1;
@@ -2363,17 +2674,7 @@ export function codexPlan(text: string, paneID: string, columns: number | null =
   return {
     kind: "codexPlan",
     question: codexPlanTitle,
-    options: entries.map(
-      (entry): PromptOption => ({
-        key: String(entry.number),
-        label: entry.label,
-        detail: entry.detail,
-        isReturnDefault: entry.marked,
-        isSessionWide: false,
-        opensComposer: false,
-        keys: [String(entry.number)],
-      }),
-    ),
+    options: codexListOptions(entries),
     context: null,
     fingerprint: {
       rules: fingerprintRules,
@@ -2381,7 +2682,7 @@ export function codexPlan(text: string, paneID: string, columns: number | null =
       question: codexPlanTitle,
       body: [rows[title]!],
       options: entries.flatMap((entry) => entry.drawn),
-      words: codexListWords(rows.slice(title, end + 1), titleRows, titleRows, entries, leadingSpaces(rows[title]!), fitsColumns(rows, columns)),
+      words: codexListWords(rows.slice(title, end + 1), titleRows, titleRows, entries, leadingSpaces(rows[title]!), fitted),
     },
   };
 }
@@ -3242,6 +3543,18 @@ function isAgyModeWords(text: string): boolean {
   }
   return core.every((part) => agyModeSegment.test(part));
 }
+/**
+ * What CLI 1.6.2 draws at the last row's right end in place of the mode line while an agent of its waits ("⚑ 1 needs
+ * you · alt+[ agents", read live); a narrow pane may cut its end.
+ */
+function isAgyNeedsYou(text: string): boolean {
+  const more = /^\u2691 \d+ needs? you(.*)$/u.exec(text)?.[1];
+  return more !== undefined && " \u00b7 alt+[ agents".startsWith(more.endsWith("…") ? more.slice(0, -1) : more);
+}
+/** The right end of a question's last row: the mode line, or the count of agents that need you. */
+const isAgyLastRowTail = (text: string): boolean => isAgyModeWords(text) || isAgyNeedsYou(text);
+/** A last row's width in cells, its flag (`⚑`) the one cell the CLI draws it in. */
+const agyLastRowCells = (row: string): number => cells(row) - [...row].filter((character) => character === "\u2691").length;
 /** A choice row of the trust question: the marker's cell (`>` or blank), a space, the words. */
 const agyTrustChoice = /^([> ]) (\S.*)$/u;
 /** A numbered choice row of a permission question: the marker's cell, a space, the digit, `. `, the words. */
@@ -3257,7 +3570,7 @@ const agyAskWrapped = /^ {2,8}(\S.*)$/u;
 /** Maximum wrapped continuation rows under a single numbered Antigravity CLI choice (bounded within the 200-row read). */
 const agyAskMaxWrapped = 160;
 /** The hint prefix shared by Antigravity CLI's question footers, lowercased. */
-const agyNavigatePrefix = "↑/↓ navigate";
+export const agyNavigatePrefix = "↑/↓ navigate";
 /** Hint words that belong to open views and selection lists rather than answerable questions. */
 const agyNonQuestionHint = /\b(?:esc close|enter select)\b/u;
 /** Hint words that indicate Enter confirms the currently highlighted interactive choice. */
@@ -3390,7 +3703,7 @@ function agyOwnLine(row: string): boolean {
 }
 
 /** The last non-blank row at or above `from` (-1: none). */
-function lastWords(rows: readonly string[], from: number): number {
+export function lastWords(rows: readonly string[], from: number): number {
   let index = from;
   while (index >= 0 && trimWhitespace(rows[index]!) === "") index -= 1;
   return index;
@@ -3429,7 +3742,7 @@ export function agyTrust(text: string, paneID: string): PromptMatch | null {
   const rows = drawnRows(text);
   const raw = rawRows(text);
   const mode = lastWords(rows, rows.length - 1);
-  if (mode < 0 || !isAgyModeWords(trimWhitespace(rows[mode]!))) return null;
+  if (mode < 0 || !isAgyLastRowTail(trimWhitespace(rows[mode]!))) return null;
   const footer = lastWords(rows, mode - 1);
   if (footer < 0 || normalisedLower(collapse(trimWhitespace(rows[footer]!))) !== agyTrustFooter) return null;
   const second = lastWords(rows, footer - 1);
@@ -3455,7 +3768,7 @@ export function agyTrust(text: string, paneID: string): PromptMatch | null {
   // row that wraps short of the screen's right edge (the mode line's end) could be read two ways: unmatched.
   const pathRows = raw.slice(pathStart, pathEnd + 1);
   if (pathRows.some((row) => /^\s|\s$/u.test(row))) return null;
-  const width = cells(rows[mode]!);
+  const width = agyLastRowCells(rows[mode]!);
   if (pathRows.slice(0, -1).some((row) => cells(row) !== width)) return null;
   const path = pathRows.join("");
   if (!path.startsWith("/") && !path.startsWith("~")) return null;
@@ -3593,7 +3906,7 @@ function agyFrameRule(rows: readonly string[], bottom: AgyAskBottom): AgyFrameRu
   let qualifying: number[];
   if (bottom.cancelTail !== null) {
     const cancelText = bottom.hasCancelPrefix ? trimWhitespace(rows[bottom.cancelRow]!) : rows[bottom.cancelRow]!;
-    const cancelWidth = cells(cancelText);
+    const cancelWidth = agyLastRowCells(cancelText);
     const afterHead = bottom.hasCancelPrefix ? cancelText.slice("esc to cancel".length) : "";
     const gap = bottom.hasCancelPrefix ? afterHead.length - afterHead.replace(/^ +/u, "").length : 3;
     if (gap >= 3 || allRules.some((i) => ruleWidth(i) >= cancelWidth)) {
@@ -3628,7 +3941,7 @@ interface AgyAskFooterAnchor {
 }
 
 /** Validates the cancel/mode row and hint row at the bottom of `rows`, shared by `agyAskBottom` and `agyAskClippedBottom`. */
-function agyAskFooterAnchor(rows: readonly string[]): AgyAskFooterAnchor | null {
+export function agyAskFooterAnchor(rows: readonly string[]): AgyAskFooterAnchor | null {
   const cancel = lastWords(rows, rows.length - 1);
   if (cancel < 0) return null;
   const cancelTrim = trimWhitespace(rows[cancel]!);
@@ -3638,11 +3951,11 @@ function agyAskFooterAnchor(rows: readonly string[]): AgyAskFooterAnchor | null 
   let footerRow = -1;
   if (cancelMatch !== null) {
     const tail = cancelMatch[1];
-    if (tail !== undefined && !isAgyModeWords(tail)) return null;
+    if (tail !== undefined && !isAgyLastRowTail(tail)) return null;
     hasCancelPrefix = true;
     cancelTail = tail ?? null;
     footerRow = cancel - 1;
-  } else if (isAgyModeWords(cancelTrim)) {
+  } else if (isAgyLastRowTail(cancelTrim)) {
     cancelTail = cancelTrim;
     footerRow = lastWords(rows, cancel - 1);
   } else {
@@ -3818,6 +4131,8 @@ function agyAskBottom(rows: readonly string[], raw: readonly string[]): AgyAskBo
  * where the marker sits. On an agy pane nothing else reads the screen (matchPrompt): a frame this rejects is unmatched.
  */
 export function agyAsk(text: string, paneID: string): PromptMatch | null {
+  // Its question dialog is never one to answer with a digit alone (agy-ask.ts reads it).
+  if (agyAskDialog(text) !== null) return null;
   const rows = drawnRows(text);
   const raw = rawRows(text);
   const bottom = agyAskBottom(rows, raw);
@@ -4053,6 +4368,7 @@ function agyAskClippedBottom(rows: readonly string[]): boolean {
  */
 export function agyAskCut(text: string): boolean {
   const rows = drawnRows(text);
+  if (agyAskDialogCut(rows)) return true;
   const bottom = agyAskBottom(rows, rawRows(text));
   if (bottom !== null) return agyFrameRule(rows, bottom).kind === "cut";
   return agyAskClippedBottom(rows);
@@ -4093,7 +4409,7 @@ export function agySurvey(text: string, paneID: string): PromptMatch | null {
   if (last < 0) return null;
   const shortcuts = agyShortcutsRow.exec(trimWhitespace(rows[last]!));
   if (shortcuts === null) return null;
-  if (shortcuts[1] !== undefined && !isAgyModeWords(shortcuts[1])) return null;
+  if (shortcuts[1] !== undefined && !isAgyLastRowTail(shortcuts[1])) return null;
   const choicesRow = lastWords(rows, last - 1);
   if (choicesRow < 0 || !agySurveyChoicesRow.test(trimWhitespace(rows[choicesRow]!))) return null;
   const questionRow = lastWords(rows, choicesRow - 1);
@@ -4136,5 +4452,5 @@ export function agyTrace(text: string): boolean {
   const rows = drawnRows(text)
     .map((row) => normalisedLower(collapse(trimWhitespace(row))))
     .filter((row) => row !== "");
-  return rows.slice(-3).some((row) => row === agyTrustFooter || row === agyCommandFooter || row === agyFileFooter || isAgyAskFooter(row));
+  return rows.slice(-3).some((row) => row === agyTrustFooter || row === agyCommandFooter || row === agyFileFooter || isAgyAskFooter(row) || isAgyAskOwnHint(row));
 }

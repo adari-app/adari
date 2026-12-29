@@ -647,16 +647,23 @@ describe("a gesture's ownership ends with the navigation", () => {
     });
   }
 
-  it("our own re-pin (a reply landing) ends a wheel tick's window that stayed inside the band", () => {
+  it("a reply landing in a wheel tick's window inside the band waits; the next one after it goes to the end, and the tick owns nothing more", () => {
     const now = clock(1_000);
     const c = chat({ timeline: fixed() });
+    const lands = (count: number): void => {
+      c.scroll.rows = count * itemHeight;
+      // The layout effect's pin (no frame's resize observer).
+      deliver!({ hostId: "mac", paneId: "w1:p1", state: { status: "live" }, timeline: timelineOf(messageLines(count)).timeline });
+    };
     c.wheel(-20);
     c.scroll.scrollTop -= 20;
     c.handler("onScroll")({});
-    // A reply lands: rows grow and the layout effect pins (no frame's resize observer).
-    deliver!({ hostId: "mac", paneId: "w1:p1", state: { status: "live" }, timeline: timelineOf(messageLines(41)).timeline });
+    const top = c.scroll.scrollTop;
+    lands(41);
+    expect(c.scroll.scrollTop).toBe(top);
+    now.mockReturnValue(1_001 + gestureGlideMs);
+    lands(42);
     expect(c.scroll.gap()).toBe(0);
-    now.mockReturnValue(1_100);
     c.movedTo(c.scroll.scrollTop - 600);
     expect(told()).toEqual([]);
     expect(c.scroll.gap()).toBe(0);

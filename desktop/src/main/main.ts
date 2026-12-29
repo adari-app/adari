@@ -25,7 +25,7 @@ import { LiveReads } from "./chat/live-reads";
 import { PaneReadGate } from "../shared/chat/live-reader";
 import { AdaptiveMachineBackend } from "./backends";
 import { defaultSessionName } from "./herdr/commands";
-import { FilePinStore, PinningHostKeyPolicy } from "./herdr/host-key-pinning";
+import { FilePinStore, openSSHFingerprintOfPin, PinningHostKeyPolicy } from "./herdr/host-key-pinning";
 import { AuthLatch, connectSsh } from "./herdr/ssh";
 import { PortForwardManager, sshForwardClient } from "./herdr/port-forward";
 import { routeLink } from "./link-router";
@@ -36,6 +36,9 @@ import { RemoteKeepAwakeController } from "./keep-awake";
 import { diskCacheFiles, LaunchCache } from "./launch-cache";
 import { registerIpc } from "./ipc";
 import { collectLocalPairingAddresses, createMoshInstallService } from "./mosh-install";
+import { QrPairingSession, thisMacInfo } from "./qr-pairing-session";
+import { instantPairingIneligibleReason, savedPairingMachine } from "../shared/qr-pairing";
+import { PushWatcherManager } from "./push-watcher";
 import { saveStartCommandOf, startCommandsOf } from "./start-commands";
 import { commandFor, updateCommandKey } from "../shared/start-commands";
 import { CatalogService } from "./catalog-service";
@@ -69,6 +72,7 @@ import { UpdateMarkService } from "./update-marks";
 import { fileIntegrationSettings, IntegrationService, memoryIntegrationSettings } from "./integrations";
 import { StartScreenService } from "./start-screens";
 import { PromptService } from "./prompt/prompts";
+import { ScreenCardService } from "./prompt/screen-card";
 import { pickFolderOnThisMac } from "./folder-pick";
 import { fileNotifySettings, fileUsageAlertStore, memoryNotifySettings, memoryUsageAlertStore, NeedsNotifier, RecordedNotifyPort } from "./needs-notifier";
 import { electronNotifyPort } from "./needs-notify-electron";
@@ -274,6 +278,7 @@ void app.whenReady().then(() => {
   // once per text.
   const launchCache = options.demo ? null : new LaunchCache(diskCacheFiles(path.join(userData, "launch-cache")), Date.now, redact, () => book.redactor());
   const savedMachine = (hostId: string): boolean => book.list().some((host) => host.id === hostId);
+  let qrPairing: QrPairingSession | undefined;
   // Each machine's workspace order and folds, shared with the iPhone and iPad app through `~/.adari/sidebar.json` on
   // the machine (sidebar-shared.ts). Off in a demo, capture or probe run: none reads or writes a machine's file.
   let sharedSidebar: SidebarSharedService | null = null;
@@ -310,6 +315,11 @@ void app.whenReady().then(() => {
       startScreens?.hostsChanged();
       sharedSidebar?.hostsChanged(hosts);
       keepAwake?.observeHosts(hosts);
+      if (qrPairing) {
+        for (const host of hosts) {
+          if (host.kind === "ssh" && host.state === "connected") void qrPairing.hostConnected(host.id);
+        }
+      }
       const moved = draftsAnswered(drafts, hosts);
       if (moved !== null) notifyDrafts(moved);
     },
@@ -374,6 +384,8 @@ void app.whenReady().then(() => {
   // The hook-review reads take the same per-pane gate.
   const startScreenService = new StartScreenService(registry, undefined, paneReads);
   startScreens = startScreenService;
+  // The card for a question no reader knows: its reads and its keys, one at a time per pane.
+  const screenCards = new ScreenCardService(registry, prompts, paneReads, paneInputs, (hostId, paneId) => startScreenService.shows(hostId, paneId));
   // The composer's and the terminal's uploads, and the daily 30-day sweep of them on each machine.
   uploads = new UploadService(registry, new FileSweepLog(path.join(userData, "upload-sweeps.json")));
   const uploadService = uploads;
@@ -732,10 +744,68 @@ void app.whenReady().then(() => {
       ? undefined
       : createMoshInstallService({ localAddresses: collectLocalPairingAddresses });
 
+  function withPin<T extends { host: string; port: number }>(host: T) {
+    const pin = policy.pinnedFingerprint(host.host, host.port);
+    const hostKeyFp = pin && openSSHFingerprintOfPin(pin);
+    return hostKeyFp ? { ...host, hostKeyFp } : host;
+  }
+
+  let pairingWindowClosing = false;
+  const isQrPairingVisible = (owner?: WebContents): boolean => {
+    const target = owner ? BrowserWindow.fromWebContents(owner) : mainWindow;
+    return target !== null && !target.isDestroyed() && target.isVisible() && !pairingWindowClosing;
+  };
+
+  if (moshInstall && holdsLock && !hasInstrumentFlag(process.argv)) {
+    qrPairing = new QrPairingSession({
+      home: os.homedir(),
+      local: () => thisMacInfo(async () => (await moshInstall.detectMoshStatus()).installed),
+      localAddresses: collectLocalPairingAddresses,
+      isWindowVisible: () => isQrPairingVisible(),
+      onPendingChange: (state) => {
+        if (mainWindow !== null && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC.qrPairingEvent, { kind: "pending", state });
+        }
+      },
+      remote: id => {
+        const host = book.list().find(entry => entry.id === id);
+        if (!host) return null;
+        const machine = savedPairingMachine(withPin(host));
+        if (!machine) return { reason: "Check this machine's SSH address." };
+        if (machine.proxyJump || machine.backend === "tmux" || machine.backend === "ssh") {
+          const reason = instantPairingIneligibleReason(machine);
+          if (reason) return { reason };
+        }
+        const backend = registry.backend(id);
+        if (!(backend instanceof AdaptiveMachineBackend)
+          || !registry.list().some(entry => entry.id === id && entry.state === "connected")) return null;
+        if (!machine.hostKeyFp) {
+          return { reason: "Trust this machine's SSH host key before using Instant pairing." };
+        }
+        return { machine, exec: (command, stdin) => backend.execConnected(command, stdin) };
+      },
+    });
+    qrPairing.sweepLocal();
+  }
+
+  const pushWatcher = new PushWatcherManager({
+    isDemo: options.demo,
+    machines: () => registry.list(),
+    executor: id => {
+      const backend = registry.backend(id);
+      return backend instanceof AdaptiveMachineBackend ? backend.watcherExecutor() : null;
+    },
+    script: path.join(app.isPackaged ? process.resourcesPath : __dirname, "watcher.mjs"),
+  });
+
   registerIpc({
     info,
+    pushWatcher,
+    qrPairing,
+    isQrPairingVisible,
     ...(moshInstall === undefined ? {} : { mosh: moshInstall }),
     prompts,
+    screenCards,
     speed,
     usage: usageService,
     catalog,
@@ -840,7 +910,10 @@ void app.whenReady().then(() => {
       registry.cancelHostKey(hostId, questionId);
       return registry.list();
     },
-    hostSettings: (hostId: string) => (options.demo ? null : book.settings(hostId)),
+    hostSettings: (hostId: string) => {
+      const settings = options.demo ? null : book.settings(hostId);
+      return settings && withPin(settings);
+    },
     async pickKeyFile(owner: WebContents) {
       const window = BrowserWindow.fromWebContents(owner);
       const pick: Electron.OpenDialogOptions = {
@@ -1002,8 +1075,29 @@ void app.whenReady().then(() => {
       pendingRecoveryNotice = null;
       contents.send(IPC.recoveryNotice, notice);
     }
+    if (qrPairing && !window.isDestroyed()) {
+      const state = qrPairing.currentPendingState();
+      if (state.pendingCount > 0) contents.send(IPC.qrPairingEvent, { kind: "pending", state });
+    }
+  });
+  const dismissPairing = () => {
+    pairingWindowClosing = true;
+    if (!window.isDestroyed()) contents.send(IPC.qrPairingEvent, { kind: "dismiss" });
+    void qrPairing?.windowHidden();
+  };
+  const cancelPairing = () => { void qrPairing?.windowHidden(); };
+  window.on("close", dismissPairing);
+  window.on("hide", dismissPairing);
+  window.on("show", () => {
+    pairingWindowClosing = false;
+    if (qrPairing && !window.isDestroyed()) {
+      const state = qrPairing.currentPendingState();
+      if (state.pendingCount > 0) contents.send(IPC.qrPairingEvent, { kind: "pending", state });
+    }
   });
   contents.on("render-process-gone", (_event, details) => {
+    cancelPairing();
+    screenCards.pageGone();
     terminals.closeAll(contents);
     chats.close(contents);
     changes.close(contents);
@@ -1027,6 +1121,8 @@ void app.whenReady().then(() => {
   });
   contents.on("did-start-navigation", (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
+      cancelPairing();
+      screenCards.pageGone();
       terminals.closeAll(contents);
       chats.close(contents);
       changes.close(contents);
@@ -1036,14 +1132,18 @@ void app.whenReady().then(() => {
   });
   const contentsId = contents.id;
   contents.once("destroyed", () => {
+    screenCards.pageGone();
     chats.close({ id: contentsId });
     changes.close({ id: contentsId });
     searchService.close({ id: contentsId });
     layouts.close({ id: contentsId });
   });
   // Minimized or hidden, the window shows no tile: its Chat feeds pause until it is back.
+  screenCards.setPaused(false);
   const stopSight = followWindowSight(window, (paused) => {
     chats.setPaused({ id: contentsId }, paused);
+    screenCards.setPaused(paused);
+    if (!contents.isDestroyed()) contents.send(IPC.windowSight, !paused);
     // The relays are pinged every 5 s only while the window is on screen.
     registry.liveness(paused ? "hidden" : "visible");
   });
@@ -1081,7 +1181,20 @@ void app.whenReady().then(() => {
       });
     }
   }
-  app.on("before-quit", () => {
+  let pairingQuit: "open" | "draining" | "done" = "open";
+  app.on("before-quit", (event) => {
+    if (qrPairing && pairingQuit !== "done") {
+      event.preventDefault();
+      if (pairingQuit === "open") {
+        pairingQuit = "draining";
+        void qrPairing.shutdown().then(() => {
+          pairingQuit = "done";
+          app.quit();
+        });
+      }
+      return;
+    }
+    if (pushWatcher.beforeQuit(event, () => app.quit())) return;
     trackedWindowState?.flush();
     quitGuard.disarm();
     // No more automatic checks.

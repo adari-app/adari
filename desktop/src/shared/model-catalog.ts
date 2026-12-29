@@ -478,7 +478,7 @@ export function parseClaudeModels(text: string): ParsedCatalog {
   if (response["subtype"] === "error") return refused("it answered the initialize request with an error");
   const list = asRecord(response["response"])?.["models"] ?? response["models"];
   if (!Array.isArray(list)) return refused("its answer has no models");
-  const rows: { id: string; label: string; note: string; efforts: string[]; resolves: string | null }[] = [];
+  const rows: { id: string; label: string; note: string; efforts: string[]; defaultEffort: string | null; resolves: string | null }[] = [];
   for (const raw of list.slice(0, maxCatalogModels)) {
     const record = asRecord(raw);
     if (record === null) continue;
@@ -487,11 +487,16 @@ export function parseClaudeModels(text: string): ParsedCatalog {
     const name = typeof record["displayName"] === "string" ? cleanLabel(record["displayName"]) : "";
     const description = typeof record["description"] === "string" ? cleanLabel(record["description"]) : "";
     const resolved = record["resolvedModel"];
+    const efforts = record["supportsEffort"] === true ? levelsOf(record["supportedEffortLevels"]) : [];
+    // The first of the three spellings that holds text; another type there is skipped, as on iOS.
+    const fallback = [record["defaultEffort"], record["default_effort"], record["defaultReasoningEffort"]].find((value) => typeof value === "string");
+    const defaultEffort = fallback !== undefined && efforts.includes(fallback) ? fallback : null;
     rows.push({
       id,
       label: name === "" ? id : cut(name, maxLabelLength),
       note: cut(description, maxNoteLength),
-      efforts: record["supportsEffort"] === true ? levelsOf(record["supportedEffortLevels"]) : [],
+      efforts,
+      defaultEffort,
       resolves: isModelId("claude", resolved) ? resolved : null,
     });
   }
@@ -504,7 +509,7 @@ export function parseClaudeModels(text: string): ParsedCatalog {
       label: isDefault ? "Default" : row.label,
       group: null,
       efforts: row.efforts,
-      defaultEffort: null,
+      defaultEffort: row.defaultEffort,
       isDefault,
       ...(named === "" ? {} : { note: named }),
       ...(row.resolves === null ? {} : { resolves: row.resolves }),

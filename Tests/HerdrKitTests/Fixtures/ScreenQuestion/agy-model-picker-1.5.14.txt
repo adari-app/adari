@@ -1,0 +1,22 @@
+user@host work % agy --model gemini-4-hydrogen-low
+
+      ▄▀▀▄        Antigravity CLI 1.5.14
+     ▀▀▀▀▀▀       user@example.com (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini 3.8 Flash (Low)
+   ▄▀▀    ▀▀▄     /tmp/demo/agy-sample/work-02
+  ▄▀▀      ▀▀▄
+
+> /model
+  ⎿  Model set to Gemini 3.8 Flash (Low)
+
+> /model
+  ⎿  Model set to Gemini 3.8 Flash (Low)
+
+
+ ┃ Introducing Gemini 4 Neon
+ ┃ Our best balance of intelligence, cost, and latency. Get building today with Neon.
+ ┃ esc to dismiss
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> /model Gemini 4 Neon (High)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                          auto · Gemini 3.8 Flash · low

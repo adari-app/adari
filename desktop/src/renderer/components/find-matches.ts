@@ -256,16 +256,30 @@ export function paintCssHighlights(ranges: readonly Range[], activeIndex: number
   }
 }
 
-/** Scrolls the active match Range into view cleanly without mutating the DOM. */
-export function scrollRangeIntoView(range: Range | undefined, scroller: HTMLElement | null): void {
+/** The match in `ranges` that starts where `range` does, or -1 (the rows around it changed, its own text did not). */
+export function matchIndexOf(ranges: readonly Range[], range: Range | null): number {
+  if (range === null) return -1;
+  return ranges.findIndex((each) => each.startContainer === range.startContainer && each.startOffset === range.startOffset);
+}
+
+export interface RangeScroll {
+  /** How much of the scroller's bottom something else covers (the message box), in px. */
+  readonly covered?: number;
+  readonly behavior?: "smooth" | "instant";
+}
+
+/** Scrolls the active match Range to the middle of what shows, without mutating the DOM. */
+export function scrollRangeIntoView(range: Range | undefined, scroller: HTMLElement | null, options: RangeScroll = {}): void {
   if (range === undefined) return;
+  const behavior = options.behavior ?? "smooth";
   if (scroller !== null && typeof range.getBoundingClientRect === "function" && typeof scroller.getBoundingClientRect === "function") {
     const rect = range.getBoundingClientRect();
     const box = scroller.getBoundingClientRect();
     if (rect.width > 0 || rect.height > 0) {
-      const targetTop = Math.max(0, scroller.scrollTop + (rect.top - box.top) - box.height / 2 + rect.height / 2);
+      const shown = Math.max(0, box.height - (options.covered ?? 0));
+      const targetTop = Math.max(0, scroller.scrollTop + (rect.top - box.top) - shown / 2 + rect.height / 2);
       if (typeof scroller.scrollTo === "function") {
-        scroller.scrollTo({ top: targetTop, behavior: "smooth" });
+        scroller.scrollTo({ top: targetTop, behavior });
       } else {
         scroller.scrollTop = targetTop;
       }
@@ -274,7 +288,84 @@ export function scrollRangeIntoView(range: Range | undefined, scroller: HTMLElem
   }
   const parent = range.startContainer.parentElement;
   if (parent !== null && typeof parent.scrollIntoView === "function") {
-    parent.scrollIntoView({ block: "center", behavior: "smooth" });
+    parent.scrollIntoView({ block: "center", behavior });
+  }
+}
+
+/** Whether a match is on screen in its scroller, above what covers its bottom. */
+export function rangeInView(range: Range, scroller: HTMLElement, covered = 0): boolean {
+  const rect = range.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return false;
+  const box = scroller.getBoundingClientRect();
+  const shown = Math.max(0, box.height - covered);
+  return rect.top >= box.top && rect.top + Math.min(rect.height, shown) <= box.top + shown;
+}
+
+/** The scroll has stopped once it stood still for this many frames in a row (a smooth one starts a frame or two late). */
+export const findSteadyFrames = 4;
+/** A jump is made again at most this many times. */
+export const findCorrections = 4;
+/** And is over after this many frames, wherever it is. */
+export const findFrames = 240;
+
+/**
+ * Find's way to a match. The turns between are skipped until they come on screen (content-visibility), so
+ * their heights are guesses and one scroll can end far from the match. Once the scroll has stopped, the match's own
+ * place on screen is looked at, and the jump is made again, at once, while it is not in view.
+ */
+export class FindJump {
+  private going: { range: Range; readonly scroller: HTMLElement } | null = null;
+
+  /** On its way: the Chat's own pins to the end wait for it. */
+  get pending(): boolean {
+    return this.going !== null;
+  }
+
+  /** Goes to a match (in place of a jump still going on). `covered` as in RangeScroll, read anew at each look. */
+  go(range: Range, scroller: HTMLElement, covered: () => number): void {
+    const jump = { range, scroller };
+    this.going = jump;
+    scrollRangeIntoView(range, scroller, { covered: covered() });
+    let top = scroller.scrollTop;
+    let steady = 0;
+    let frames = findFrames;
+    let corrections = findCorrections;
+    const look = (): void => {
+      if (this.going !== jump) return;
+      frames -= 1;
+      steady = scroller.scrollTop === top ? steady + 1 : 0;
+      top = scroller.scrollTop;
+      if (steady >= findSteadyFrames) {
+        if (corrections === 0 || rangeInView(jump.range, scroller, covered())) return this.over();
+        corrections -= 1;
+        steady = 0;
+        scrollRangeIntoView(jump.range, scroller, { covered: covered(), behavior: "instant" });
+        top = scroller.scrollTop;
+      }
+      if (frames <= 0) return this.over();
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  }
+
+  /** The same match, its range made anew (the rows were drawn again). */
+  retarget(range: Range): void {
+    if (this.going !== null) this.going.range = range;
+  }
+
+  /**
+   * Ended before it got there: a gesture of yours, another query, a send, the Chat going away. The browser's own
+   * smooth scroll would go on to the guessed place under your gesture: it stops where it is.
+   */
+  cancel(): void {
+    const jump = this.going;
+    if (jump === null) return;
+    this.over();
+    if (typeof jump.scroller.scrollTo === "function") jump.scroller.scrollTo({ top: jump.scroller.scrollTop, behavior: "instant" });
+  }
+
+  private over(): void {
+    this.going = null;
   }
 }
 

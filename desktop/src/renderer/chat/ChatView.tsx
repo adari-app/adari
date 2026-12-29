@@ -62,7 +62,7 @@ import { bubbleFolds, foldCloseKeep, foldCloseStart, foldKind, foldMeasure, fold
 import { FoldedRow, ToolRow } from "./ToolRows";
 import { ThinkingRow } from "./ThinkingRow";
 import { AgentMessageRow, SubagentsRow } from "./SubagentRows";
-import { autoLoadEarlierDebounceMs, chatScrollMemory, shouldAutoLoadEarlier, type RememberedScrollPosition } from "./scroll-memory";
+import { autoLoadEarlierDebounceMs, chatScrollMemory, lacksRememberedRow, placeStep, rowAtTop, shouldAutoLoadEarlier, type RememberedScrollPosition } from "./scroll-memory";
 import { escapeOwners, keyOwners, useEscapeOwner } from "../components/escape-owners";
 import { stopBindingOf, stopPossible } from "../../shared/agent-stop";
 import { putTakenBack, queuedSends, sayNoQueue, takeBackDeps, takeBacks } from "./take-back";
@@ -71,7 +71,7 @@ import { escTurns, turnEpisodeOf } from "../components/agent-stop";
 import { NeedsCard, needsCardShown } from "./NeedsCard";
 import { needsCards } from "./needs-card-store";
 import { liveRows } from "./live-rows";
-import { ChatFollowGate, chatScrollOutcome, classicScrollbar, editableTarget, scrollbarHit, scrollsUpKey } from "./follow-gate";
+import { ChatFollowGate, chatScrollOutcome, classicScrollbar, editableTarget, scrollbarHit, scrollsKey, type ChatNavigation } from "./follow-gate";
 import { chatEarlyText } from "../../shared/chat/kinds";
 import { chatUnreadLine } from "../../shared/chat/unread";
 import { pendingToolCalls } from "../../shared/prompt/subject";
@@ -92,9 +92,10 @@ import {
   chatFindBus,
   clearCssHighlights,
   collectDomMatchRanges,
+  FindJump,
   isChatSurfaceInteractive,
+  matchIndexOf,
   paintCssHighlights,
-  scrollRangeIntoView,
   shouldPasteToFocus,
   shouldTypeToFocus,
   stepMatchIndex,
@@ -102,6 +103,12 @@ import {
 
 /** Within this many pixels of the end counts as at the bottom. */
 const bottomSlack = 48;
+/** The frames after a jump to the end in which it is checked again, at most (settleAtEnd). */
+const settleFrames = 10;
+/** It is settled once this many frames in a row found it at the end at the same height. */
+const settledFrames = 2;
+/** While a pin to the end waits for your scroll up, how often it is looked at again (ms). */
+const owedPinMs = 100;
 
 const unavailableText: Record<Extract<ChatViewState, { status: "unavailable" }>["reason"], string> = {
   notAgent: "A shell has no chat. Its terminal shows what it does.",
@@ -1157,6 +1164,10 @@ export const ChatView = memo(function ChatView({
   const [findCount, setFindCount] = useState(0);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const findRangesRef = useRef<Range[]>([]);
+  /** The match Find is at, the query its matches were looked up for, and its way there. */
+  const findAt = useRef<Range | null>(null);
+  const findAsked = useRef("");
+  const [findJump] = useState(() => new FindJump());
   const lastFindSignal = useRef(findSignal);
   useEffect(() => {
     if (findSignal !== lastFindSignal.current) {
@@ -1205,13 +1216,14 @@ export const ChatView = memo(function ChatView({
     setFindCount(0);
     focusComposerNow();
   }, [focusComposerNow]);
+  const goToMatch = useRef<(range: Range | undefined) => void>(() => undefined);
   const stepFind = useCallback((delta: 1 | -1): void => {
     const ranges = findRangesRef.current;
     if (ranges.length === 0) return;
     setFindIndex((current) => {
       const next = stepMatchIndex(current, ranges.length, delta);
       paintCssHighlights(ranges, next);
-      scrollRangeIntoView(ranges[next], scroller.current);
+      goToMatch.current(ranges[next]);
       return next;
     });
   }, []);
@@ -1366,6 +1378,7 @@ export const ChatView = memo(function ChatView({
   }, [plainTurnRows, pendingPlaces, openMenu, onShowTerminal]);
 
   // Following the newest message.
+  const unavailable = state.status === "unavailable";
   const scroller = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -1379,38 +1392,48 @@ export const ChatView = memo(function ChatView({
   const lastEnd = useRef(endID);
 
   // Per-pane scroll memory (40-pane LRU) and auto-load-earlier guard.
-  const restoredScrollKey = useRef<string | null>(null);
+  // The pane and the scroller whose place was restored (a scroller made anew, after the unavailable note, starts at its top).
+  const restored = useRef<{ readonly key: string; readonly element: HTMLDivElement } | null>(null);
   const hasRenderedTurns = useRef(false);
   hasRenderedTurns.current = timeline.turns.length > 0;
+  /** The rows last on show: how many turns, of which session. */
+  const shownRows = useRef<{ readonly count: number; readonly session: string | null }>({ count: 0, session: null });
+  /** What the feed was last told of following (it starts out following). */
+  const toldFollowing = useRef(true);
   const autoLoadInFlight = useRef(false);
   const autoLoadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const earlierMeta = useRef({ earlier: timeline.earlier, confirmed });
   earlierMeta.current = { earlier: timeline.earlier, confirmed };
 
+  const tellFollowing = useCallback(
+    (value: boolean) => {
+      toldFollowing.current = value;
+      bridge.setChatFollowing(value, slot);
+    },
+    [bridge, slot],
+  );
+  const isPlaced = useCallback((element: HTMLDivElement | null) => element !== null && restored.current?.key === key && restored.current.element === element, [key]);
+  /** Where the Chat is now stands: put back, or you went somewhere else while the remembered place waited for its row. */
+  const placeTaken = useCallback(() => {
+    const element = scroller.current;
+    if (element === null || isPlaced(element)) return;
+    restored.current = { key, element };
+    if (following.current && !toldFollowing.current) tellFollowing(true);
+  }, [key, isPlaced, tellFollowing]);
+
   const captureScrollPosition = useCallback((element: HTMLDivElement, pinned: boolean): RememberedScrollPosition => {
     if (pinned) return { atBottom: true, scrollTop: element.scrollTop };
-    let anchorRowId: string | null = null;
-    let offsetInRow = 0;
-    if (typeof element.querySelectorAll === "function") {
-      const anchors = element.querySelectorAll<HTMLElement>("[data-chat-ids]");
-      for (const node of anchors) {
-        if (node.offsetTop >= element.scrollTop - 8) {
-          const ids = node.dataset.chatIds;
-          anchorRowId = ids === undefined || ids === "" ? null : (ids.split(" ")[0] ?? null);
-          offsetInRow = element.scrollTop - node.offsetTop;
-          break;
-        }
-      }
-    }
-    return { atBottom: false, scrollTop: element.scrollTop, anchorRowId, offsetInRow };
+    const at = typeof element.querySelectorAll === "function" ? rowAtTop(element) : { anchorRowId: null, offsetInRow: 0 };
+    return { atBottom: false, scrollTop: element.scrollTop, ...at };
   }, []);
 
   const saveScrollMemory = useCallback(
     (element: HTMLDivElement | null, pinned: boolean) => {
-      if (element === null || !hasRenderedTurns.current) return;
+      // Not before this pane's own remembered place was put back (rows on show that do not reach it yet).
+      if (element === null || !hasRenderedTurns.current || !isPlaced(element)) return;
       chatScrollMemory.set(key, captureScrollPosition(element, pinned));
     },
-    [key, captureScrollPosition],
+    [key, captureScrollPosition, isPlaced],
   );
 
   useEffect(() => {
@@ -1445,10 +1468,102 @@ export const ChatView = memo(function ChatView({
     gate.revoke({ keepsHeldDrag: true });
   }, [gate]);
 
-  const onWheel = useCallback((event: { deltaY: number; ctrlKey: boolean }) => gate.heard({ source: "wheel", deltaY: event.deltaY, ctrlKey: event.ctrlKey }, performance.now()), [gate]);
-  const onTouchMove = useCallback(() => gate.heard({ source: "touch" }, performance.now()), [gate]);
+  // Rows drawn after the jump (a turn no longer skipped, a bubble folding, a font) move the end: the jump is checked
+  // for a few frames and made again until the height holds. The observer below keeps the end after that. Any gesture
+  // of yours up the Chat ends it at once, as do letting go, Load earlier and a reveal; a newer jump takes its place.
+  const settling = useRef(0);
+  /** You are on your way up, or Find is on its way to a match: the Chat's own pins wait. */
+  const pinWaits = useCallback(() => findJump.pending || gate.holdsPins(performance.now()), [findJump, gate]);
+  const stopSettling = useCallback(() => {
+    settling.current += 1;
+  }, []);
+  const settleAtEnd = useCallback(() => {
+    pinToBottom();
+    const pinned = scroller.current;
+    if (pinned === null) return;
+    settling.current += 1;
+    const serial = settling.current;
+    let height = pinned.scrollHeight;
+    let left = settleFrames;
+    let steady = 0;
+    const check = (): void => {
+      const element = scroller.current;
+      if (serial !== settling.current || element !== pinned || !following.current) return;
+      if (earlierAnchor.current !== null || revealRequests.peek(host.id, row.paneID) !== null || pinWaits()) return;
+      const holds = element.scrollHeight === height && element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
+      height = element.scrollHeight;
+      steady = holds ? steady + 1 : 0;
+      if (!holds) pinToBottom();
+      left -= 1;
+      if (left > 0 && steady < settledFrames) requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  }, [pinToBottom, pinWaits, host.id, row.paneID]);
+  // Every pin the Chat makes on its own (rows landing or growing, the box's inset, its own height) comes through here;
+  // only your Send and New go to the end past it. One that has to wait is made up for if you still follow afterwards.
+  const owedPin = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const owePin = useCallback(() => {
+    if (owedPin.current !== null) return;
+    owedPin.current = setTimeout(() => {
+      owedPin.current = null;
+      if (!following.current) return;
+      if (pinWaits()) owePin();
+      else if (earlierAnchor.current === null && revealRequests.peek(host.id, row.paneID) === null) settleAtEnd();
+    }, owedPinMs);
+  }, [pinWaits, settleAtEnd, host.id, row.paneID]);
+  const keepAtEnd = useCallback(
+    (pin: () => void) => {
+      if (!following.current) return;
+      if (pinWaits()) owePin();
+      else pin();
+    },
+    [pinWaits, owePin],
+  );
+  // A layout effect: its cleanup comes before the jump the same commit makes (uncovered again), never after it.
+  useLayoutEffect(
+    () => () => {
+      stopSettling();
+      findJump.cancel();
+      if (owedPin.current !== null) clearTimeout(owedPin.current);
+      owedPin.current = null;
+    },
+    [stopSettling, findJump, covered, key],
+  );
+
+  /** A gesture of yours, told to the gate; one that may scroll the Chat up ends a settle still going on. */
+  const heard = useCallback(
+    (navigation: ChatNavigation) => {
+      const now = performance.now();
+      gate.heard(navigation, now);
+      if (gate.holdsPins(now)) stopSettling();
+    },
+    [gate, stopSettling],
+  );
+  // Find's jump is your own scroll: it lets go of the end as a wheel up does. Any gesture of yours ends it.
+  const insetNow = useRef(bottomInset);
+  insetNow.current = bottomInset;
+  goToMatch.current = (range) => {
+    const element = scroller.current;
+    if (range === undefined || element === null) return;
+    findAt.current = range;
+    placeTaken();
+    heard({ source: "find" });
+    findJump.go(range, element, () => insetNow.current);
+  };
+  const onWheel = useCallback(
+    (event: { deltaY: number; ctrlKey: boolean }) => {
+      if (!event.ctrlKey) findJump.cancel();
+      heard({ source: "wheel", deltaY: event.deltaY, ctrlKey: event.ctrlKey });
+    },
+    [heard, findJump],
+  );
+  const onTouchMove = useCallback(() => {
+    findJump.cancel();
+    heard({ source: "touch" });
+  }, [heard, findJump]);
   const onPointerDown = useCallback(
     (event: { target: unknown; currentTarget: unknown; clientX?: number }) => {
+      findJump.cancel();
       // A press on the scroller itself (not a row) and in its scrollbar's own area, not the blank gutter.
       let onScrollbar = event.target === event.currentTarget;
       let candidate = false;
@@ -1468,9 +1583,9 @@ export const ChatView = memo(function ChatView({
         // its release gives the glide only once it moved the Chat up.
         candidate = !classicScrollbar(box);
       }
-      gate.heard({ source: "pointerDown", onScrollbar, candidate }, performance.now());
+      heard({ source: "pointerDown", onScrollbar, candidate });
     },
-    [gate],
+    [heard, findJump],
   );
   // A key on the page (after a click on a message's text) is the focused tile's; the
   // one pane view's Chat always has the keys.
@@ -1488,6 +1603,7 @@ export const ChatView = memo(function ChatView({
     attached.current?.detach();
     attached.current = null;
     gate.revoke();
+    findJump.cancel();
     const page = element?.ownerDocument ?? null;
     if (element === null || page === null) {
       attached.current = { element, detach: () => undefined };
@@ -1495,12 +1611,13 @@ export const ChatView = memo(function ChatView({
     }
     // Keys scroll the Chat with the focus in it, or on the page after a click on its text (T3 hears them app-wide).
     const onKey = (event: KeyboardEvent): void => {
-      if (!scrollsUpKey(event.key, event.shiftKey)) return;
+      if (!scrollsKey(event.key)) return;
       const target = event.target;
       const inChat = target !== null && element.contains(target as Node);
       const onPage = target === null || target === page.body || target === page.documentElement;
       if (!inChat && !(onPage && keysActiveNow.current)) return;
-      gate.heard({ source: "key", key: event.key, shiftKey: event.shiftKey, editable: editableTarget(target), composing: event.isComposing }, performance.now());
+      if (!editableTarget(target) && !event.isComposing) findJump.cancel();
+      heard({ source: "key", key: event.key, shiftKey: event.shiftKey, editable: editableTarget(target), composing: event.isComposing });
     };
     // Pointer-up gives a track click's animation its glide; a cancelled press or the window losing focus ends it all.
     const onPointerUp = (): void => {
@@ -1508,7 +1625,7 @@ export const ChatView = memo(function ChatView({
       // released before its event comes: the press navigated if the Chat already sits above where the last scroll
       // event or pin saw it, with no clamp after a shrink (onScroll's guard).
       if (element.scrollTop < lastTop.current && element.scrollHeight >= lastHeight.current) gate.movedUp();
-      gate.heard({ source: "pointerUp" }, performance.now());
+      heard({ source: "pointerUp" });
     };
     const onCancel = (): void => gate.revoke();
     const view = page.defaultView;
@@ -1537,10 +1654,11 @@ export const ChatView = memo(function ChatView({
 
   const loadEarlier = useCallback(() => {
     const element = scroller.current;
+    placeTaken();
     earlierAnchor.current = element === null ? null : { height: element.scrollHeight, top: element.scrollTop, first: firstID };
     autoLoadInFlight.current = true;
     void bridge.loadEarlierChat(slot);
-  }, [bridge, firstID, slot]);
+  }, [bridge, firstID, slot, placeTaken]);
   const loadEarlierRef = useRef(loadEarlier);
   loadEarlierRef.current = loadEarlier;
 
@@ -1586,17 +1704,26 @@ export const ChatView = memo(function ChatView({
     const element = scroller.current;
     if (element === null) return;
     const wentUp = element.scrollTop < lastTop.current;
+    const wentDown = element.scrollTop > lastTop.current;
     const shrank = element.scrollHeight < lastHeight.current;
     lastTop.current = element.scrollTop;
     lastHeight.current = element.scrollHeight;
     // A press still held that moves the Chat up (no clamp) navigates:
     // its release gives the glide. A pin or a return to the end below revokes that again.
     if (wentUp && !shrank) gate.movedUp();
-    const atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < bottomSlack;
-    const outcome = chatScrollOutcome({ following: following.current, atEnd, wentUp, shrank, own: gate.ownScroll(performance.now()) });
+    const now = performance.now();
+    const own = gate.ownScroll(now);
+    const gap = element.scrollHeight - element.scrollTop - element.clientHeight;
+    // On Find's way the rows it passes take their true heights, shorter ones too: that is no clamp.
+    const outcome = chatScrollOutcome({ following: following.current, atEnd: gap < bottomSlack, wentUp, shrank: shrank && !findJump.pending, own: own || findJump.pending });
+    if (wentUp && !shrank && own) placeTaken();
     if (outcome === "stay") {
       saveScrollMemory(element, following.current);
       if (!following.current) scheduleAutoLoadEarlier(element);
+      return;
+    }
+    if (outcome === "pin" && (findJump.pending || gate.goingUp(now))) {
+      owePin();
       return;
     }
     if (outcome === "pin") {
@@ -1609,12 +1736,12 @@ export const ChatView = memo(function ChatView({
       return;
     }
     const bottom = outcome === "follow";
-    // Back at the end, following again: the gesture that brought you there owns nothing more.
-    if (bottom && !following.current) gate.revoke({ keepsHeldDrag: true });
+    // Back at the end: the gesture that brought you there, or took you up inside the end band, owns nothing more.
+    if (bottom && (!following.current || (wentDown && gap <= 1)) && !findJump.pending) gate.revoke({ keepsHeldDrag: true });
     if (bottom !== following.current) {
       following.current = bottom;
       setAtBottom(bottom);
-      bridge.setChatFollowing(bottom, slot);
+      tellFollowing(bottom);
     }
     if (bottom) {
       setHasNew(false);
@@ -1626,7 +1753,24 @@ export const ChatView = memo(function ChatView({
       scheduleAutoLoadEarlier(element);
     }
     saveScrollMemory(element, bottom);
-  }, [bridge, slot, pinToBottom, gate, saveScrollMemory, scheduleAutoLoadEarlier]);
+  }, [tellFollowing, pinToBottom, owePin, placeTaken, findJump, gate, saveScrollMemory, scheduleAutoLoadEarlier]);
+
+  // The bubbles that showed or changed in this render measure their folds together, before the Chat paints. While
+  // this Chat's open is timed, or a send of yours, the commit's rows and bubbles are noted as drawn (speed-watches.ts:
+  // a clock read around the batch that runs anyway, nothing more read or rendered). Before the effects that go to the
+  // end: a bubble that folds is drawn again once they ran, and the settle and the observer keep the end then.
+  useLayoutEffect(() => {
+    if (covered) return;
+    const opening = openTimes.waiting(key);
+    if (!opening && !sendTimes.busy) {
+      if (foldMeasure.hasPending) foldMeasure.flush();
+      return;
+    }
+    const from = opening ? performance.now() : 0;
+    const reads = foldMeasure.hasPending ? foldMeasure.flush() : 0;
+    if (opening) openTimes.drawn(key, mine, reads, performance.now() - from);
+    if (sendTimes.busy) sendTimes.drawn(key, pending, working);
+  }, [covered, key, mine, timeline, pending, working]);
 
   // You sent from this Chat's box (a message, pictures, a / command's row): to the
   // end and following again, wherever you were, the New pill gone. Load earlier's and a reveal's place give way.
@@ -1641,44 +1785,70 @@ export const ChatView = memo(function ChatView({
     following.current = true;
     setAtBottom(true);
     setHasNew(false);
-    // Following again on your send: no earlier gesture's window lets go.
+    // Following again on your send: no earlier gesture's window or Find's jump lets go.
     gate.revoke();
-    bridge.setChatFollowing(true, slot);
-    pinToBottom();
+    findJump.cancel();
+    placeTaken();
+    tellFollowing(true);
+    settleAtEnd();
     // Persist the pinned state even before the first transcript renders on a cold return,
     // so the one-time restore stays at the bottom when history lands.
     chatScrollMemory.set(key, { atBottom: true, scrollTop: scroller.current?.scrollTop ?? 0 });
-  }, [sends, key, host.id, row.paneID, bridge, slot, pinToBottom, gate]);
+  }, [sends, key, host.id, row.paneID, tellFollowing, placeTaken, settleAtEnd, gate, findJump]);
 
+  const cleared = mine?.cleared !== undefined;
   useLayoutEffect(() => {
-    if (covered) return;
     const element = scroller.current;
     if (element === null) return;
-    // Restore remembered scroll offset once when returning to a pane with rendered turns.
-    if (restoredScrollKey.current !== key && timeline.turns.length > 0) {
-      restoredScrollKey.current = key;
-      const saved = revealRequests.peek(host.id, row.paneID) === null ? chatScrollMemory.get(key) : null;
-      if (saved !== null && !saved.atBottom) {
-        following.current = false;
-        setAtBottom(false);
-        bridge.setChatFollowing(false, slot);
-        let targetTop = saved.scrollTop;
-        if (saved.anchorRowId != null && saved.anchorRowId !== "") {
-          const anchors = element.querySelectorAll<HTMLElement>("[data-chat-ids]");
-          for (const node of anchors) {
-            const ids = node.dataset.chatIds?.split(" ") ?? [];
-            if (ids.includes(saved.anchorRowId)) {
-              targetTop = node.offsetTop + (saved.offsetInRow ?? 0);
-              break;
-            }
+    const count = timeline.turns.length;
+    const before = shownRows.current;
+    // The rows are still being read: the cached ones are on show, or a first load's screenful is not full yet.
+    const coming = !confirmed || timeline.earlier === "loading";
+    // The rows you were up in went, all of them or down to the newest few, to be read again (not a cleared
+    // conversation): your place waits for its row again, with the end on show, as when this Chat first opened.
+    if (isPlaced(element) && !following.current && !cleared && before.count > count) {
+      if (count === 0 || (coming && lacksRememberedRow(element, chatScrollMemory.get(key)))) {
+        restored.current = null;
+        // What you did in the rows that went is over with them.
+        gate.revoke();
+        findJump.cancel();
+        following.current = true;
+        setAtBottom(true);
+        setHasNew(false);
+      }
+    }
+    shownRows.current = { count, session: count > 0 ? paneSession : before.session };
+    if (covered) return;
+    // Put the remembered place back once, when this pane's rows in this scroller reach it.
+    if (count > 0 && !isPlaced(element)) {
+      const remembered = revealRequests.peek(host.id, row.paneID) === null ? chatScrollMemory.get(key) : null;
+      // Another session's rows came in the old ones' place: the place was not in them.
+      const another = before.session !== null && paneSession !== null && before.session !== paneSession;
+      if (another) chatScrollMemory.delete(key);
+      const saved = remembered === null || remembered.atBottom || another ? null : remembered;
+      const step = saved === null ? null : placeStep(element, saved, coming);
+      if (step?.kind === "wait") {
+        // The end shows until the row lands, reading ends without it, or you go somewhere yourself.
+        following.current = true;
+        setAtBottom(true);
+      } else {
+        restored.current = { key, element };
+        if (step !== null) {
+          element.scrollTop = step.top;
+          lastTop.current = element.scrollTop;
+          lastHeight.current = element.scrollHeight;
+          // Its old pixels can be past the rows there are now: that is the end, followed as ever.
+          if (step.exact || element.scrollHeight - element.scrollTop - element.clientHeight >= bottomSlack) {
+            following.current = false;
+            setAtBottom(false);
+            tellFollowing(false);
+            lastEnd.current = endID;
+            return;
           }
+          following.current = true;
+          setAtBottom(true);
         }
-        const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
-        element.scrollTop = Math.max(0, Math.min(targetTop, maxTop));
-        lastTop.current = element.scrollTop;
-        lastHeight.current = element.scrollHeight;
-        lastEnd.current = endID;
-        return;
+        if (following.current && !toldFollowing.current) tellFollowing(true);
       }
     }
     const anchor = earlierAnchor.current;
@@ -1689,60 +1859,47 @@ export const ChatView = memo(function ChatView({
       lastHeight.current = element.scrollHeight;
       earlierAnchor.current = null;
     } else if (following.current) {
-      pinToBottom();
+      keepAtEnd(settleAtEnd);
     } else if (lastEnd.current !== endID) {
       setHasNew(true);
     }
     lastEnd.current = endID;
     // The live row or live thinking grows as a reply is written: at the end while following.
-  }, [timeline, endID, firstID, pinToBottom, liveText, liveThinking, key, host.id, row.paneID, bridge, slot, covered]);
+    // `unavailable`: the scroller is made anew after the note, also when the rows are the ones it had.
+  }, [timeline, endID, firstID, settleAtEnd, keepAtEnd, liveText, liveThinking, key, host.id, row.paneID, isPlaced, tellFollowing, gate, findJump, covered, confirmed, cleared, unavailable]);
 
   // The box grew or shrank: the end stays where it was on screen while following (no jump).
   useLayoutEffect(() => {
-    if (!covered && following.current) pinToBottom();
-  }, [bottomInset, covered, pinToBottom]);
+    if (!covered) keepAtEnd(settleAtEnd);
+  }, [bottomInset, covered, settleAtEnd, keepAtEnd]);
 
-  // The bubbles that showed or changed in this render measure their folds together, before the Chat paints. While
-  // this Chat's open is timed, or a send of yours, the commit's rows and bubbles are noted as drawn (speed-watches.ts:
-  // a clock read around the batch that runs anyway, nothing more read or rendered).
-  useLayoutEffect(() => {
-    if (covered) return;
-    const opening = openTimes.waiting(key);
-    if (!opening && !sendTimes.busy) {
-      if (foldMeasure.hasPending) foldMeasure.flush();
-      return;
-    }
-    const from = opening ? performance.now() : 0;
-    const reads = foldMeasure.hasPending ? foldMeasure.flush() : 0;
-    if (opening) openTimes.drawn(key, mine, reads, performance.now() - from);
-    if (sendTimes.busy) sendTimes.drawn(key, pending, working);
-  }, [covered, key, mine, timeline, pending, working]);
-
-  // Pictures and code blocks change height after they render: stay at the bottom while following.
+  // Pictures and code blocks change height after they render, and the Chat itself does (the drawer, the window): stay at
+  // the bottom while following. Watched anew when the unavailable note, which has neither element, gives way to the rows.
   useEffect(() => {
-    if (covered) return;
-    const target = column.current;
-    if (target === null) return;
-    const observer = new ResizeObserver(() => {
-      if (following.current) pinToBottom();
-    });
-    observer.observe(target);
+    const content = column.current;
+    const view = scroller.current;
+    if (covered || unavailable || content === null || view === null) return;
+    const observer = new ResizeObserver(() => keepAtEnd(pinToBottom));
+    observer.observe(content);
+    observer.observe(view);
     return () => observer.disconnect();
-  }, [covered, pinToBottom]);
+  }, [covered, unavailable, key, pinToBottom, keepAtEnd]);
 
   // A search result or an away card opening this pane at a message (a UI command: it lets go on its own).
   // This chat's own feed is told (a tile's slot), as every other follow change.
   const stopFollowing = useCallback(() => {
+    findJump.cancel();
     following.current = false;
     setAtBottom(false);
-    bridge.setChatFollowing(false, slot);
-  }, [bridge, slot]);
+    tellFollowing(false);
+    placeTaken();
+  }, [tellFollowing, placeTaken, findJump]);
   const reveal = useReveal({
     hostId: host.id,
     paneId: row.paneID,
     timeline,
     chatLoading: state.status === "loading" || state.status === "idle",
-    unavailable: state.status === "unavailable",
+    unavailable,
     scroller,
     loadEarlier,
     stopFollowing,
@@ -1758,20 +1915,36 @@ export const ChatView = memo(function ChatView({
       }
       setFindCount(0);
       setFindIndex(-1);
+      findAsked.current = "";
+      findAt.current = null;
+      // Closed on the way to a match: it still gets there. An emptied query has none.
+      if (findOpen) findJump.cancel();
       return;
     }
+    // Another query: the jump to the last one's match is over, and Find goes to its own. The same one with the rows
+    // drawn again: Find stays at its match, also when earlier ones came in above it.
+    const asked = findAsked.current !== findQuery;
+    findAsked.current = findQuery;
+    if (asked) findJump.cancel();
     const ranges = collectDomMatchRanges(target, findQuery);
+    const kept = asked ? -1 : matchIndexOf(ranges, findAt.current);
     findRangesRef.current = ranges;
     setFindCount(ranges.length);
     if (ranges.length === 0) {
       clearCssHighlights();
       setFindIndex(-1);
+      findAt.current = null;
+      findJump.cancel();
     } else {
       setFindIndex((current) => {
-        const next = current >= 0 && current < ranges.length ? current : 0;
+        const inRange = current >= 0 && current < ranges.length;
+        const next = kept >= 0 ? kept : inRange ? current : 0;
+        const range = ranges[next]!;
         paintCssHighlights(ranges, next);
-        if (current < 0 || current >= ranges.length) {
-          scrollRangeIntoView(ranges[next], scroller.current);
+        if (asked || !inRange) goToMatch.current(range);
+        else {
+          findAt.current = range;
+          findJump.retarget(range);
         }
         return next;
       });
@@ -1780,7 +1953,7 @@ export const ChatView = memo(function ChatView({
       clearCssHighlights();
       findRangesRef.current = [];
     };
-  }, [findOpen, findQuery, timeline, liveText, liveThinking, endID, pending]);
+  }, [findOpen, findQuery, timeline, liveText, liveThinking, endID, pending, findJump]);
 
   // Your sent messages and the quiet line, shown whether or not the transcript can be read.
   const sent = (
@@ -1832,7 +2005,7 @@ export const ChatView = memo(function ChatView({
   const startScreen = startScreenOf(host, row.paneID);
   const card =
     startScreen !== null && state.status === "unavailable" ? null : (
-      <NeedsCard host={host} row={row} onShowTerminal={onShowTerminal} keysActive={keysActive} pending={state.status === "unavailable" ? [] : pendingCalls} />
+      <NeedsCard host={host} row={row} onShowTerminal={onShowTerminal} keysActive={keysActive} covered={covered} pending={state.status === "unavailable" ? [] : pendingCalls} />
     );
 
   if (state.status === "unavailable") {
@@ -1924,7 +2097,7 @@ export const ChatView = memo(function ChatView({
           Cite selection
         </button>
       )}
-      <div className="chat-scroll" ref={scroller} onScroll={onScroll} onWheel={onWheel} onTouchMove={onTouchMove} onPointerDown={onPointerDown}>
+      <div className="chat-scroll" data-following={atBottom ? "" : undefined} ref={scroller} onScroll={onScroll} onWheel={onWheel} onTouchMove={onTouchMove} onPointerDown={onPointerDown}>
         <div className={mine?.catchingUp === true ? "chat-col catching" : "chat-col"} ref={column}>
           {/* An early kind's empty Chat (reading, or no messages yet): its one plain line, first. */}
           {timeline.turns.length === 0 ? earlyLine : null}
@@ -1963,10 +2136,12 @@ export const ChatView = memo(function ChatView({
             following.current = true;
             setAtBottom(true);
             setHasNew(false);
-            // Following again on New: no earlier gesture's window lets go.
+            // Following again on New: no earlier gesture's window or Find's jump lets go.
             gate.revoke();
-            bridge.setChatFollowing(true, slot);
-            pinToBottom();
+            findJump.cancel();
+            placeTaken();
+            tellFollowing(true);
+            settleAtEnd();
             saveScrollMemory(scroller.current, true);
           }}
         >

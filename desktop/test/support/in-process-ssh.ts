@@ -21,8 +21,16 @@ export interface TestHostKey {
   readonly wire: Buffer;
 }
 
+/** A new ed25519 key pair. About one in 250 that ssh2 1.17.0 makes is malformed (its own parser refuses it): made again. */
+export function makeKeyPair(): { readonly private: string; readonly public: string } {
+  for (;;) {
+    const pair = utils.generateKeyPairSync("ed25519");
+    if (!(utils.parseKey(pair.private) instanceof Error)) return pair;
+  }
+}
+
 export function makeHostKey(): TestHostKey {
-  const pair = utils.generateKeyPairSync("ed25519");
+  const pair = makeKeyPair();
   return { privateKey: pair.private, publicLine: pair.public, wire: wireKeyFromOpenSSHLine(pair.public) };
 }
 

@@ -226,6 +226,20 @@ const typed = (text: string): unknown[][] => [
   ["keys", ["Enter"]],
 ];
 
+/** The picks a page sent to main that main has not answered yet. */
+const inFlight = new Set<Promise<unknown>>();
+function tracked<T>(pick: Promise<T>): Promise<T> {
+  inFlight.add(pick);
+  void pick.catch(() => undefined).finally(() => inFlight.delete(pick));
+  return pick;
+}
+
+/** Every pick sent is answered and its answer taken in by the page, however long a read-back takes on a busy machine. */
+async function settle(): Promise<void> {
+  await Promise.allSettled(inFlight);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
 describe("Grok Build: /model <id> made in main", () => {
   it("a listed id writes exactly /model <id> and its Return (typed, not pasted); its files are read again", async () => {
     const grok = machine("grok");
@@ -318,7 +332,7 @@ describe("Cursor Agent: /model <family> made in main", () => {
       send: async () => undefined,
       modelPick: (_hostId, _paneId, pick, binding) => {
         sent.push(pick);
-        return cursor.modelPick(pick, binding) as never;
+        return tracked(cursor.modelPick(pick, binding)) as never;
       },
       copy: () => undefined,
       now: () => 1,
@@ -328,7 +342,7 @@ describe("Cursor Agent: /model <family> made in main", () => {
     expect(request.label).toBe("Grok 4.7");
     picks.pick({ hostId: "mini", paneId: "pane", agent: "cursor", status: "idle", binding }, request);
     for (let i = 0; i < 40; i += 1) await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
     expect(cursor.writes).toEqual(typed("/model Grok 4.7"));
     expect(sent).toHaveLength(1);
     expect(picks.note("mini/pane")).toBe(cursorChoseText("Claude Opus 5.5 300K Medium"));
@@ -383,7 +397,7 @@ describe("OpenCode: its id only; main drives its list", () => {
       send: async () => undefined,
       openCodePick: (_hostId, _paneId, model, binding) => {
         asked.push(model);
-        return open.openCodePick(model, binding) as never;
+        return tracked(open.openCodePick(model, binding)) as never;
       },
       copy: () => undefined,
       now: () => 1,
@@ -395,7 +409,7 @@ describe("OpenCode: its id only; main drives its list", () => {
     expect(asked).toEqual([]);
     expect(picks.note("mini/pane")).toBe("Not set: OpenCode's model can be picked when OpenCode is idle.");
     picks.pick({ hostId: "mini", paneId: "pane", agent: "opencode", status: "idle", binding }, request);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
     expect(asked).toEqual(["opencode/glm-5.3-flash-free"]);
     expect(picks.note("mini/pane")).toBeNull();
     expect(picks.chip("mini/pane", "model", binding).label).toBe("GLM-5.3-Flash Free");
@@ -483,7 +497,7 @@ describe("Cursor's chip keeps a confirmed model with no effort word", () => {
     let now = 1;
     const picks = new AgentPicks({
       send: async () => undefined,
-      modelPick: (_hostId, _paneId, pick, binding) => m.modelPick(pick, binding) as never,
+      modelPick: (_hostId, _paneId, pick, binding) => tracked(m.modelPick(pick, binding)) as never,
       copy: () => undefined,
       now: () => now,
     });
@@ -507,7 +521,7 @@ describe("Cursor's chip keeps a confirmed model with no effort word", () => {
       const { picks, binding, at } = cursorPage(m);
       expect(picks.chip("mini/pane", "model", binding).label).toBe("Grok 4.7");
       picks.pick({ hostId: "mini", paneId: "pane", agent: "cursor", status: "idle", binding }, modelPickRequest("cursor", m.catalog, id, null)!);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await settle();
       expect(m.submitted).toEqual([`/model ${label}`]);
       expect(picks.note("mini/pane")).toBeNull();
       expect(picks.cursorModelLine("mini/pane", binding)).toEqual({ line, family: label });
@@ -524,7 +538,7 @@ describe("Cursor's chip keeps a confirmed model with no effort word", () => {
     const m = machine("cursor");
     const { picks, binding, at } = cursorPage(m);
     picks.pick({ hostId: "mini", paneId: "pane", agent: "cursor", status: "idle", binding }, modelPickRequest("cursor", m.catalog, "composer-2.5", null)!);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
     at(10_001);
     expect(picks.chip("mini/pane", "model", binding).label).toBe("Composer 2.5");
     // The live reader publishing null (the line does not read as a footer) changes nothing.
@@ -541,7 +555,7 @@ describe("Cursor's chip keeps a confirmed model with no effort word", () => {
     const again = machine("cursor");
     const second = cursorPage(again);
     second.picks.pick({ hostId: "mini", paneId: "pane", agent: "cursor", status: "idle", binding }, modelPickRequest("cursor", again.catalog, "composer-2.5", null)!);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
     second.picks.sync("mini/pane", { hostId: "mini", paneId: "pane", agent: "cursor", status: "idle", binding });
     expect(second.picks.cursorModelLine("mini/pane", binding)).not.toBeNull();
     const next = { ...binding, run: { connection: 1, arrival: 2 } };
@@ -561,15 +575,14 @@ function page(m: Machine | (() => Machine)) {
   const current = typeof m === "function" ? m : () => m;
   const picks = new AgentPicks({
     send: async () => undefined,
-    modelPick: (_hostId, _paneId, pick, binding) => current().modelPick(pick, binding) as never,
-    openCodePick: (_hostId, _paneId, model, binding) => current().openCodePick(model, binding) as never,
+    modelPick: (_hostId, _paneId, pick, binding) => tracked(current().modelPick(pick, binding)) as never,
+    openCodePick: (_hostId, _paneId, model, binding) => tracked(current().openCodePick(model, binding)) as never,
     copy: () => undefined,
     now: () => now,
   });
   return { picks, at: (ms: number) => void (now = 1 + ms) };
 }
 
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
 const ctx = (kind: Kind, status = "idle", binding = bindingOf(kind)) => ({ hostId: "mini", paneId: "pane", agent: kind, status, binding }) as never;
 const left = (name: string, command: string, moved = false): string => typedCommandLeftText(name, command, moved);
 

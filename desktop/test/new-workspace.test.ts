@@ -496,6 +496,7 @@ async function window_(platform: "darwin" | "linux" = "darwin") {
   let hosts: HostView[] = [mini, box];
   const hostListeners: ((hosts: HostView[]) => void)[] = [];
   const asks: { hostId: string; request: NewWorkspaceRequest }[] = [];
+  const done: string[] = [];
   vi.stubGlobal("window", {
     herdrDesktop: {
       appInfo: async () => ({ version: "0.0.0", platform, demo: false, capture: false, updates: { enabled: false, feedUrl: "" } }),
@@ -531,7 +532,7 @@ async function window_(platform: "darwin" | "linux" = "darwin") {
       },
       startCommands: async () => absentStartCommands,
       ghosttyInfo: async () => ({ shown: false }),
-      appCommandDone: () => undefined,
+      appCommandDone: (id: string) => void done.push(id),
       copyText: () => undefined,
       awayState: async () => ({ building: false, digest: null }),
       onAwayUpdate: () => () => undefined,
@@ -576,6 +577,8 @@ async function window_(platform: "darwin" | "linux" = "darwin") {
     getHosts: () => hosts,
     view: (c: ViewCommand) => view(c),
     command: (c: AppCommand) => command(c),
+    /** The commands the page has said are done, by id. */
+    done,
     sidebar,
     dialog: () => byName(app.tree, "NewWorkspaceDialog"),
     select: (hostId: string, paneId: string) => (sidebar().props["onSelect"] as (h: string, p: string) => void)(hostId, paneId),
@@ -849,6 +852,8 @@ describe("the demo captures", () => {
     expect(w.asks).toEqual([{ hostId: "mini", request: { folder: "~/code/harbor", name: "harbor", binding: { connection: 3, incarnation: 1, epoch: 7 } } }]);
     expect(w.sidebar().props["selectedKey"]).toBe("mini/wE:p1");
     expect(byName(w.app.tree, "NewWorkspaceReady")).toBeDefined();
+    // Said done only once painted: waited for, so nothing of the page runs on after this test.
+    await vi.waitFor(() => expect(w.done).toEqual(expect.arrayContaining(["c1", "c2"])), { timeout: 5_000 });
     w.unmount();
   });
 });

@@ -1,0 +1,11 @@
+
+  2 of 2
+  Review this change
+  (https://github.com/openai/codex/
+  pull/12345?diff=split)?
+
+  › 1. Named
+    2. Other
+
+  enter submit   ⌃] skip
+  ⇧→ prev question

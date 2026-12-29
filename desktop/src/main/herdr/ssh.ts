@@ -511,13 +511,14 @@ export async function execWakeProbe(client: Client, timeoutMs: number): Promise<
   return (await execBoundedStdout(client, ":", timeoutMs, 512, true)) !== null;
 }
 
-/** Runs a tiny read-only command on an existing ssh2 Client with a hard deadline. Returns stdout or null on failure/timeout. */
+/** Runs a small bounded command on an existing ssh2 Client with a hard deadline. Returns stdout or null on failure/timeout. */
 function execBoundedStdout(
   client: Client,
   command: string,
   timeoutMs: number,
   maxBytes = 512,
   treatChannelRefusalAsAlive = false,
+  stdin?: string,
 ): Promise<string | null> {
   if (typeof client.exec !== "function") return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -563,7 +564,13 @@ function execBoundedStdout(
         });
         ch.stderr.on("data", () => undefined);
         ch.on("error", () => finish(null));
-        ch.on("close", () => finish(Buffer.concat(chunks).toString("utf8")));
+        let exitCode: number | null = null;
+        ch.on("exit", (code: number | null) => { exitCode = code; });
+        ch.on("close", (code?: number) => {
+          if (stdin !== undefined && (exitCode ?? code) !== 0) finish(null);
+          else finish(Buffer.concat(chunks).toString("utf8"));
+        });
+        if (stdin !== undefined) ch.end(stdin);
       });
     } catch {
       finish(null);
@@ -664,14 +671,9 @@ export class SshHerdrTransport implements HerdrTransport {
     });
   }
 
-  /**
-   * Probes whether `herdr-core` is installed on the host using the existing
-   * command SSH client (no new SSH connection, no login shell). Returns true
-   * when present, false when absent, or null when disconnected or errored.
-   */
-  async probeHerdrCorePresence(timeoutMs = 5_000): Promise<boolean | null> {
+  async execConnected(command: string, timeoutMs: number, stdin?: string): Promise<string | null> {
     const pending = this.client;
-    if (pending === null) return null;
+    if (pending === null || (stdin !== undefined && this.readyAt === null)) return null;
     let client: Client;
     try {
       client = await pending;
@@ -679,7 +681,16 @@ export class SshHerdrTransport implements HerdrTransport {
       return null;
     }
     if (this.client !== pending) return null;
-    const stdout = await execBoundedStdout(client, herdrCoreProbeCommand, timeoutMs);
+    return execBoundedStdout(client, command, timeoutMs, 512, false, stdin);
+  }
+
+  /**
+   * Probes whether `herdr-core` is installed on the host using the existing
+   * command SSH client (no new SSH connection, no login shell). Returns true
+   * when present, false when absent, or null when disconnected or errored.
+   */
+  async probeHerdrCorePresence(timeoutMs = 5_000): Promise<boolean | null> {
+    const stdout = await this.execConnected(herdrCoreProbeCommand, timeoutMs);
     if (stdout === null) return null;
     if (stdout.includes(herdrCoreProbePresentMarker)) return true;
     if (stdout.includes(herdrCoreProbeAbsentMarker)) return false;

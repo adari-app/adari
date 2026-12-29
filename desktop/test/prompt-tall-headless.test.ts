@@ -91,11 +91,11 @@ function card(shown: PromptReading, pending: readonly ChatToolCall[]): string {
   return renderToStaticMarkup(createElement(NeedsCard, { host, row, onShowTerminal: () => undefined, pending }));
 }
 
-/** Answer in Terminal under "Claude Code needs you", no option buttons, never "wants to". */
+/** The screen's rows and Open Terminal under "Claude Code needs you", no option buttons, never "wants to". */
 function terminalOnly(page: string): void {
   expect(page).toContain('data-needs-card="unmatched"');
   expect(page).toContain('<span class="nc-t">Claude Code needs you</span>');
-  expect(page).toContain("Answer in Terminal");
+  expect(page).toContain("Open Terminal");
   expect(page).not.toContain("nc-opt");
   expect(page).not.toContain("wants to");
 }

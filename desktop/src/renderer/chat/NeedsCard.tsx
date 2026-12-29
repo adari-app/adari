@@ -8,8 +8,8 @@
 //   while no text field has the focus and nothing on top owns the keys), each
 //   through main's fingerprint check. After an answer: "Sent: Yes" until the
 //   screen moves on.
-// - Unmatched: its lines in mono and Answer in Terminal (the pane's
-//   Terminal, where its own keys answer it).
+// - Unmatched: the question's screen as the CLI draws it, with a button per
+//   option and key it names, and Open Terminal (ScreenCard.tsx).
 // - Not read yet: "Reading the question on <machine>…".
 // - Grok 1.0.70's approval frame: "Grok wants to run", the
 //   frame's title, the command whole, Grok's options in its order and words. On
@@ -22,8 +22,8 @@
 // - Claude's command of more than one row shows
 //   under the header as a block, its first six rows and "N more", with the
 //   description Claude draws over it. Claude's frame read without its header
-//   (a command taller than the screen) is unmatched: Answer in Terminal under
-//   the screen's lines, never buttons. When the screen agrees with
+//   (a command taller than the screen) is unmatched: the screen's own card,
+//   never an answer of the app's. When the screen agrees with
 //   exactly one of Chat's running tool calls, the card shows that call above
 //   the lines, labelled as Chat's and not read from the question (its tool,
 //   description and first lines, or the file's name as the question gives it).
@@ -51,6 +51,11 @@
 //   saying where the answer goes, and always Answer in Terminal with one line
 //   saying None of the above is answered there. Its "Implement this plan?":
 //   its three choices, and a line saying both Yes choices start the work.
+// - Antigravity CLI's question dialog (`ask_question`): every question of the
+//   call the screen agrees with on one card of its own (AgyAskCard), answered
+//   by main's drive; why an answer stopped shows here even with the dialog gone.
+// - The questions Codex asks while it works: one line, the seconds left, and
+//   Answer in Terminal, which opens them there (CodexAsyncLine).
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
@@ -58,14 +63,19 @@ import type { ChatToolCall } from "../../shared/chat/model";
 import type { HostView } from "../../shared/ipc-contract";
 import type { SidebarRow } from "../../shared/sidebar-model";
 import { agentName, cardContent, cardKeyAction, firstCardSelection, keptLines, keyHint, moreLinesLabel, type CardLine } from "../../shared/prompt/card";
-import { readingCut, readingMatch, sideBySide, type PromptMatch } from "../../shared/prompt/matcher";
+import { pendingAgyAskCall } from "../../shared/prompt/agy-ask-call";
+import { agyKind, readingCut, readingMatch, sideBySide, type PromptMatch } from "../../shared/prompt/matcher";
 import { promptSubject, type PromptSubject } from "../../shared/prompt/subject";
 import type { PanePrompt } from "../../shared/prompt/view";
 import { TerminalIcon } from "../icons";
 import { escapeOwners } from "../components/escape-owners";
 import { keyOrigins, windowEscStops } from "../components/agent-stop";
+import { AgyAskCard, AgyAskNote } from "./AgyAskCard";
+import { CodexAsyncLine } from "./CodexAsyncLine";
+import { agyAskCards, noAsk } from "./agy-ask-cards";
 import { showAllText, showLessText } from "./bubble-fold";
 import { needsCards } from "./needs-card-store";
+import { ScreenCard, screenCardId } from "./ScreenCard";
 import { startScreenOf, startScreenTexts } from "../../shared/prompt/start-screen";
 
 export interface NeedsCardProps {
@@ -75,6 +85,8 @@ export interface NeedsCardProps {
   readonly onShowTerminal: () => void;
   /** The card takes the keys (the one pane view, or the focused tile). */
   readonly keysActive?: boolean;
+  /** Something is over the pane's tile: another tile, Settings, the fan-out. */
+  readonly covered?: boolean;
   /** Chat's running tool calls (subject.ts pendingToolCalls); words for a frame read without its header, nothing more. */
   readonly pending?: readonly ChatToolCall[];
 }
@@ -182,13 +194,15 @@ export function shortAgentName(kind: string | undefined): string {
   return agentName(kind).replace(/ (Code|CLI|Agent|Build)$/, "");
 }
 
-export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pending }: NeedsCardProps) {
+export function NeedsCard({ host, row, onShowTerminal, keysActive = true, covered = false, pending }: NeedsCardProps) {
   const bridge = window.herdrDesktop;
   useEffect(() => needsCards.attach(bridge), [bridge]);
   useSyncExternalStore(needsCards.subscribe, needsCards.version, needsCards.version);
   const prompt = needsCards.forPane(host.id, row.paneID);
   const shown = needsCardShown(row, prompt);
   const card = needsCards.card(host.id, row.paneID);
+  useSyncExternalStore(agyAskCards.subscribe, agyAskCards.version, agyAskCards.version);
+  const ask = row.isAgent && row.kind?.toLowerCase() === agyKind ? agyAskCards.view(host.id, row.paneID, prompt, pendingAgyAskCall(pending)) : noAsk;
   const match = prompt === null || prompt.reading === null ? null : readingMatch(prompt.reading);
   const content = match === null ? null : cardContent(match, row.kind);
   // A frame read without its header (always unmatched), and Chat's call the screen agrees with.
@@ -222,7 +236,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
 
   // The card's keys: digits, ↑ ↓ and Return, while no text field has the focus.
   // The feedback survey has no default choice and answers only on a press of one of its four buttons.
-  const keyed = shown && !customOpen && keysActive && match !== null && match.kind !== "agySurvey" && !answering && host.state === "connected";
+  const keyed = shown && !customOpen && keysActive && match !== null && match.kind !== "agySurvey" && match.kind !== "agyQuestions" && !answering && host.state === "connected";
   const paneId = row.paneID;
   const hostId = host.id;
   useEffect(() => {
@@ -254,10 +268,28 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
     return () => window.removeEventListener("keydown", onKey);
   }, [keyed, match, hostId, paneId, answerKey, customDigit]);
 
-  if (!shown) return null;
+  // Antigravity CLI's questions; while their answer goes, whatever Herdr calls the pane meanwhile.
+  if (ask.card !== null && (shown || ask.card.state === "sending")) {
+    const { form } = ask.card;
+    return (
+      <AgyAskCard
+        view={ask.card}
+        note={ask.note}
+        connected={host.state === "connected"}
+        onPick={(page, option) => void agyAskCards.pick(bridge, host, row.paneID, form, page, option)}
+        onTurn={(page) => agyAskCards.turn(host.id, row.paneID, form, page)}
+        onSubmit={() => void agyAskCards.submit(bridge, host, row.paneID, form)}
+        onShowTerminal={onShowTerminal}
+      />
+    );
+  }
+  // The questions Codex asks while it works: nothing waits on them, so there is no card, only their line.
+  if (!shown && row.isAgent && row.kind?.toLowerCase() === "codex") return <CodexAsyncLine host={host} paneId={row.paneID} onShowTerminal={onShowTerminal} />;
+  if (!shown) return ask.note === null ? null : <AgyAskNote note={ask.note} onShowTerminal={onShowTerminal} onClose={() => agyAskCards.dismiss(host.id, row.paneID)} />;
   const agent = agentName(row.kind);
   // The last answer's note shows under every kind of card.
-  const note = card.note === null ? null : <div className="nc-note">{card.note}</div>;
+  const noted = ask.note ?? card.note;
+  const note = noted === null ? null : <div className="nc-note">{noted}</div>;
 
   // An agent's start screen (Codex's hook review): what it asks and
   // where to answer it. Nothing here answers it (no option, no key).
@@ -304,13 +336,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
           <span className="nc-t">{`${agent} needs you`}</span>
         </div>
         {subject === null ? null : <SubjectLines subject={subject} />}
-        {lines.length === 0 ? null : <CappedPre className="nc-lines" lines={lines} resetKey={lines.join("\n")} />}
-        <div className="nc-foot">
-          <button className="btn sm nc-term" onClick={onShowTerminal}>
-            Answer in Terminal
-          </button>
-          <span className="nc-hint">The app cannot read this question’s options; its own keys answer it there.</span>
-        </div>
+        <ScreenCard key={screenCardId(host, row, prompt)} host={host} row={row} prompt={prompt} lines={lines} covered={covered} onShowTerminal={onShowTerminal} />
         {note}
       </div>
     );
@@ -332,6 +358,8 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
     );
   const approval = content.kind === "edit" || content.kind === "run" || content.kind === "create";
   const disabled = card.busy || host.state !== "connected";
+  // The digits that pick: from 1, or only the options in view.
+  const pickKeys = `${content.options[0]?.key ?? "1"} to ${customDigit ?? content.options.at(-1)?.key ?? "1"}`;
   // Options with their descriptions go one per row.
   const described = content.options.some((option) => option.detail !== undefined);
   return (
@@ -424,7 +452,7 @@ export function NeedsCard({ host, row, onShowTerminal, keysActive = true, pendin
           {content.flow === null ? null : <div className="nc-flow">{content.flow}</div>}
           {selection < 0 || customOpen ? null : (
             <div className="nc-hint">
-              {canWrite ? `1 to ${customDigit ?? content.options.length} pick · Return confirms selection` : keyHint(content)}
+              {canWrite ? `${pickKeys} pick · Return confirms selection` : keyHint(content)}
             </div>
           )}
         </>

@@ -107,6 +107,8 @@ export interface MachineDoctorCliStatus {
 
 /** Structured read-only diagnostic report returned by checkMachineDoctor. */
 export interface MachineDoctorReport {
+  readonly mosh?: boolean;
+  readonly moshVersion?: string | null;
   readonly os: string;
   readonly arch: string;
   readonly shell: string;

@@ -126,11 +126,11 @@ describe("what still sends as before", () => {
     expect(m.log).toEqual([["read"], ["prompt", "go on"]]);
   });
 
-  it("Chat's own message left there: cleared, read empty, then the send goes (no styled read)", async () => {
+  it("Chat's own message left there: cleared without a pre-clear styled read, verified empty with styled read, then the send goes", async () => {
     const claude = new FakeClaudeQueue({ working: false, input: "an earlier message" });
     const m = machine(claude, ["an earlier message"]);
     await sendBound(m.site, "w1:p1", "the next message", claudeBinding);
-    expect(m.log.filter((entry) => entry[0] !== "read")).toEqual([["keys", ["ctrl+u", "Backspace"]], ["prompt", "the next message"]]);
+    expect(m.log).toEqual([["read"], ["keys", ["ctrl+u", "Backspace"]], ["read styled"], ["prompt", "the next message"]]);
     expect(claude.sent).toEqual(["the next message"]);
   });
 

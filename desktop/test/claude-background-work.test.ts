@@ -353,11 +353,11 @@ describe.skipIf(skip)("the card rendered", () => {
     expect(render()).not.toContain("nc-opt on");
   });
 
-  it("the folder trust question keeps today's unmatched card", () => {
+  it("the folder trust question is the unknown question's card", () => {
     needsCards.receive([prompt(L.claude2_1_303Trust)]);
     const html = render();
     expect(html).toContain('data-needs-card="unmatched"');
-    expect(html).toContain("The app cannot read this question’s options; its own keys answer it there.");
+    expect(html).toContain("The app cannot read this question’s options; answer it in the Terminal.");
   });
 });
 

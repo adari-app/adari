@@ -71,7 +71,7 @@ function rig(options: { failed: boolean; changesFirst: boolean }) {
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "model-catalogs.json");
   if (options.failed) writeFileSync(file, catalogCacheText([], [{ host: "mini", agent: "agy", at: T - 60_000, kind: "error" }]), { mode: 0o600 });
-  let release: (() => void) | null = null;
+  let answerHeld: (() => void) | null = null;
   const machine = {
     connected: false,
     held: false,
@@ -82,7 +82,7 @@ function rig(options: { failed: boolean; changesFirst: boolean }) {
         machine.runs += 1;
         const answer: ListRun = { kind: "ran", code: 0, output: listOutput };
         if (!machine.held) return Promise.resolve(answer);
-        return new Promise<ListRun>((resolve) => (release = () => resolve(answer)));
+        return new Promise<ListRun>((resolve) => (answerHeld = () => resolve(answer)));
       },
     },
   };
@@ -92,7 +92,8 @@ function rig(options: { failed: boolean; changesFirst: boolean }) {
     store: new FileCatalogStore(file),
     now: () => T,
     changed: (hostId: string, view: CatalogView) => void queued.push({ hostId, view }),
-    deadlineMs: 50,
+    // Longer than a held read ever takes here, on a busy machine too: no test of this file is about a read that times out.
+    deadlineMs: 10_000,
   });
   registered.handles.clear();
   registerIpc({ hosts: { backend: () => null, list: () => [], refresh: async () => undefined }, modelCatalogs: catalogs } as never);
@@ -129,7 +130,13 @@ function rig(options: { failed: boolean; changesFirst: boolean }) {
       return () => (listener = null);
     },
   }) as never);
-  return { machine, store, deliver, answered, release: () => release?.() };
+  /** Lets the held read answer; back once main has ended it (its list kept in the cache file, its change sent). */
+  const release = async (): Promise<void> => {
+    answerHeld?.();
+    await catalogs.afterReading("mini", "agy");
+    await settle();
+  };
+  return { machine, store, deliver, answered, release };
 }
 
 /** The picker as the page draws it from the store's view, and its Refresh button. */
@@ -201,8 +208,7 @@ describe("the page follows main's newest word for a list", () => {
     expect(reading?.props["children"]).toBe("Refreshing\u{2026}");
     expect(reading?.props["aria-disabled"]).toBe(true);
 
-    r.release();
-    await settle();
+    await r.release();
     expect(r.store.view("mini", "agy")?.loading).toBe(true);
     r.deliver();
     expect(r.store.view("mini", "agy")).toMatchObject({ models: listed, error: null, loading: false });

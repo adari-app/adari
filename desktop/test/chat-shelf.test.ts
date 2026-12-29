@@ -27,7 +27,8 @@ class Counting implements TranscriptFileReader<TranscriptSessionRef> {
   now = 0;
   most = 0;
   calls = 0;
-  constructor(private readonly delayMs = 30) {}
+  /** `together`: how many calls of the readers that share it were in flight at once. */
+  constructor(private readonly delayMs = 30, private readonly together = { now: 0, most: 0 }) {}
   async locate(): Promise<string | null> {
     return this.held("/x.jsonl");
   }
@@ -41,11 +42,14 @@ class Counting implements TranscriptFileReader<TranscriptSessionRef> {
     this.now += 1;
     this.calls += 1;
     this.most = Math.max(this.most, this.now);
+    this.together.now += 1;
+    this.together.most = Math.max(this.together.most, this.together.now);
     try {
       await sleep(this.delayMs);
       return value;
     } finally {
       this.now -= 1;
+      this.together.now -= 1;
     }
   }
 }
@@ -130,21 +134,19 @@ describe("warming", () => {
 
   it("lets one warming read at a time go to a machine; another machine's do not wait; one on show reads straight through", async () => {
     const gate = new ChatWarmGate();
-    const mac1 = new Counting();
-    const mac2 = new Counting();
+    const together = { now: 0, most: 0 };
+    const mac1 = new Counting(30, together);
+    const mac2 = new Counting(30, together);
     const warming1 = Array.from({ length: 3 }, () => new WarmingReader(mac1, "mac-1", gate));
     const warming2 = new WarmingReader(mac2, "mac-2", gate);
-    const start = Date.now();
     const three = async (reader: WarmingReader<TranscriptSessionRef>) => {
       for (let index = 0; index < 3; index += 1) await reader.read("/x.jsonl", 0, 1);
     };
     await Promise.all([...warming1.map(three), three(warming2)]);
-    const took = Date.now() - start;
     expect(mac1.calls).toBe(9);
     expect(mac1.most, "one warming read in flight on the machine").toBe(1);
     expect(mac2.most).toBe(1);
-    // Mac 2's three reads went alongside Mac 1's nine: about nine reads' time (270 ms), not twelve (360 ms).
-    expect(took, `${took} ms`).toBeLessThan(330);
+    expect(together.most, "Mac 2's reads went alongside Mac 1's").toBe(2);
     // On show: no gate.
     for (const reader of warming1) reader.warming = false;
     await Promise.all(warming1.map((reader) => reader.size("/x.jsonl")));

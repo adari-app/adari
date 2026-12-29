@@ -25,7 +25,9 @@
 //   conversation, and T3 Code drops it too (AntigravityChildWork.ts:337-341).
 // - A tool's result, one of the eleven result types (:141-151): its call's output.
 // Status (:158-169): `DONE`; `ERROR` (a failed tool step: the output is a failure); `RUNNING` (a command gone
-// async: its call returned, the rest is in a task log Chat does not read, transcript_parser.go:59-64). Any other
+// async: its call returned, the rest is in a task log Chat does not read, transcript_parser.go:59-64). `CANCELED`
+// (agy 1.6.3, recorded 2026-12-23): your Esc ended the turn while the step ran; the step stays unrecognised (its cut
+// text is not shown), and the first one after your message is the turn's stop (an interrupted notice). Any other
 // status, any other type, a line that is not a step: unknown (the unrecognised note), never attached.
 //
 // Results carry no call id (:182-187). The result of a planner step's call is the step right after it
@@ -53,6 +55,7 @@
 // message, or a planner step past the call's window. A command's `GENERIC` result reads "Command exited with code N."
 // then "Command output:" and the output.
 
+import { agyAskToolName, readAgyAskCall } from "../../prompt/agy-ask-call";
 import { firstLine, LineResult, messageFrom, otherToolName, type TranscriptLineResult } from "../claude-parser";
 import { CodexRolloutParser } from "../codex-parser";
 import { searchDetail, toolCall, toolOutput, type ChatToolCall, type ChatToolKind, type ChatToolOutput, type TranscriptEvent } from "../model";
@@ -388,6 +391,9 @@ export class AntigravityTranscriptParser {
   /** The highest step index of any valid `PLANNER_RESPONSE` read (with or without calls). */
   private lastPlannerStep: number | null = null;
   private opening: AntigravitySeamOpening = emptyAntigravitySeamOpening();
+  /** The highest step of your messages read (-1: none), and the one whose turn's stop was already told. */
+  private lastUserStep = -1;
+  private stoppedAfter: number | null = null;
 
   clone(): AntigravityTranscriptParser {
     const copy = new AntigravityTranscriptParser();
@@ -401,6 +407,8 @@ export class AntigravityTranscriptParser {
     copy.runningPlanners = new Set(this.runningPlanners);
     copy.lastPlannerStep = this.lastPlannerStep;
     copy.opening = copyAntigravitySeamOpening(this.opening);
+    copy.lastUserStep = this.lastUserStep;
+    copy.stoppedAfter = this.stoppedAfter;
     return copy;
   }
 
@@ -538,6 +546,7 @@ export class AntigravityTranscriptParser {
     // A step number past the safe integers is not a step (its neighbours could not be told apart).
     if (index === null || !Number.isSafeInteger(index) || index < 0 || type === null || type.length === 0) return LineResult.unknown("(no step)");
     const status = step.status === undefined ? null : asString(step.status);
+    if (status === "CANCELED") return { events: this.stopped(index), outcome: { kind: "unknown", type: `${type}:${status}` } };
     if (step.status !== undefined && (status === null || !statuses.has(status))) return LineResult.unknown(`${type}:${String(status ?? "?")}`);
     if (this.steps.has(index) && !(type === "PLANNER_RESPONSE" && this.runningPlanners.has(index))) return LineResult.skipped(type);
     const time = parseChatDate(asString(step.created_at));
@@ -560,6 +569,7 @@ export class AntigravityTranscriptParser {
           return LineResult.of(this.settle(), type);
         }
         this.closeOpening("user", index, time);
+        this.lastUserStep = Math.max(this.lastUserStep, index);
         // The conversation moved on: a call whose own result step was never written settles before the message.
         const abandoned = this.planners.flatMap((planner) => this.unanswered(planner, time));
         this.planners = [];
@@ -612,6 +622,16 @@ export class AntigravityTranscriptParser {
     }
   }
 
+  /**
+   * The turn's stop, once per turn however many of its steps were canceled. Its time is not known: a step's
+   * `created_at` is when it began.
+   */
+  private stopped(index: number): TranscriptEvent[] {
+    if (index < this.lastUserStep || this.stoppedAfter === this.lastUserStep) return [];
+    this.stoppedAfter = this.lastUserStep;
+    return [{ type: "notice", notice: { id: `agy-${index}/stop`, kind: "interrupted", time: null }, endsTurn: true }];
+  }
+
   private planner(
     index: number,
     step: JSONObject,
@@ -643,7 +663,10 @@ export class AntigravityTranscriptParser {
       const name = asString(call.name);
       if (name === null || name.length === 0) return;
       const id = `agy-${index}-${number}`;
-      events.push({ type: "toolStarted", call: antigravityToolCall(id, name, decodedArguments(call.args), time) });
+      // Its questions whole, for the needs card; a step that says its fields were cut gives none.
+      const asked = name === agyAskToolName ? readAgyAskCall(call.args, step.truncated_fields) : null;
+      const started = antigravityToolCall(id, name, decodedArguments(call.args), time);
+      events.push({ type: "toolStarted", call: asked === null ? started : { ...started, askQuestions: asked } });
       calls.push({ id, name, index: number });
     });
     if (calls.length === 0) {

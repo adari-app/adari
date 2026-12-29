@@ -89,6 +89,41 @@ describe("Usage spend pricing table, model resolution, and long-context/cache-wr
       }),
     ).toBeCloseTo(0.16, 6);
 
+    // Claude Opus 5.6 and Sonnet 5.6 explicit, dot-normalized, fast mode, and family fallbacks
+    expect(resolveStaticModelPrice("claude-opus-5-6")).toEqual(STATIC_MODEL_PRICES["claude-opus-5-6"]);
+    expect(resolveStaticModelPrice("claude-opus-5.6")).toEqual(STATIC_MODEL_PRICES["claude-opus-5-6"]);
+    expect(resolveStaticModelPrice("claude-opus-5-9")).toEqual(STATIC_MODEL_PRICES["claude-opus-5-6"]);
+    expect(resolveStaticModelPrice("claude-sonnet-5-6")).toEqual(STATIC_MODEL_PRICES["claude-sonnet-5-6"]);
+    expect(resolveStaticModelPrice("claude-sonnet-5.6")).toEqual(STATIC_MODEL_PRICES["claude-sonnet-5-6"]);
+    expect(resolveStaticModelPrice("claude-sonnet-5-9")).toEqual(STATIC_MODEL_PRICES["claude-sonnet-5-6"]);
+    expect(
+      estimateTokenUsageCostUsd("claude-opus-5-6", {
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        cacheReadTokens: 1_000_000,
+        cacheCreation5mTokens: 1_000_000,
+        cacheCreation1hTokens: 1_000_000,
+        cacheReadIsInputSubset: false,
+      }),
+    ).toBeCloseTo(37.2, 6);
+    expect(
+      estimateTokenUsageCostUsd("claude-opus-5-6-fast", {
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        cacheReadIsInputSubset: false,
+      }),
+    ).toBeCloseTo(48, 6);
+    expect(
+      estimateTokenUsageCostUsd("claude-sonnet-5-6", {
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        cacheReadTokens: 1_000_000,
+        cacheCreation5mTokens: 1_000_000,
+        cacheCreation1hTokens: 1_000_000,
+        cacheReadIsInputSubset: false,
+      }),
+    ).toBeCloseTo(18.6, 6);
+
     // Claude Fable 5.2 explicit, dot-normalized, and family fallback
     expect(resolveStaticModelPrice("claude-fable-5-2")).toEqual(STATIC_MODEL_PRICES["claude-fable-5-2"]);
     expect(resolveStaticModelPrice("claude-fable-5.2")).toEqual(STATIC_MODEL_PRICES["claude-fable-5-2"]);

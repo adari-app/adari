@@ -952,12 +952,12 @@
   box-shadow: inset 0 0 0 1px var(--l2, rgba(255, 255, 255, 0.11)), 0 24px 60px rgba(0, 0, 0, 0.65);
 }
 
-/* ---------- Pair iPhone or iPad modal (Halo v2 600 px dialog) ---------- */
+/* ---------- Pair iPhone or iPad modal (Halo v2 dialog) ---------- */
 dialog.pair-dlg {
   inset: 0;
   transform: none;
   margin: auto;
-  width: min(600px, 94vw);
+  width: min(712px, 94vw);
   max-height: 92vh;
   overflow: auto;
   padding: 22px 22px 18px;
@@ -1011,20 +1011,23 @@ dialog.pair-dlg::backdrop {
 
 .pair-dlg-b {
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr);
+  grid-template-columns: 304px minmax(0, 1fr);
   gap: 22px;
   margin-top: 18px;
   align-items: start;
 }
 .pair-qr-col {
+  max-width: 304px;
+  justify-self: center;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
 }
 .pair-qr {
-  width: 216px;
-  height: 216px;
+  width: 100%;
+  aspect-ratio: 1;
   border-radius: 12px;
   background: #ffffff;
   padding: 12px;
@@ -1040,7 +1043,10 @@ dialog.pair-dlg::backdrop {
   font-size: 12px;
   padding: 16px;
 }
-.pair-qr svg { width: 192px; height: 192px; display: block; }
+.pair-qr > div { width: 100%; }
+.pair-qr svg { width: 100%; height: auto; display: block; }
+.pair-success, .pair-ready { color: var(--add, #7CCF9A); }
+.pair-ready { margin-left: 8px; font-size: 11px; }
 .pair-qr-meta {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;

@@ -33,6 +33,7 @@ import {
   type MainTab,
   type PaneAction,
   type PaneActionResult,
+  type QrPairingPendingState,
   type StopRunGuard,
 } from "../shared/ipc-contract";
 import { markSeenDone, reconcileSeenDone, type SeenDone } from "../shared/seen-done";
@@ -74,8 +75,8 @@ import { revealRequests } from "./search/reveal";
 import { SearchScreen, searchAllText, useSearchState } from "./search/Search";
 import { isTooShort, selectedRequest, type SearchOpenRequest } from "../shared/search/view";
 import { AddHostDialog } from "./components/AddHostDialog";
-import { PairPhoneModal, iosAppUrl } from "./components/PairPhoneModal";
-import { isRemotePairingHost, isThisMacPairingHost, pairingJumpHost, pairingPreview, type PairingMachine } from "../shared/qr-pairing";
+import { PairPhoneModal, iosAppUrl, type PairingModalMachine } from "./components/PairPhoneModal";
+import { coalescePairingEntries, instantPairingIneligibleReason, isThisMacPairingHost, savedPairingMachine } from "../shared/qr-pairing";
 import { UsageModal } from "./components/UsageModal";
 import { HostKeyDialog } from "./components/HostKeyDialog";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
@@ -361,30 +362,6 @@ export function oneChangesTile(entries: readonly TileEntry[], focusedPaneId: str
   return entries.map((entry) => (entry.view === "changes" && entry !== shown ? { ...entry, view: "chat" } : entry));
 }
 
-interface PairingChoice {
-  readonly id: string;
-  readonly machine: PairingMachine;
-  readonly isThisMac?: boolean;
-}
-
-function pairingChoice(settings: HostSettings | null, thisMacAddresses: readonly string[] = []): PairingChoice | null {
-  if (!settings) return null;
-  const { id, name, username, port, backendPreference } = settings;
-  const host = settings.host.trim().replace(/^\[([a-f0-9:.]+)\]$/i, "$1");
-  const proxyJump = settings.proxyJump?.trim() || undefined;
-  const machine: PairingMachine = {
-    label: name, host, port, user: username, backend: backendPreference ?? "auto",
-    ...(proxyJump ? { proxyJump } : {}),
-  };
-  if (!pairingPreview({ v: 1, machines: [machine] }) || !isRemotePairingHost(host)) return null;
-  if (proxyJump !== undefined) {
-    const jumpHost = pairingJumpHost(proxyJump);
-    if (jumpHost === null || !isRemotePairingHost(jumpHost)) return null;
-  }
-  const isThisMac = isThisMacPairingHost(host, proxyJump, thisMacAddresses);
-  return isThisMac ? { id, machine, isThisMac: true } : { id, machine };
-}
-
 interface LaneStartIdentity {
   readonly paneId: string;
   readonly tabId: string;
@@ -501,7 +478,31 @@ export function App() {
   const [hostDialog, setHostDialog] = useState<{ editing: HostSettings | null } | null>(null);
   // On-demand Multi-Host Subscription Usage & Quota Deck modal.
   const [usageOpen, setUsageOpen] = useState(false);
-  const [pairing, setPairing] = useState<readonly PairingChoice[] | null>(null);
+  const [pairing, setPairing] = useState<readonly PairingModalMachine[] | null>(null);
+  const pairingOpenGenRef = useRef(0);
+  const [pairingPending, setPairingPending] = useState<QrPairingPendingState | null>(null);
+  const [pairingWarning, setPairingWarning] = useState<string | null>(null);
+  useEffect(() => {
+    const qr = bridge.qrPairing;
+    if (!qr) return;
+    let active = true;
+    void qr.pendingState?.().then(state => {
+      if (active) setPairingPending(state.pendingCount > 0 ? state : null);
+    }).catch(() => undefined);
+    const unsub = qr.onEvent?.(event => {
+      if (event.kind === "dismiss") {
+        pairingOpenGenRef.current += 1;
+        setPairing(null);
+      } else if (event.kind === "pending") {
+        setPairingPending(event.state.pendingCount > 0 ? event.state : null);
+        if (event.state.pendingCount === 0) setPairingWarning(null);
+      }
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [bridge.qrPairing]);
   // Persisted sidebar grouping ("host" | "status" | "project") and pinned pane keys ("hostId::paneId").
   const [sidebarPrefs, setSidebarPrefs] = useState<SidebarPrefs>(() => loadSidebarPrefs(localStore()));
   const sidebarPrefsRef = useRef<SidebarPrefs>(sidebarPrefs);
@@ -1897,15 +1898,43 @@ export function App() {
   const closeRowMenu = useCallback(() => setRowMenu(null), []);
 
   const openPairing = useCallback(async () => {
+    const openGen = ++pairingOpenGenRef.current;
     const remote = hostsRef.current.filter(host => host.kind === "ssh" && host.id !== "local");
     const thisMacAddresses = info?.thisMacAddresses ?? [];
     try {
-      const choices = await Promise.all(
-        remote.map(async host => pairingChoice(await bridge.hostSettings(host.id), thisMacAddresses)),
-      );
-      setPairing(choices.filter(choice => choice !== null));
+      const local = bridge.qrPairing ? await bridge.qrPairing.thisMacInfo().catch(() => null) : null;
+      if (openGen !== pairingOpenGenRef.current) return;
+      type RankedPairingChoice = PairingModalMachine & { readonly rank?: number };
+      const choices: RankedPairingChoice[] = [];
+      if (local) choices.push({ id: "this-mac", ...local, isThisMac: true, rank: 3 });
+      const saved = await Promise.all(remote.map(async host => {
+        const machine = savedPairingMachine(await bridge.hostSettings(host.id));
+        if (!machine) return null;
+        const self = isThisMacPairingHost(machine.host, machine.proxyJump, thisMacAddresses, machine.port);
+        const eligible = instantPairingIneligibleReason(machine) === null;
+        const connected = host.state === "connected";
+        const rank = (connected ? 2 : 0) + (eligible ? 1 : 0);
+        return {
+          id: host.id, machine, rank,
+          ...(self && !local ? { isThisMac: true } : {}),
+          ...(host.doctor?.mosh || host.doctor?.moshVersion ? { moshInstalled: true } : {}),
+        } as RankedPairingChoice;
+      }));
+      if (openGen !== pairingOpenGenRef.current) return;
+      const allLocalAddresses = [
+        ...thisMacAddresses,
+        ...(local ? [local.machine.host, ...(local.machine.routes ?? [])] : []),
+      ];
+      const coalesced = coalescePairingEntries(
+        [...choices, ...saved.filter((choice): choice is RankedPairingChoice => choice !== null)],
+        allLocalAddresses,
+        (candidate, existing) => (candidate.rank ?? 0) > (existing.rank ?? 0),
+      ).map(({ rank: _rank, ...entry }): PairingModalMachine => entry);
+      setPairing(coalesced);
     } catch {
-      setNotice("Could not load saved machines for pairing. Try again.");
+      if (openGen === pairingOpenGenRef.current) {
+        setNotice("Could not load saved machines for pairing. Try again.");
+      }
     }
   }, [bridge, info?.thisMacAddresses]);
 
@@ -3572,6 +3601,20 @@ export function App() {
           </button>
         </div>
       )}
+      {pairingPending !== null || pairingWarning !== null ? (
+        <div className="qol-recovery-banner" role="alert" data-pairing-revocation-warning="">
+          <span>
+            {pairingPending !== null
+              ? `A previous one-time pairing key could not be revoked on ${pairingPending.labels.length ? pairingPending.labels.join(", ") : "a machine"}. Reconnect to remove it, or it will expire automatically in under 5 minutes.`
+              : pairingWarning}
+          </span>
+          {pairingPending === null ? (
+            <button type="button" className="qol-recovery-x" aria-label="Dismiss pairing warning" onClick={() => setPairingWarning(null)}>
+              ×
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {fanoutOpen && (
         <dialog ref={fanoutDialog} aria-label={draft ? "Fan-out brief" : "Merge back"} aria-modal="true"
           style={{ margin: "auto", width: "min(940px, 96vw)", height: "min(820px, 92vh)", border: "1px solid var(--l2)", borderRadius: 14, background: "var(--s0)", color: "var(--ink-1)" }}
@@ -3730,9 +3773,16 @@ export function App() {
       {pairing !== null && (
         <PairPhoneModal
           machines={pairing}
+          instantAvailable={info.platform === "darwin" && !info.demo && !info.capture}
           appStoreUrl={iosAppUrl}
-          onClose={() => setPairing(null)}
+          pendingRevocation={pairingPending}
+          onRevocationWarning={setPairingWarning}
+          onClose={() => {
+            pairingOpenGenRef.current += 1;
+            setPairing(null);
+          }}
           onAddMachine={() => {
+            pairingOpenGenRef.current += 1;
             setPairing(null);
             setHostDialog({ editing: null });
           }}

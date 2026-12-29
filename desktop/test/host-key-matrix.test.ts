@@ -31,7 +31,6 @@ vi.mock("ssh2", async (importOriginal) => {
   return { ...mocked, default: mocked };
 });
 
-import { utils } from "ssh2";
 
 import { HerdrTuiBackend } from "../src/main/herdr/backend";
 import {
@@ -44,7 +43,7 @@ import {
 import { connectSsh, type SshHostConfig } from "../src/main/herdr/ssh";
 import type { TopologyPaneInfo } from "../src/main/herdr/wire";
 import { HostRegistry } from "../src/main/hosts";
-import { InProcessMac, makeHostKey } from "./support/in-process-ssh";
+import { InProcessMac, makeHostKey, makeKeyPair } from "./support/in-process-ssh";
 
 const host = "mac.invalid";
 const withPassword: SshHostConfig = {
@@ -66,7 +65,7 @@ function scratch(): string {
 /** A throwaway client key in the scratch folder (OpenSSH format), for key sign-in. */
 function withKeyFile(): SshHostConfig {
   const file = path.join(scratch(), "client_ed25519");
-  writeFileSync(file, utils.generateKeyPairSync("ed25519").private, { mode: 0o600 });
+  writeFileSync(file, makeKeyPair().private, { mode: 0o600 });
   return { ...withPassword, auth: "key", privateKeyPath: file, secret: () => null };
 }
 

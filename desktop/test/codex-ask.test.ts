@@ -360,11 +360,11 @@ describe("the card rendered", () => {
     expect(html).toContain('<span class="l">Cancel</span><span class="d">Cancel this tool call</span>');
   });
 
-  it("a two-field form keeps Answer in Terminal (unmatched)", () => {
+  it("a two-field form is the unknown question's card (unmatched)", () => {
     needsCards.receive([shown(C.twoFields)]);
     const html = render();
     expect(html).toContain('data-needs-card="unmatched"');
-    expect(html).toContain("Answer in Terminal");
+    expect(html).toContain("Open Terminal");
   });
 });
 

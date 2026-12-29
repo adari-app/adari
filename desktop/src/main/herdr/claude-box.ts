@@ -46,12 +46,14 @@ import {
   boxClearKeys,
   claudeBoxRows,
   claudeBoxTexts,
+  hasOpaqueBoxChip,
   held as heldIn,
   imagePaths,
   isOwn,
   claudeBoxWidth,
   pullClearKeys,
   pulledStart,
+  remainingDrawnRows,
   takeBackMost,
   readClaudeScreenFacts,
   remnant,
@@ -70,16 +72,24 @@ import {
 import { claudeInputScreen } from "../../shared/claude-box";
 import { noAccount, queueAccount, type QueueAccount, type QueueRecord } from "../../shared/claude-queue-record";
 import { isAgyOwn, isAgyPulledStart, readAgyScreenFacts, type AgyScreenFacts } from "../../shared/agy-input";
+import { linesHeld, matchText } from "../../shared/chat/pending";
+import type { AfterStopFallback } from "../../shared/ipc-contract";
 
 export type { BoxBefore, QueuedTakeBack } from "../../shared/claude-screen";
 
 /** Lines read for the box (it and the working line stand at the bottom). */
 export const boxReadLines = 60;
-/** Reads after an Esc until the box shows text (Claude Code puts the message back within a frame or two) and its working line is gone. */
-export const afterStopReads = 5;
+/** Reads after an Esc until the box shows text (Claude Code puts the message back after abort/redraw) and its working line is gone. */
+export const afterStopReads = 15;
 export const afterStopGapMs = 200;
+/** Overall monotonic clock cap for post-Esc polling so slow SSH round-trips cannot stretch the loop indefinitely. */
+export const afterStopWaitMs = 3_000;
+/** Bounded post-idle settle reads once the working line disappears while still looking for a returned prompt. */
+export const afterStopIdleReads = 5;
 /** After keys, before the read that proves the box empty. */
 export const clearSettleMs = 120;
+/** Separate cap for post-clear verification (and any retry) once a clear attempt has started. */
+export const clearVerifyWaitMs = 1_500;
 
 /** The pane as these steps need it. */
 export interface ClaudeBoxSite {
@@ -109,6 +119,7 @@ export const steadyNow = (): number => performance.now();
 
 /** One read's facts and the rows Claude Code draws in its box, blank ones included (claudeBoxRows). */
 type Shown = ClaudeScreenFacts & { readonly rows: number };
+type ShownSized = Shown & { readonly width: number | null };
 
 async function facts(site: ClaudeBoxSite): Promise<Shown | null> {
   try {
@@ -119,6 +130,105 @@ async function facts(site: ClaudeBoxSite): Promise<Shown | null> {
   }
 }
 
+type TimedResult<T> =
+  | { readonly status: "ok"; readonly value: T }
+  | { readonly status: "error" }
+  | { readonly status: "timeout" };
+
+/**
+ * Races an async backend operation against a clean timeout on `budgetMs`, clearing the timer on completion and
+ * swallowing any late settlement so stalled transport reads cannot hold a pane queue or trigger unhandled rejections.
+ */
+function raceWithBudget<T>(promise: Promise<T>, budgetMs: number): Promise<TimedResult<T>> {
+  if (budgetMs <= 0) {
+    void promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    return Promise.resolve({ status: "timeout" });
+  }
+  return new Promise<TimedResult<T>>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ status: "timeout" });
+    }, budgetMs);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ status: "ok", value });
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ status: "error" });
+      },
+    );
+  });
+}
+
+interface ReadBudget {
+  reads: number;
+  readonly maxReads: number;
+}
+
+type TimedFacts =
+  | { readonly status: "ok"; readonly now: ShownSized }
+  | { readonly status: "error" }
+  | { readonly status: "timeout" };
+
+/**
+ * Prefers a styled read (`readStyled` + `claudeInputScreen`) so dim predictive suggestions in an empty box
+ * read as empty rather than non-empty drafts; falls back to plain `read()` when `readStyled` is absent or throws,
+ * strictly enforcing both the remaining monotonic deadline and the shared backend read count.
+ */
+async function styledFactsWithBudget(
+  site: ClaudeBoxSite,
+  deadline: number,
+  clock: () => number,
+  budget?: ReadBudget,
+): Promise<TimedFacts> {
+  const takeRead = (): boolean => {
+    if (budget === undefined) return true;
+    if (budget.reads >= budget.maxReads) return false;
+    budget.reads += 1;
+    return true;
+  };
+  let raw: string;
+  if (site.readStyled !== undefined) {
+    const remaining = deadline - clock();
+    if (remaining <= 0) return { status: "timeout" };
+    if (!takeRead()) return { status: "timeout" };
+    const styled = await raceWithBudget(site.readStyled(), remaining);
+    if (styled.status === "timeout" || clock() >= deadline) return { status: "timeout" };
+    if (styled.status === "ok") {
+      raw = styled.value;
+    } else {
+      const fallbackRemaining = deadline - clock();
+      if (fallbackRemaining <= 0) return { status: "timeout" };
+      if (!takeRead()) return { status: "error" };
+      const plain = await raceWithBudget(site.read(), fallbackRemaining);
+      if (plain.status === "timeout" || clock() >= deadline) return { status: "timeout" };
+      if (plain.status === "error") return { status: "error" };
+      raw = plain.value;
+    }
+  } else {
+    const remaining = deadline - clock();
+    if (remaining <= 0) return { status: "timeout" };
+    if (!takeRead()) return { status: "timeout" };
+    const plain = await raceWithBudget(site.read(), remaining);
+    if (plain.status === "timeout" || clock() >= deadline) return { status: "timeout" };
+    if (plain.status === "error") return { status: "error" };
+    raw = plain.value;
+  }
+  const screen = claudeInputScreen(raw);
+  return { status: "ok", now: { ...readClaudeScreenFacts(raw), rows: claudeBoxRows(screen), width: claudeBoxWidth(screen) } };
+}
+
 /** At most this many rounds of clearing keys, each proved by a read (the first one empties a box read right). */
 export const clearAttempts = 2;
 
@@ -126,33 +236,39 @@ export const clearAttempts = 2;
  * Empties a box that holds `draft` (our message `mine`) over `rows` drawn rows (blank ones included,
  * claudeBoxRows; the draft's own rows when not given): per row Ctrl+U then Backspace, then a fresh read
  * must show it empty. True when proved empty. Another round goes (at most clearAttempts in all) only while the
- * box still holds exactly our message, or what is left is a start of the text it held (a row the keys did not
- * reach); other text (typed meanwhile, anything else) is left alone and the box is not proved empty
- * (false). Exactly ours by `isOwn`, so a message with pictures shown as Claude Code's chips (chips first or in
- * place) is ours too. A Send's cleanup gives its own exact test (`ours`).
+ * box still holds exactly our message (`ours`), or what is left is strictly an exact prefix of remaining whole drawn
+ * rows (`remainingDrawnRows`, never a partial prefix of a single-line box); other text is left alone and the box is
+ * not proved empty (false). Post-clear verification and any retry are bounded by `verifyWaitMs`.
  */
 export async function clearClaudeBox(
   site: ClaudeBoxSite,
   draft: string,
   mine: string = draft,
-  ours: (draft: string) => boolean = (shown) => isOwn(shown, mine),
+  ours: (draft: string, width?: number | null) => boolean = (shown) => isOwn(shown, mine),
   rows?: number,
+  verifyWaitMs: number = clearVerifyWaitMs,
 ): Promise<boolean> {
+  const clock = site.now ?? steadyNow;
+  const verifyDeadline = clock() + verifyWaitMs;
   let left = draft;
   let drawn = rows;
   for (let attempt = 0; attempt < clearAttempts; attempt += 1) {
+    if (attempt > 0 && clock() >= verifyDeadline) return false;
     try {
       await site.keys(boxClearKeys(left, drawn));
     } catch {
       return false;
     }
-    await site.wait(clearSettleMs);
-    const now = await facts(site);
-    if (now === null || now.draft === null) return false;
-    if (now.draft === "") return true;
-    if (!ours(now.draft) && !pulledStart(now.draft, draft)) return false;
-    left = now.draft;
-    drawn = now.rows;
+    const settleRemaining = verifyDeadline - clock();
+    if (settleRemaining <= 0) return false;
+    await site.wait(Math.min(clearSettleMs, settleRemaining));
+    if (clock() >= verifyDeadline) return false;
+    const read = await styledFactsWithBudget(site, verifyDeadline, clock);
+    if (read.status !== "ok" || read.now.draft === null) return false;
+    if (read.now.draft === "") return true;
+    if (!ours(read.now.draft, read.now.width) && !remainingDrawnRows(read.now.draft, draft)) return false;
+    left = read.now.draft;
+    drawn = read.now.rows;
   }
   return false;
 }
@@ -214,6 +330,10 @@ export interface AfterStop {
   readonly cancelled: string | null;
   /** The box was proved empty afterwards (meaningful only with `cancelled`). */
   readonly cleared: boolean;
+  /** User row identity when claimed with an identified timeline fallback (omitted when none was carried). */
+  readonly cancelledId?: string;
+  /** Antigravity CLI: the page's unsettled sends its box holds, not sent (its queue back in the box, left there). */
+  readonly held?: readonly string[];
 }
 
 /**
@@ -227,6 +347,10 @@ export interface SentClaim {
   last(): string | null;
   /** Takes `text` from the pane's sends; false when it was not there. */
   claim(text: string): boolean;
+  /** Claims a cross-device / post-reload fallback key once for this `(writer, paneID, run)`; false if already claimed. */
+  claimFallback?(key: string): boolean;
+  /** Whether `key` was already claimed as a fallback for this `(writer, paneID, run)`. */
+  hasClaimedFallback?(key: string): boolean;
   /**
    * A send a read claimed from Claude's box whose clear did not prove it empty (null: none): until a read sees the box
    * empty or holding text that is no part of it (`leftoverShows`), the box is that send's leftover, and no earlier
@@ -259,6 +383,13 @@ export function leftoverShows(draft: string, left: Leftover): boolean {
 
 const nothingFound: AfterStop = { cancelled: null, cleared: false };
 
+/** Nothing came back to Chat; which of `unsettled` (oldest first) Antigravity CLI's box still holds as whole lines. */
+function heldByAgy(box: string, unsettled: readonly string[]): AfterStop {
+  const holds = linesHeld(box, unsettled.map(matchText));
+  const held = unsettled.filter((_, at) => holds[at]);
+  return held.length === 0 ? nothingFound : { ...nothingFound, held };
+}
+
 /**
  * Each read after an Esc that shows Claude's box says
  * whether its working line still shows (`working`), until a read shows it
@@ -279,19 +410,49 @@ export type ScreenSeen = (working: boolean) => void;
  * Code's placeholder for pasted text stand for it (`isOwn`'s `unsettled`); a message shown in words matches as before
  * either way.
  */
+interface NormalizedFallback {
+  readonly text: string;
+  readonly id: string | null;
+  readonly claimKey: string;
+}
+
+function normalizeFallback(fallback: AfterStopFallback | null): NormalizedFallback | null {
+  if (fallback === null) return null;
+  if (typeof fallback === "string") {
+    return fallback.trim() === "" ? null : { text: fallback, id: null, claimKey: `text:${fallback}` };
+  }
+  if (fallback.text.trim() === "" || fallback.id.trim() === "") return null;
+  return { text: fallback.text, id: fallback.id, claimKey: `id:${fallback.id}` };
+}
+
+function sameNormalizedText(a: string, b: string): boolean {
+  return a.replace(/\r\n?/gu, "\n").trim() === b.replace(/\r\n?/gu, "\n").trim();
+}
+
 export async function afterStop(
   site: ClaudeBoxSite,
   sent: SentClaim | string | null,
   seen: ScreenSeen = () => undefined,
   known: (found: AfterStop) => void = () => undefined,
   unsettled: readonly string[] = [],
+  fallback: AfterStopFallback | null = null,
 ): Promise<AfterStop> {
   const claims: SentClaim = typeof sent === "object" && sent !== null ? sent : { last: () => sent, claim: () => true };
   const lastSent = claims.last();
-  const pasted = lastSent !== null && unsettled.includes(lastSent);
-  // Still looking for our last send back in Claude's box (until the box first shows text).
-  let looking = lastSent !== null && lastSent.trim() !== "";
+  const fallbackInfo = normalizeFallback(fallback);
+  const fallbackEligible =
+    lastSent === null && fallbackInfo !== null && !(claims.hasClaimedFallback?.(fallbackInfo.claimKey) ?? false);
+  const candidate = lastSent !== null && lastSent.trim() !== "" ? lastSent : fallbackEligible ? fallbackInfo!.text : null;
+  const usingFallback = lastSent === null && candidate !== null;
+  const pasted = !usingFallback && candidate !== null && unsettled.includes(candidate);
+  // Still looking for our candidate back in Claude's box across bounded reads.
+  let looking = candidate !== null;
+  const clock = site.now ?? steadyNow;
+  const deadline = clock() + afterStopWaitMs;
+  const readBudget: ReadBudget = { reads: 0, maxReads: afterStopReads };
+  let poll = 0;
   let gone = false;
+  let idleReads = 0;
   let found = nothingFound;
   let told = false;
   const tell = (): void => {
@@ -299,39 +460,67 @@ export async function afterStop(
     told = true;
     known(found);
   };
-  for (let read = 0; read < afterStopReads; read += 1) {
-    if (read > 0) await site.wait(afterStopGapMs);
-    const now = await facts(site);
-    // No read, or no box (a dialog, a menu): nothing to say about the box or the line above it.
-    if (now === null || now.draft === null) continue;
-    seen(now.working);
-    if (!now.working) gone = true;
-    // The box an earlier read claimed a send from, not proved empty since: while it still shows a part of that send
-    // (`leftoverShows`), it is that send's leftover and no earlier send of ours is taken from it. A read that sees it
-    // empty or holding other text ends it.
-    const left = claims.leftover?.() ?? null;
-    const leftover = left !== null && leftoverShows(now.draft, left);
-    if (left !== null && !leftover) claims.markLeftover?.(null);
-    if (looking && now.draft !== "") {
-      looking = false;
-      // Claimed as it matches, so no later or concurrent read matches the same send.
-      // It matches by `isOwn` (its pictures as chips too, runs of it as placeholders while unsettled); text around it never.
-      if (!leftover && isOwn(now.draft, lastSent!, pasted) && claims.claim(lastSent!)) {
-        const drawn = now.draft;
-        // What the clear's reads left of it, by the clear's own rule (the send, or a start of what it read here).
-        let last = drawn;
-        const ours = (shown: string): boolean => {
-          const mine = isOwn(shown, lastSent!, pasted);
-          if (mine || pulledStart(shown, drawn)) last = shown;
-          return mine;
-        };
-        const cleared = await clearClaudeBox(site, drawn, lastSent!, ours, now.rows);
-        found = { cancelled: lastSent, cleared };
-        if (!cleared) claims.markLeftover?.({ text: lastSent!, drawn, last });
-      }
-      tell();
+  while (readBudget.reads < readBudget.maxReads) {
+    if (poll > 0) {
+      const remaining = deadline - clock();
+      if (remaining <= 0) break;
+      await site.wait(Math.min(afterStopGapMs, remaining));
+      if (clock() >= deadline) break;
     }
-    if (!looking && gone) break;
+    poll += 1;
+    const result = await styledFactsWithBudget(site, deadline, clock, readBudget);
+    if (result.status === "timeout" || clock() >= deadline) break;
+    const wasGone = gone;
+    const now = result.status === "ok" ? result.now : null;
+    if (now !== null && now.draft !== null) {
+      seen(now.working);
+      if (!now.working) gone = true;
+      // The box an earlier read claimed a send from, not proved empty since: while it still shows a part of that send
+      // (`leftoverShows`), it is that send's leftover and no earlier send of ours is taken from it. A read that sees it
+      // empty or holding other text ends it.
+      const left = claims.leftover?.() ?? null;
+      const leftover = left !== null && leftoverShows(now.draft, left);
+      if (left !== null && !leftover) claims.markLeftover?.(null);
+      if (looking && now.draft !== "" && !leftover) {
+        // Do not permanently abort on non-matching non-empty frames (dim hints or partial mid-redraw frames):
+        // keep polling within the bounded window and only claim/clear when the candidate matches on this read.
+        // For timeline-only fallback (no local send proof), require strict literal matching with zero opaque chips.
+        const matched = usingFallback
+          ? !hasOpaqueBoxChip(now.draft) && showsLiteral(now.draft, [candidate!], now.width)
+          : isOwn(now.draft, candidate!, pasted);
+        if (matched) {
+          looking = false;
+          // Claimed as it matches, so no later or concurrent read matches the same send.
+          const claimed = usingFallback
+            ? (claims.claimFallback === undefined ? true : claims.claimFallback(fallbackInfo!.claimKey))
+            : claims.claim(candidate!);
+          if (claimed) {
+            const tiedFallback = !usingFallback && fallbackInfo !== null && sameNormalizedText(fallbackInfo.text, candidate!);
+            if (tiedFallback) claims.claimFallback?.(fallbackInfo!.claimKey);
+            const cancelledId = usingFallback ? fallbackInfo!.id : tiedFallback ? fallbackInfo!.id : null;
+            const drawn = now.draft;
+            const width = now.width;
+            // What the clear's reads left of it, by the clear's own rule (the send, or exact remaining whole rows).
+            let last = drawn;
+            const ours = (shown: string, shownWidth?: number | null): boolean => {
+              const mine = usingFallback
+                ? !hasOpaqueBoxChip(shown) && showsLiteral(shown, [candidate!], shownWidth ?? width)
+                : isOwn(shown, candidate!, pasted);
+              if (mine || remainingDrawnRows(shown, drawn)) last = shown;
+              return mine;
+            };
+            const cleared = await clearClaudeBox(site, drawn, candidate!, ours, now.rows, clearVerifyWaitMs);
+            found = cancelledId === null ? { cancelled: candidate, cleared } : { cancelled: candidate, cleared, cancelledId };
+            if (!cleared) claims.markLeftover?.({ text: candidate!, drawn, last });
+          }
+          tell();
+        }
+      }
+    }
+    if (wasGone) idleReads += 1;
+    else if (gone) idleReads = 1;
+    if (gone && (!looking || idleReads >= afterStopIdleReads)) break;
+    if (clock() >= deadline) break;
   }
   tell();
   return found;
@@ -377,23 +566,28 @@ export async function clearAgyBox(
   draft: string,
   mine: string = draft,
   rows?: number,
+  verifyWaitMs: number = clearVerifyWaitMs,
 ): Promise<boolean> {
+  const clock = site.now ?? steadyNow;
+  const verifyDeadline = clock() + verifyWaitMs;
   let left = draft;
   let drawn = rows;
   for (let attempt = 0; attempt < clearAttempts; attempt += 1) {
+    if (attempt > 0 && clock() >= verifyDeadline) return false;
     try {
       await site.keys(boxClearKeys(left, drawn));
     } catch {
       return false;
     }
-    await site.wait(clearSettleMs);
-    let now: AgyScreenFacts | null = null;
-    try {
-      now = readAgyScreenFacts(await site.read());
-    } catch {
-      now = null;
-    }
-    if (now === null || now.draft === null) return false;
+    const settleRemaining = verifyDeadline - clock();
+    if (settleRemaining <= 0) return false;
+    await site.wait(Math.min(clearSettleMs, settleRemaining));
+    if (clock() >= verifyDeadline) return false;
+    const readRemaining = verifyDeadline - clock();
+    const res = await raceWithBudget(site.read(), readRemaining);
+    if (res.status !== "ok" || clock() >= verifyDeadline) return false;
+    const now: AgyScreenFacts = readAgyScreenFacts(res.value);
+    if (now.draft === null) return false;
     if (now.draft === "") return true;
     if (!isAgyOwn(now.draft, mine) && !isAgyPulledStart(now.draft, draft)) return false;
     left = now.draft;
@@ -404,11 +598,13 @@ export async function clearAgyBox(
 
 /**
  * Post-Escape restore for Antigravity CLI (`agy`):
- * - Polls up to `afterStopReads` times after Escape.
+ * - Polls up to `afterStopReads` times after Escape within `afterStopWaitMs`.
  * - Reports working/idle status to `seen` so "Stopping..." ends as soon as agy returns to its idle box.
  * - Requires current pending/unanswered eligibility (`eligible`) for the exact send before claiming or clearing
  *   on both non-empty and empty boxes, so already-answered turns and unrelated terminal drafts are never touched.
  * - Uses word-boundary-preserving `isAgyOwn` when matching box text (never stripping spaces to conflate words).
+ * - A box that holds anything else (its queue of two or more put back as one text) is left as it is; the page's sends
+ *   in it are told (`held`).
  */
 export async function afterAgyStop(
   site: ClaudeBoxSite,
@@ -422,7 +618,11 @@ export async function afterAgyStop(
   const lastSent = claims.last();
   let looking = lastSent !== null && lastSent.trim() !== "";
   const isEligible = (text: string): boolean => (eligible === undefined ? unsettled.includes(text) : eligible(text));
+  const clock = site.now ?? steadyNow;
+  const deadline = clock() + afterStopWaitMs;
+  let backendReads = 0;
   let gone = false;
+  let idleReads = 0;
   let sawEmptyIdle = false;
   let found = nothingFound;
   let told = false;
@@ -431,45 +631,60 @@ export async function afterAgyStop(
     told = true;
     known(found);
   };
-  for (let read = 0; read < afterStopReads; read += 1) {
-    if (read > 0) await site.wait(afterStopGapMs);
-    let now: AgyScreenFacts | null = null;
-    try {
-      now = readAgyScreenFacts(await site.read());
-    } catch {
-      now = null;
+  while (backendReads < afterStopReads) {
+    if (backendReads > 0) {
+      const remaining = deadline - clock();
+      if (remaining <= 0) break;
+      await site.wait(Math.min(afterStopGapMs, remaining));
+      if (clock() >= deadline) break;
     }
-    if (now === null) continue;
-    if (now.working) {
-      seen(true);
-      continue;
-    }
-    if (now.draft === null) continue;
-    seen(false);
-    gone = true;
-    const left = claims.leftover?.() ?? null;
-    const leftover = left !== null && leftoverShows(now.draft, left);
-    if (left !== null && !leftover) claims.markLeftover?.(null);
-    if (looking && now.draft !== "") {
-      looking = false;
-      if (!leftover && isEligible(lastSent!) && isAgyOwn(now.draft, lastSent!) && claims.claim(lastSent!)) {
-        const cleared = await clearAgyBox(site, now.draft, lastSent!, now.rows);
-        found = { cancelled: lastSent, cleared };
-        if (!cleared) claims.markLeftover?.({ text: lastSent!, drawn: now.draft, last: now.draft });
+    const readBudget = deadline - clock();
+    if (readBudget <= 0) break;
+    backendReads += 1;
+    const res = await raceWithBudget(site.read(), readBudget);
+    if (res.status === "timeout" || clock() >= deadline) break;
+    const wasGone = gone;
+    const now: AgyScreenFacts | null = res.status === "ok" ? readAgyScreenFacts(res.value) : null;
+    if (now !== null) {
+      if (now.working) {
+        seen(true);
+      } else if (now.draft !== null) {
+        seen(false);
+        gone = true;
+        const nextIdleReads = wasGone ? idleReads + 1 : 1;
+        const left = claims.leftover?.() ?? null;
+        const leftover = left !== null && leftoverShows(now.draft, left);
+        if (left !== null && !leftover) claims.markLeftover?.(null);
+        if (looking && now.draft !== "") {
+          looking = false;
+          if (!leftover && isEligible(lastSent!) && isAgyOwn(now.draft, lastSent!) && claims.claim(lastSent!)) {
+            const cleared = await clearAgyBox(site, now.draft, lastSent!, now.rows, clearVerifyWaitMs);
+            found = { cancelled: lastSent, cleared };
+            if (!cleared) claims.markLeftover?.({ text: lastSent!, drawn: now.draft, last: now.draft });
+          } else {
+            found = heldByAgy(now.draft, unsettled);
+          }
+          tell();
+        } else if (!told && now.draft !== "") {
+          found = heldByAgy(now.draft, unsettled);
+          tell();
+        } else if (looking && now.draft === "") {
+          // Wait one settle read after first empty idle frame in case agy populates its box slightly after dropping
+          // "esc to cancel"; recover unanswered/pending text once confirmed empty idle (or on the final read).
+          if ((sawEmptyIdle || backendReads >= afterStopReads || nextIdleReads >= afterStopIdleReads) && isEligible(lastSent!) && !leftover && claims.claim(lastSent!)) {
+            looking = false;
+            found = { cancelled: lastSent, cleared: true };
+            tell();
+          } else {
+            sawEmptyIdle = true;
+          }
+        }
       }
-      tell();
-    } else if (looking && now.draft === "") {
-      // Wait one settle read after first empty idle frame in case agy populates its box slightly after dropping
-      // "esc to cancel"; recover unanswered/pending text once confirmed empty idle (or on the final read).
-      if ((sawEmptyIdle || read === afterStopReads - 1) && isEligible(lastSent!) && !leftover && claims.claim(lastSent!)) {
-        looking = false;
-        found = { cancelled: lastSent, cleared: true };
-        tell();
-      } else {
-        sawEmptyIdle = true;
-      }
     }
-    if (!looking && gone) break;
+    if (wasGone) idleReads += 1;
+    else if (gone) idleReads = 1;
+    if (gone && (!looking || idleReads >= afterStopIdleReads)) break;
+    if (clock() >= deadline) break;
   }
   tell();
   return found;
@@ -507,9 +722,10 @@ export function afterStopOnce(
   run?: BoxRun | null,
   known?: (found: AfterStop) => void,
   unsettled: readonly string[] = [],
+  fallback: AfterStopFallback | null = null,
 ): Promise<AfterStop> {
   // With `run` (the main process always gives it), only a last send that went to that run is ours.
-  return turns.run(writer, paneID, () => afterStop(site, sent.claims(writer, paneID, run), seen, known, unsettled));
+  return turns.run(writer, paneID, () => afterStop(site, sent.claims(writer, paneID, run), seen, known, unsettled, fallback));
 }
 
 /** What the box allows before a send. */
@@ -1294,6 +1510,12 @@ interface SentText {
   readonly stuck?: true;
 }
 
+/** One claimed timeline-fallback key (message id or legacy text) and the run it belonged to. */
+interface ClaimedFallback {
+  readonly key: string;
+  readonly run?: BoxRun | null;
+}
+
 /**
  * The messages Chat sent to each Claude pane by `agent.prompt` (newest last),
  * per machine (its writer object) and pane: what "our own" text in the box is.
@@ -1305,9 +1527,13 @@ interface SentText {
 export class SentTexts {
   /** As many as a take-back asks for (takeBackMost). */
   static readonly kept = takeBackMost;
+  /** Bounded per-pane retention for identity-scoped fallback claims on the active run. */
+  static readonly keptFallbacks = 64;
   private readonly byWriter = new WeakMap<object, Map<string, SentText[]>>();
   /** Per pane, the send a read after an Esc claimed whose clear did not prove the box empty, and its run. */
   private readonly leftovers = new WeakMap<object, Map<string, { readonly entry: SentText; readonly left: Leftover }>>();
+  /** Per pane, cross-device / post-reload fallback keys already claimed for a run (single-claim per run). */
+  private readonly claimedFallbacks = new WeakMap<object, Map<string, ClaimedFallback[]>>();
   /** Per pane, how many sends were recorded: a leftover mark belongs to the send claimed at one count. */
   private readonly recorded = new WeakMap<object, Map<string, number>>();
 
@@ -1323,6 +1549,16 @@ export class SentTexts {
     }
     counts.set(paneID, (counts.get(paneID) ?? 0) + 1);
     if (shell) return;
+    // Keep identity-scoped (`id:...`) fallback claims intact across unrelated sends; only clear a matching
+    // legacy plain-text (`text:...`) fallback entry when the same words are explicitly sent again locally.
+    const fallbackPanes = this.claimedFallbacks.get(writer);
+    const existingFallbacks = fallbackPanes?.get(paneID);
+    if (fallbackPanes !== undefined && existingFallbacks !== undefined) {
+      const textKey = `text:${text}`;
+      const kept = existingFallbacks.filter((entry) => entry.key !== textKey);
+      if (kept.length === 0) fallbackPanes.delete(paneID);
+      else if (kept.length !== existingFallbacks.length) fallbackPanes.set(paneID, kept);
+    }
     let panes = this.byWriter.get(writer);
     if (panes === undefined) {
       panes = new Map();
@@ -1387,6 +1623,30 @@ export class SentTexts {
   }
 
   /**
+   * Claims a cross-device / post-reload fallback key (row identity or legacy text) once per `(writer, paneID, run)`
+   * so a second Esc never claims the same row twice. Returns false when already claimed for this run or when `run` is null.
+   */
+  claimFallback(writer: object, paneID: string, key: string, run?: BoxRun | null): boolean {
+    if (run === null || key.trim() === "") return false;
+    let panes = this.claimedFallbacks.get(writer);
+    if (panes === undefined) {
+      panes = new Map();
+      this.claimedFallbacks.set(writer, panes);
+    }
+    const sameRun = (panes.get(paneID) ?? []).filter((entry) => SentTexts.owns(entry, run));
+    if (sameRun.some((entry) => entry.key === key)) return false;
+    const entry: ClaimedFallback = run === undefined ? { key } : { key, run };
+    panes.set(paneID, [...sameRun, entry].slice(-SentTexts.keptFallbacks));
+    return true;
+  }
+
+  /** Whether `key` was already claimed as a fallback for `(writer, paneID, run)`. */
+  hasClaimedFallback(writer: object, paneID: string, key: string, run?: BoxRun | null): boolean {
+    if (run === null) return true;
+    return (this.claimedFallbacks.get(writer)?.get(paneID) ?? []).some((entry) => entry.key === key && SentTexts.owns(entry, run));
+  }
+
+  /**
    * The pane's sends as afterStop claims them (a claim forgets the send), for `run`; with the leftover of a claimed
    * send whose clear did not prove the box empty, kept per pane and run (another run's is none).
    */
@@ -1401,6 +1661,12 @@ export class SentTexts {
         if (took) claimedAt = count();
         return took;
       },
+      claimFallback: (key) => {
+        const took = this.claimFallback(writer, paneID, key, run);
+        if (took) claimedAt = count();
+        return took;
+      },
+      hasClaimedFallback: (key) => this.hasClaimedFallback(writer, paneID, key, run),
       leftover: () => {
         const kept = this.leftovers.get(writer)?.get(paneID);
         return kept !== undefined && SentTexts.owns(kept.entry, run) ? kept.left : null;
@@ -1427,7 +1693,7 @@ export class SentTexts {
   }
 
   /** Whether `entry` is ours when asked for `run` (see the class). */
-  private static owns(entry: SentText, run: BoxRun | null | undefined): boolean {
+  private static owns(entry: { readonly run?: BoxRun | null }, run: BoxRun | null | undefined): boolean {
     if (run === undefined || entry.run === undefined) return true;
     return run !== null && entry.run !== null && ownRun(entry.run, run);
   }

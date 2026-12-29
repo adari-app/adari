@@ -1,0 +1,18 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☒ Q01  ☐ Q02  ☐ Q03  ✔ Submit  →
+
+Q02: which platforms should the checks cover?
+
+  1. [x] macOS
+     The machine this runs on.
+❯ 2. [ ] Linux
+     In a container on the build machine.
+  3. [ ] Windows
+     On the spare machine, about ten minutes.
+  4. [ ] Type something
+     Next
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel
+
