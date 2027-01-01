@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-29T14:15:11.178Z",
+  "updatedAt": "2027-01-01T14:12:09.098Z",
   "models": {
     "claude-opus-5-6": {
       "inputPerMTokUSD": 4,
@@ -534,14 +534,14 @@
       "cacheCreationAboveThresholdPerMTokUSD": 2.5
     },
     "gemini-flash-latest": {
-      "inputPerMTokUSD": 0.75,
-      "outputPerMTokUSD": 3.75,
-      "cacheReadPerMTokUSD": 0.075
+      "inputPerMTokUSD": 1.5,
+      "outputPerMTokUSD": 7.5,
+      "cacheReadPerMTokUSD": 0.15
     },
     "gemini-3.7-flash": {
-      "inputPerMTokUSD": 0.75,
-      "outputPerMTokUSD": 3.75,
-      "cacheReadPerMTokUSD": 0.075
+      "inputPerMTokUSD": 1.5,
+      "outputPerMTokUSD": 7.5,
+      "cacheReadPerMTokUSD": 0.15
     },
     "gpt-daybreak-blue-latest": {
       "inputPerMTokUSD": 5,
@@ -573,9 +573,9 @@
       "cacheReadPerMTokUSD": 0.03
     },
     "gemini-3.6-flash": {
-      "inputPerMTokUSD": 0.75,
-      "outputPerMTokUSD": 3.75,
-      "cacheReadPerMTokUSD": 0.075
+      "inputPerMTokUSD": 1.5,
+      "outputPerMTokUSD": 7.5,
+      "cacheReadPerMTokUSD": 0.15
     },
     "gemini-flash-lite-latest": {
       "inputPerMTokUSD": 0.3,
@@ -861,14 +861,14 @@
       "cacheReadPerMTokUSD": 0
     },
     "gemini-robotics-er-2-preview": {
-      "inputPerMTokUSD": 1,
-      "outputPerMTokUSD": 5,
-      "cacheReadPerMTokUSD": 0.1
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 0.2
     },
     "gemini-robotics-er-2-streaming-preview": {
-      "inputPerMTokUSD": 1,
-      "outputPerMTokUSD": 5,
-      "cacheReadPerMTokUSD": 1
+      "inputPerMTokUSD": 2,
+      "outputPerMTokUSD": 10,
+      "cacheReadPerMTokUSD": 2
     },
     "gpt-3.5-turbo": {
       "inputPerMTokUSD": 0.5,
@@ -1421,6 +1421,15 @@
       "inputAboveThresholdPerMTokUSD": 4,
       "outputAboveThresholdPerMTokUSD": 12,
       "cacheReadAboveThresholdPerMTokUSD": 1
+    },
+    "grok-5-beta": {
+      "inputPerMTokUSD": 1,
+      "outputPerMTokUSD": 3,
+      "cacheReadPerMTokUSD": 0.1,
+      "longContextThresholdTokens": 256000,
+      "inputAboveThresholdPerMTokUSD": 2,
+      "outputAboveThresholdPerMTokUSD": 6,
+      "cacheReadAboveThresholdPerMTokUSD": 0.2
     },
     "grok-build-0.1": {
       "inputPerMTokUSD": 1,
